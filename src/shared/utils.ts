@@ -442,7 +442,7 @@ export function filterAndSortGhostItems(
 ): QueuedGhostCardItem[] {
   const filtered = filters
     ? ghosts.filter((g) => {
-        // Pending jobs have no user annotations or archive/reject flags yet
+        // Pending jobs have no user annotations, Civitai share status, or archive/reject flags yet
         if (
           filters.favoritesOnly ||
           filters.minRating > 0 ||
@@ -451,7 +451,8 @@ export function filterAndSortGhostItems(
           filters.rejectedMode === 'only' ||
           filters.archivedMode === 'only' ||
           filters.dependencyStatus === 'incomplete' ||
-          filters.dependencyStatus === 'unknown'
+          filters.dependencyStatus === 'unknown' ||
+          Boolean(filters.civitaiShareMode)
         ) {
           return false;
         }

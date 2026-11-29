@@ -13,7 +13,7 @@ import {
   MessageSquare,
   Network,
   Settings,
-  Sparkles,
+  Share2,
   Trash2,
   Users,
   X,
@@ -28,6 +28,7 @@ export type WorkspaceTab =
   | 'generation'
   | 'loras'
   | 'workflows'
+  | 'civitai'
   | 'system';
 
 interface TopNavHeaderProps {
@@ -47,6 +48,7 @@ interface TopNavHeaderProps {
   civitaiAlert?: CivitaiActivityAlertSummary | null;
   onOpenCivitaiAlert?: () => void;
   onDismissCivitaiAlert?: () => void;
+  hasCivitaiKey?: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   civitaiAlert,
   onOpenCivitaiAlert,
   onDismissCivitaiAlert,
+  hasCivitaiKey = false,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
@@ -129,9 +132,9 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   }[] = [
     { id: 'gallery', label: 'Gallery', icon: Images },
     { id: 'characters', label: 'Characters', icon: Users },
-    { id: 'generation', label: 'Generation Studio', icon: Sparkles },
     { id: 'loras', label: 'LoRAs & Models', icon: Layers },
     { id: 'workflows', label: 'Workflow', icon: Network },
+    ...(hasCivitaiKey ? [{ id: 'civitai' as WorkspaceTab, label: 'Civitai', icon: Share2 }] : []),
     { id: 'system', label: 'System', icon: Settings },
   ];
 

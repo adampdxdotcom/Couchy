@@ -16,6 +16,7 @@ import { CharacterExplorerView } from './components/CharacterExplorerView.tsx';
 import { GenerationStudioView } from './components/GenerationStudioView.tsx';
 import { LoraAndModelManagerView } from './components/LoraAndModelManagerView.tsx';
 import { WorkflowLibraryView } from './components/WorkflowLibraryView.tsx';
+import { CivitaiWorkspaceView } from './components/CivitaiWorkspaceView.tsx';
 import { SystemAndBackupView, type SystemSubTab } from './components/SystemAndBackupView.tsx';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
 import { useAppToasts } from './hooks/useAppToasts.ts';
@@ -183,8 +184,16 @@ export default function App() {
       : null);
 
   const inspectedIdx = workspace.images.findIndex((i) => i.id === inspectedImageId);
+  const hasCivitaiKey = Boolean(workspace.healthData?.config?.hasCivitaiKey);
   const showQuickGenBar =
     workspace.healthData?.config?.quickGenBoxEnabled !== false && activeTab !== 'generation';
+
+  // Fall back to Gallery if Civitai API key becomes unavailable while viewing the Civitai tab
+  useEffect(() => {
+    if (workspace.healthData && !hasCivitaiKey && activeTab === 'civitai') {
+      setActiveTab('gallery');
+    }
+  }, [workspace.healthData, hasCivitaiKey, activeTab]);
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100 flex flex-col">
@@ -209,6 +218,7 @@ export default function App() {
           civitaiAlert={civitaiNotifications.civitaiAlert}
           onOpenCivitaiAlert={civitaiNotifications.handleOpenCivitaiAlert}
           onDismissCivitaiAlert={civitaiNotifications.handleDismissCivitaiAlert}
+          hasCivitaiKey={hasCivitaiKey}
         />
 
         {activeTab === 'gallery' && (
@@ -483,9 +493,8 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'system' && (
-          <SystemAndBackupView
-            healthData={workspace.healthData}
+        {activeTab === 'civitai' && hasCivitaiKey && (
+          <CivitaiWorkspaceView
             characters={workspace.characters}
             onOpenCharacter={(charId) => {
               setSelectedCharacterId(charId);
@@ -495,6 +504,12 @@ export default function App() {
               setSelectedCharacterId(null);
               setActiveTab('characters');
             }}
+          />
+        )}
+
+        {activeTab === 'system' && (
+          <SystemAndBackupView
+            healthData={workspace.healthData}
             onRefreshAll={refreshAll}
             initialSubTab={systemSubTab}
             onReadinessUpdated={setReadiness}
