@@ -5941,6 +5941,168 @@ var init_fsWalkService = __esm({
   }
 });
 
+// src/server/services/seriesChatSnapshotUtils.ts
+function normalizeModelBasename(raw) {
+  const cleaned = String(raw ?? "").trim().replace(/\\/g, "/");
+  if (!cleaned) return "";
+  return (cleaned.split("/").pop() || cleaned).toLowerCase();
+}
+function formatNum(val) {
+  if (val === null || val === void 0 || !Number.isFinite(val)) return "\u2014";
+  return Number.isInteger(val) ? String(val) : String(Math.round(val * 1e3) / 1e3);
+}
+function numbersDiffer(a, b) {
+  const aValid = a !== null && a !== void 0 && Number.isFinite(a);
+  const bValid = b !== null && b !== void 0 && Number.isFinite(b);
+  if (!aValid && !bValid) return false;
+  if (aValid !== bValid) return true;
+  return Math.abs(Number(a) - Number(b)) > 1e-4;
+}
+function describeInspectorParamChanges(sourceImageId, next) {
+  if (!sourceImageId || sourceImageId <= 0) return [];
+  const changed = [];
+  const meta = db.prepare(
+    `SELECT checkpoint_name, vae_name, seed, steps, cfg, sampler, scheduler, denoise, batch_size
+       FROM image_metadata
+       WHERE image_id = ?`
+  ).get(sourceImageId);
+  const gp = next.generationParams;
+  if (gp && meta) {
+    const nextSeed = String(gp.seed ?? "").trim();
+    const prevSeed = String(meta.seed ?? "").trim();
+    if (nextSeed && nextSeed !== prevSeed) {
+      changed.push("Seed");
+    }
+    if (gp.steps !== null && gp.steps !== void 0 && numbersDiffer(meta.steps, gp.steps)) {
+      changed.push(
+        meta.steps !== null ? `Steps (${formatNum(meta.steps)} \u2192 ${formatNum(gp.steps)})` : `Steps (${formatNum(gp.steps)})`
+      );
+    }
+    if (gp.cfg !== null && gp.cfg !== void 0 && numbersDiffer(meta.cfg, gp.cfg)) {
+      changed.push(
+        meta.cfg !== null ? `CFG (${formatNum(meta.cfg)} \u2192 ${formatNum(gp.cfg)})` : `CFG (${formatNum(gp.cfg)})`
+      );
+    }
+    const nextSampler = (gp.sampler ?? "").trim();
+    const prevSampler = (meta.sampler ?? "").trim();
+    if (nextSampler && nextSampler.toLowerCase() !== prevSampler.toLowerCase()) {
+      changed.push(prevSampler ? `Sampler (${prevSampler} \u2192 ${nextSampler})` : `Sampler (${nextSampler})`);
+    }
+    const nextScheduler = (gp.scheduler ?? "").trim();
+    const prevScheduler = (meta.scheduler ?? "").trim();
+    if (nextScheduler && nextScheduler.toLowerCase() !== prevScheduler.toLowerCase()) {
+      changed.push(
+        prevScheduler ? `Scheduler (${prevScheduler} \u2192 ${nextScheduler})` : `Scheduler (${nextScheduler})`
+      );
+    }
+    if (gp.denoise !== null && gp.denoise !== void 0 && numbersDiffer(meta.denoise ?? 1, gp.denoise)) {
+      changed.push(`Denoise (${formatNum(meta.denoise ?? 1)} \u2192 ${formatNum(gp.denoise)})`);
+    }
+    if (gp.batchSize !== null && gp.batchSize !== void 0 && numbersDiffer(meta.batch_size ?? 1, gp.batchSize)) {
+      changed.push(`Batch (${formatNum(meta.batch_size ?? 1)} \u2192 ${formatNum(gp.batchSize)})`);
+    }
+    const nextCkpt = normalizeModelBasename(gp.checkpointName);
+    const prevCkpt = normalizeModelBasename(meta.checkpoint_name);
+    if (nextCkpt && nextCkpt !== prevCkpt) {
+      changed.push("Base Model");
+    }
+    const nextVae = normalizeModelBasename(gp.vaeName);
+    const prevVae = normalizeModelBasename(meta.vae_name);
+    if (nextVae && nextVae !== prevVae) {
+      changed.push("VAE");
+    }
+  }
+  if (Array.isArray(next.loras)) {
+    const prevRows = db.prepare(
+      `SELECT lora_name, model_strength, clip_strength
+         FROM image_loras
+         WHERE image_id = ?`
+    ).all(sourceImageId);
+    const normalizeLoraList = (items) => items.map((it) => ({
+      key: normalizeModelBasename(it.name),
+      m: Math.round(Number(it.modelStrength ?? 1) * 100) / 100,
+      c: Math.round(Number(it.clipStrength ?? it.modelStrength ?? 1) * 100) / 100
+    })).filter((it) => Boolean(it.key)).sort((a, b) => a.key.localeCompare(b.key));
+    const prevNorm = normalizeLoraList(
+      prevRows.map((r) => ({
+        name: r.lora_name,
+        modelStrength: r.model_strength,
+        clipStrength: r.clip_strength
+      }))
+    );
+    const nextNorm = normalizeLoraList(
+      next.loras.map((l) => ({
+        name: l.loraName,
+        modelStrength: l.modelStrength,
+        clipStrength: l.clipStrength ?? l.modelStrength
+      }))
+    );
+    const lorasChanged = prevNorm.length !== nextNorm.length || prevNorm.some(
+      (p, idx) => p.key !== nextNorm[idx]?.key || Math.abs(p.m - nextNorm[idx].m) > 5e-3 || Math.abs(p.c - nextNorm[idx].c) > 5e-3
+    );
+    if (lorasChanged) {
+      changed.push("LoRAs");
+    }
+  }
+  return changed;
+}
+function buildUpdatedSeriesChatSnapshot(params) {
+  const {
+    baseMessages,
+    derivedImageId,
+    sourcePrompt,
+    nextPrompt,
+    changedStats = [],
+    noteOverride,
+    origin = "inspector"
+  } = params;
+  const messages = [...baseMessages];
+  if (noteOverride && noteOverride.trim()) {
+    messages.push({
+      id: `inspector-stats-${derivedImageId}`,
+      role: "assistant",
+      content: noteOverride.trim(),
+      excludeFromAgent: true
+    });
+    return JSON.stringify(messages);
+  }
+  const cleanNextPrompt = (nextPrompt || "").trim();
+  const lastProposal = [...messages].reverse().find((m) => !m.excludeFromAgent && Boolean(m.proposedPrompt?.trim()));
+  const lastKnownPrompt = (lastProposal?.proposedPrompt || sourcePrompt || "").trim();
+  const promptChanged = Boolean(cleanNextPrompt) && cleanNextPrompt !== lastKnownPrompt;
+  if (promptChanged) {
+    messages.push({
+      id: `${origin}-prompt-${derivedImageId}`,
+      role: "assistant",
+      content: origin === "quickgen" ? "Prompt submitted from Quick Gen:" : "Updated prompt from Inspector:",
+      proposedPrompt: cleanNextPrompt,
+      submitted: true
+    });
+  }
+  const cleanStats = changedStats.map((s) => s.trim()).filter(Boolean);
+  if (cleanStats.length > 0) {
+    messages.push({
+      id: `inspector-stats-${derivedImageId}`,
+      role: "assistant",
+      content: `Stats changed in Inspector: ${cleanStats.join(", ")}`,
+      excludeFromAgent: true
+    });
+  } else if (!promptChanged && origin === "inspector") {
+    messages.push({
+      id: `inspector-stats-${derivedImageId}`,
+      role: "assistant",
+      content: "Re-ran workflow in Inspector",
+      excludeFromAgent: true
+    });
+  }
+  return messages.length > 0 ? JSON.stringify(messages) : null;
+}
+var init_seriesChatSnapshotUtils = __esm({
+  "src/server/services/seriesChatSnapshotUtils.ts"() {
+    init_db();
+  }
+});
+
 // src/server/services/seriesService.ts
 function parseChatSnapshot(raw) {
   if (!raw || !raw.trim()) return [];
@@ -5956,7 +6118,8 @@ function parseChatSnapshot(raw) {
       proposedPrompt: typeof m.proposedPrompt === "string" ? m.proposedPrompt : null,
       selectedLoras: Array.isArray(m.selectedLoras) ? m.selectedLoras.map(String).filter(Boolean) : void 0,
       excludedLoras: Array.isArray(m.excludedLoras) ? m.excludedLoras.map(String).filter(Boolean) : void 0,
-      ...m.submitted === true ? { submitted: true } : {}
+      ...m.submitted === true ? { submitted: true } : {},
+      ...m.excludeFromAgent === true ? { excludeFromAgent: true } : {}
     }));
   } catch {
     return [];
@@ -6118,7 +6281,7 @@ function attachGeneratedImageToSeries(params) {
 function attachGenerationItemOutputToSeries(itemId, imageId) {
   if (!itemId || !imageId || imageId <= 0) return null;
   const batchMeta = db.prepare(
-    `SELECT gb.id AS batch_id, gi.item_index, gb.total_count, gb.series_id, gb.branch_from_image_id, gb.inspiration_image_id, gb.chat_snapshot_json
+    `SELECT gb.id AS batch_id, gi.item_index, gi.prompt, gb.total_count, gb.series_id, gb.branch_from_image_id, gb.inspiration_image_id, gb.chat_snapshot_json
        FROM generation_items gi
        JOIN generation_batches gb ON gb.id = gi.batch_id
        WHERE gi.id = ?`
@@ -6126,12 +6289,56 @@ function attachGenerationItemOutputToSeries(itemId, imageId) {
   if (!batchMeta || !batchMeta.series_id && !batchMeta.branch_from_image_id && !batchMeta.inspiration_image_id && !(batchMeta.chat_snapshot_json && batchMeta.chat_snapshot_json.trim())) {
     return null;
   }
+  let resolvedChatSnapshotJson = batchMeta.chat_snapshot_json;
+  if (!(resolvedChatSnapshotJson && resolvedChatSnapshotJson.trim()) && (batchMeta.series_id || batchMeta.branch_from_image_id)) {
+    let priorSnapshotRaw = null;
+    if (batchMeta.series_id) {
+      const seriesRow = db.prepare(`SELECT series_kind FROM image_series WHERE id = ?`).get(batchMeta.series_id);
+      if (seriesRow?.series_kind !== "multi_shot") {
+        if (batchMeta.branch_from_image_id) {
+          const branchItem = db.prepare(
+            `SELECT chat_snapshot_json FROM image_series_items WHERE series_id = ? AND image_id = ? LIMIT 1`
+          ).get(batchMeta.series_id, batchMeta.branch_from_image_id);
+          priorSnapshotRaw = branchItem?.chat_snapshot_json ?? null;
+        }
+        if (!priorSnapshotRaw) {
+          const latestItem = db.prepare(
+            `SELECT chat_snapshot_json FROM image_series_items
+               WHERE series_id = ?
+                 AND chat_snapshot_json IS NOT NULL
+                 AND TRIM(chat_snapshot_json) != ''
+               ORDER BY step_order DESC LIMIT 1`
+          ).get(batchMeta.series_id);
+          priorSnapshotRaw = latestItem?.chat_snapshot_json ?? null;
+        }
+      }
+    } else if (batchMeta.branch_from_image_id) {
+      const existingIterative = db.prepare(
+        `SELECT isi.chat_snapshot_json
+           FROM image_series_items isi
+           JOIN image_series s ON s.id = isi.series_id
+           WHERE isi.image_id = ?
+             AND COALESCE(s.series_kind, 'iterative') != 'multi_shot'
+           ORDER BY isi.series_id DESC LIMIT 1`
+      ).get(batchMeta.branch_from_image_id);
+      priorSnapshotRaw = existingIterative?.chat_snapshot_json ?? buildSeedSnapshotFromImage(batchMeta.branch_from_image_id);
+    }
+    const baseMessages = parseChatSnapshot(priorSnapshotRaw);
+    if (baseMessages.length > 0 && batchMeta.prompt?.trim()) {
+      resolvedChatSnapshotJson = buildUpdatedSeriesChatSnapshot({
+        baseMessages,
+        derivedImageId: imageId,
+        nextPrompt: batchMeta.prompt,
+        origin: "quickgen"
+      });
+    }
+  }
   const preferredStepOrder = batchMeta.inspiration_image_id ? batchMeta.item_index >= 1 ? batchMeta.item_index : 1 : batchMeta.total_count > 1 && !batchMeta.branch_from_image_id && batchMeta.item_index >= 1 ? batchMeta.item_index - 1 : null;
   const resolvedSeriesId = attachGeneratedImageToSeries({
     imageId,
     seriesId: batchMeta.series_id,
     branchFromImageId: batchMeta.branch_from_image_id,
-    chatSnapshotJson: batchMeta.chat_snapshot_json,
+    chatSnapshotJson: resolvedChatSnapshotJson,
     preferredStepOrder
   });
   if (resolvedSeriesId && batchMeta.total_count > 1 && resolvedSeriesId !== batchMeta.series_id) {
@@ -6217,7 +6424,7 @@ function preserveFailedGenerationConversation(itemId) {
     chatMessages
   };
 }
-function attachUpscaledImageToSeries(sourceImageId, derivedImageId) {
+function attachUpscaledImageToSeries(sourceImageId, derivedImageId, options) {
   if (!sourceImageId || !derivedImageId || sourceImageId === derivedImageId) return null;
   const existingRow = db.prepare(
     `SELECT isi.series_id, isi.step_order, isi.chat_snapshot_json,
@@ -6229,11 +6436,44 @@ function attachUpscaledImageToSeries(sourceImageId, derivedImageId) {
        ORDER BY (isi.step_order = max_step) DESC, isi.series_id DESC
        LIMIT 1`
   ).get(sourceImageId);
+  let baseSnapshotRaw = existingRow?.chat_snapshot_json ?? null;
+  if (existingRow?.series_id) {
+    const latestChatRow = db.prepare(
+      `SELECT chat_snapshot_json
+         FROM image_series_items
+         WHERE series_id = ?
+           AND chat_snapshot_json IS NOT NULL
+           AND TRIM(chat_snapshot_json) != ''
+         ORDER BY step_order DESC
+         LIMIT 1`
+    ).get(existingRow.series_id);
+    if (latestChatRow?.chat_snapshot_json) {
+      baseSnapshotRaw = latestChatRow.chat_snapshot_json;
+    }
+  }
+  if (!baseSnapshotRaw) {
+    baseSnapshotRaw = buildSeedSnapshotFromImage(sourceImageId);
+  }
+  let nextChatSnapshotJson = baseSnapshotRaw;
+  if (options) {
+    const baseMessages = parseChatSnapshot(baseSnapshotRaw);
+    const sourcePrompt = options.sourcePrompt !== void 0 ? options.sourcePrompt : db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(sourceImageId)?.positive_prompt ?? null;
+    const nextPrompt = options.nextPrompt !== void 0 ? options.nextPrompt : db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(derivedImageId)?.positive_prompt ?? null;
+    nextChatSnapshotJson = buildUpdatedSeriesChatSnapshot({
+      baseMessages,
+      derivedImageId,
+      sourcePrompt,
+      nextPrompt,
+      changedStats: options.changedStats,
+      noteOverride: options.noteOverride,
+      origin: "inspector"
+    });
+  }
   return attachGeneratedImageToSeries({
     imageId: derivedImageId,
     seriesId: existingRow?.series_id ?? null,
     branchFromImageId: existingRow?.series_id ? null : sourceImageId,
-    chatSnapshotJson: existingRow?.chat_snapshot_json ?? null
+    chatSnapshotJson: nextChatSnapshotJson
   });
 }
 function setExclusiveSeriesFavorite(imageId, isFavorite) {
@@ -6438,6 +6678,7 @@ function collapseSeriesInGalleryPool(pool) {
 var init_seriesService = __esm({
   "src/server/services/seriesService.ts"() {
     init_db();
+    init_seriesChatSnapshotUtils();
   }
 });
 
@@ -13461,12 +13702,16 @@ async function submitWorkflowReproduction(params) {
   const promptPayload = JSON.parse(
     JSON.stringify(validation.apiPromptPayload)
   );
+  let origPrompt = null;
+  if (params.imageId) {
+    const metaRow = db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(params.imageId);
+    origPrompt = metaRow?.positive_prompt ?? null;
+  }
+  const changedStats = describeInspectorParamChanges(params.imageId, {
+    loras: params.loras,
+    generationParams: params.generationParams
+  });
   if (typeof params.positivePrompt === "string") {
-    let origPrompt = null;
-    if (params.imageId) {
-      const metaRow = db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(params.imageId);
-      origPrompt = metaRow?.positive_prompt ?? null;
-    }
     injectPositivePromptIntoGraph(promptPayload, params.positivePrompt, origPrompt);
   }
   if (Array.isArray(params.loras)) {
@@ -13537,7 +13782,11 @@ async function submitWorkflowReproduction(params) {
         if (params.imageId) {
           for (const derivedId of outputImageIds) {
             if (derivedId !== params.imageId) {
-              attachUpscaledImageToSeries(params.imageId, derivedId);
+              attachUpscaledImageToSeries(params.imageId, derivedId, {
+                sourcePrompt: origPrompt,
+                nextPrompt: typeof params.positivePrompt === "string" ? params.positivePrompt : void 0,
+                changedStats
+              });
             }
           }
           notifyImageIndexed();
@@ -13660,7 +13909,9 @@ async function submitImageUpscale(params) {
       for (const derivedId of outputImageIds) {
         if (derivedId !== params.imageId) {
           copyImageMetadataToDerivedImage(params.imageId, derivedId);
-          attachUpscaledImageToSeries(params.imageId, derivedId);
+          attachUpscaledImageToSeries(params.imageId, derivedId, {
+            noteOverride: `Upscaled to ${targetMp.toFixed(1)} MP in Inspector`
+          });
         }
       }
     },
@@ -13683,6 +13934,7 @@ var init_comfyuiService = __esm({
     init_liveMonitorState();
     init_workflowCompilerService();
     init_seriesService();
+    init_seriesChatSnapshotUtils();
   }
 });
 

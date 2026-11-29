@@ -19,6 +19,7 @@ import {
 import { useQuickGenAttachments } from './useQuickGenAttachments.ts';
 import { useQuickGenMediaImport } from './useQuickGenMediaImport.ts';
 import { useQuickGenAgentAndBatch } from './useQuickGenAgentAndBatch.ts';
+import { useQuickGenSeriesSync } from './useQuickGenSeriesSync.ts';
 
 interface UseQuickGenSubmitParams {
   loras: LoraExplorerItem[];
@@ -31,6 +32,7 @@ interface UseQuickGenSubmitParams {
   onClearPrefill?: () => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   isInspectorOpen?: boolean;
+  lastIndexedAt?: number | null;
 }
 
 /**
@@ -48,6 +50,7 @@ export function useQuickGenSubmit({
   onClearPrefill,
   inputRef,
   isInspectorOpen = false,
+  lastIndexedAt = null,
 }: UseQuickGenSubmitParams) {
   const [prompt, setPrompt] = useState('');
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -291,6 +294,20 @@ export function useQuickGenSubmit({
     focusInputAtEnd,
     onRefreshAll,
     onPushToast,
+  });
+
+  useQuickGenSeriesSync({
+    isMinimized,
+    agentEnabled,
+    isChatting: agentAndBatch.isChatting,
+    isSubmitting: agentAndBatch.isSubmitting,
+    activeSeriesId,
+    branchFromImageId,
+    chatMessages,
+    lastIndexedAt,
+    setChatMessages,
+    setActiveSeriesId,
+    setBranchFromImageId,
   });
 
   /** Completely clears the Quick Gen box (prompt, character, LoRAs, conversation, and settings). */

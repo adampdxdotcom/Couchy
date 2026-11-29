@@ -47,6 +47,7 @@ interface FloatingQuickGenBarProps {
   lmStudioOnline?: boolean;
   pillTypeSettings?: PillTypeSettings;
   isInspectorOpen?: boolean;
+  lastIndexedAt?: number | null;
 }
 
 /**
@@ -67,6 +68,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
   lmStudioOnline = true,
   pillTypeSettings = DEFAULT_PILL_TYPE_SETTINGS,
   isInspectorOpen = false,
+  lastIndexedAt = null,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
@@ -96,6 +98,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     onClearPrefill,
     inputRef,
     isInspectorOpen,
+    lastIndexedAt,
   });
 
   const mentions = useQuickGenMentions({

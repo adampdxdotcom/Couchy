@@ -603,6 +603,7 @@ export default function App() {
           lmStudioOnline={livePolling.lmStudioStatus.online}
           pillTypeSettings={workspace.pillTypeSettings}
           isInspectorOpen={Boolean(inspectedImage)}
+          lastIndexedAt={livePolling.comfyStatus.lastIndexedAt}
         />
       )}
     </div>

@@ -684,6 +684,8 @@ export interface QuickGenChatMessage {
   selectedLoras?: string[];
   excludedLoras?: string[];
   submitted?: boolean;
+  /** Informational UI-only entry (e.g. Inspector settings/stats change) omitted from LLM Agent context. */
+  excludeFromAgent?: boolean;
 }
 
 export interface LmStudioStatus {

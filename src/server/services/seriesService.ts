@@ -1,4 +1,8 @@
 import { db } from '../db.ts';
+import {
+  buildUpdatedSeriesChatSnapshot,
+  type InspectorSeriesAttachOptions,
+} from './seriesChatSnapshotUtils.ts';
 import type {
   ImageRecord,
   ImageSeriesItem,
@@ -33,6 +37,7 @@ export function parseChatSnapshot(raw: string | null | undefined): QuickGenChatM
           ? m.excludedLoras.map(String).filter(Boolean)
           : undefined,
         ...(m.submitted === true ? { submitted: true } : {}),
+        ...(m.excludeFromAgent === true ? { excludeFromAgent: true } : {}),
       }));
   } catch {
     return [];
@@ -298,7 +303,7 @@ export function attachGenerationItemOutputToSeries(itemId: number, imageId: numb
   if (!itemId || !imageId || imageId <= 0) return null;
   const batchMeta = db
     .prepare(
-      `SELECT gb.id AS batch_id, gi.item_index, gb.total_count, gb.series_id, gb.branch_from_image_id, gb.inspiration_image_id, gb.chat_snapshot_json
+      `SELECT gb.id AS batch_id, gi.item_index, gi.prompt, gb.total_count, gb.series_id, gb.branch_from_image_id, gb.inspiration_image_id, gb.chat_snapshot_json
        FROM generation_items gi
        JOIN generation_batches gb ON gb.id = gi.batch_id
        WHERE gi.id = ?`
@@ -307,6 +312,7 @@ export function attachGenerationItemOutputToSeries(itemId: number, imageId: numb
     | {
         batch_id: number;
         item_index: number;
+        prompt: string | null;
         total_count: number;
         series_id: number | null;
         branch_from_image_id: number | null;
@@ -325,6 +331,68 @@ export function attachGenerationItemOutputToSeries(itemId: number, imageId: numb
     return null;
   }
 
+  // Carry forward & append prompt for non-Agent Quick Gen runs attached to an iterative stack
+  let resolvedChatSnapshotJson = batchMeta.chat_snapshot_json;
+  if (
+    !(resolvedChatSnapshotJson && resolvedChatSnapshotJson.trim()) &&
+    (batchMeta.series_id || batchMeta.branch_from_image_id)
+  ) {
+    let priorSnapshotRaw: string | null = null;
+    if (batchMeta.series_id) {
+      const seriesRow = db
+        .prepare(`SELECT series_kind FROM image_series WHERE id = ?`)
+        .get(batchMeta.series_id) as { series_kind?: string | null } | undefined;
+      if (seriesRow?.series_kind !== 'multi_shot') {
+        if (batchMeta.branch_from_image_id) {
+          const branchItem = db
+            .prepare(
+              `SELECT chat_snapshot_json FROM image_series_items WHERE series_id = ? AND image_id = ? LIMIT 1`
+            )
+            .get(batchMeta.series_id, batchMeta.branch_from_image_id) as
+            | { chat_snapshot_json: string | null }
+            | undefined;
+          priorSnapshotRaw = branchItem?.chat_snapshot_json ?? null;
+        }
+        if (!priorSnapshotRaw) {
+          const latestItem = db
+            .prepare(
+              `SELECT chat_snapshot_json FROM image_series_items
+               WHERE series_id = ?
+                 AND chat_snapshot_json IS NOT NULL
+                 AND TRIM(chat_snapshot_json) != ''
+               ORDER BY step_order DESC LIMIT 1`
+            )
+            .get(batchMeta.series_id) as { chat_snapshot_json: string | null } | undefined;
+          priorSnapshotRaw = latestItem?.chat_snapshot_json ?? null;
+        }
+      }
+    } else if (batchMeta.branch_from_image_id) {
+      const existingIterative = db
+        .prepare(
+          `SELECT isi.chat_snapshot_json
+           FROM image_series_items isi
+           JOIN image_series s ON s.id = isi.series_id
+           WHERE isi.image_id = ?
+             AND COALESCE(s.series_kind, 'iterative') != 'multi_shot'
+           ORDER BY isi.series_id DESC LIMIT 1`
+        )
+        .get(batchMeta.branch_from_image_id) as { chat_snapshot_json: string | null } | undefined;
+      priorSnapshotRaw =
+        existingIterative?.chat_snapshot_json ??
+        buildSeedSnapshotFromImage(batchMeta.branch_from_image_id);
+    }
+
+    const baseMessages = parseChatSnapshot(priorSnapshotRaw);
+    if (baseMessages.length > 0 && batchMeta.prompt?.trim()) {
+      resolvedChatSnapshotJson = buildUpdatedSeriesChatSnapshot({
+        baseMessages,
+        derivedImageId: imageId,
+        nextPrompt: batchMeta.prompt,
+        origin: 'quickgen',
+      });
+    }
+  }
+
   // When an inspiration image occupies step 0, place generated outputs at steps 1..N (preserving shot order)
   const preferredStepOrder = batchMeta.inspiration_image_id
     ? batchMeta.item_index >= 1
@@ -338,7 +406,7 @@ export function attachGenerationItemOutputToSeries(itemId: number, imageId: numb
     imageId,
     seriesId: batchMeta.series_id,
     branchFromImageId: batchMeta.branch_from_image_id,
-    chatSnapshotJson: batchMeta.chat_snapshot_json,
+    chatSnapshotJson: resolvedChatSnapshotJson,
     preferredStepOrder,
   });
 
@@ -482,11 +550,12 @@ export function preserveFailedGenerationConversation(itemId: number): {
  */
 export function attachUpscaledImageToSeries(
   sourceImageId: number,
-  derivedImageId: number
+  derivedImageId: number,
+  options?: InspectorSeriesAttachOptions
 ): number | null {
   if (!sourceImageId || !derivedImageId || sourceImageId === derivedImageId) return null;
 
-  // Carry forward the source image's iterative series & chat snapshot (branch off multi_shot sets into a new iterative stack)
+  // Continue the source image's iterative series (branch off multi_shot sets into a new iterative stack)
   const existingRow = db
     .prepare(
       `SELECT isi.series_id, isi.step_order, isi.chat_snapshot_json,
@@ -502,11 +571,64 @@ export function attachUpscaledImageToSeries(
     | { series_id: number; step_order: number; chat_snapshot_json: string | null }
     | undefined;
 
+  // When continuing an existing stack (including from a middle step), base on the stack's latest chat snapshot
+  let baseSnapshotRaw: string | null = existingRow?.chat_snapshot_json ?? null;
+  if (existingRow?.series_id) {
+    const latestChatRow = db
+      .prepare(
+        `SELECT chat_snapshot_json
+         FROM image_series_items
+         WHERE series_id = ?
+           AND chat_snapshot_json IS NOT NULL
+           AND TRIM(chat_snapshot_json) != ''
+         ORDER BY step_order DESC
+         LIMIT 1`
+      )
+      .get(existingRow.series_id) as { chat_snapshot_json: string | null } | undefined;
+    if (latestChatRow?.chat_snapshot_json) {
+      baseSnapshotRaw = latestChatRow.chat_snapshot_json;
+    }
+  }
+  if (!baseSnapshotRaw) {
+    baseSnapshotRaw = buildSeedSnapshotFromImage(sourceImageId);
+  }
+
+  let nextChatSnapshotJson = baseSnapshotRaw;
+  if (options) {
+    const baseMessages = parseChatSnapshot(baseSnapshotRaw);
+    const sourcePrompt =
+      options.sourcePrompt !== undefined
+        ? options.sourcePrompt
+        : (
+            db
+              .prepare('SELECT positive_prompt FROM image_metadata WHERE image_id = ?')
+              .get(sourceImageId) as { positive_prompt?: string | null } | undefined
+          )?.positive_prompt ?? null;
+    const nextPrompt =
+      options.nextPrompt !== undefined
+        ? options.nextPrompt
+        : (
+            db
+              .prepare('SELECT positive_prompt FROM image_metadata WHERE image_id = ?')
+              .get(derivedImageId) as { positive_prompt?: string | null } | undefined
+          )?.positive_prompt ?? null;
+
+    nextChatSnapshotJson = buildUpdatedSeriesChatSnapshot({
+      baseMessages,
+      derivedImageId,
+      sourcePrompt,
+      nextPrompt,
+      changedStats: options.changedStats,
+      noteOverride: options.noteOverride,
+      origin: 'inspector',
+    });
+  }
+
   return attachGeneratedImageToSeries({
     imageId: derivedImageId,
     seriesId: existingRow?.series_id ?? null,
     branchFromImageId: existingRow?.series_id ? null : sourceImageId,
-    chatSnapshotJson: existingRow?.chat_snapshot_json ?? null,
+    chatSnapshotJson: nextChatSnapshotJson,
   });
 }
 

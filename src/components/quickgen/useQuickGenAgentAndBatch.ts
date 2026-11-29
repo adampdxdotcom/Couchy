@@ -120,12 +120,14 @@ export function useQuickGenAgentAndBatch({
       const { selectedLoras } = resolveActiveLoraStack();
       const currentRemovedKeys = Array.from(removedLoraKeys);
       const res = await api.chatQuickGenPrompt({
-        messages: nextHistory.map((m) => ({
-          role: m.role,
-          content: m.content,
-          proposedPrompt: m.proposedPrompt ?? undefined,
-          proposalKind: m.proposalKind,
-        })),
+        messages: nextHistory
+          .filter((m) => !m.excludeFromAgent)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+            proposedPrompt: m.proposedPrompt ?? undefined,
+            proposalKind: m.proposalKind,
+          })),
         characterName: attachedCharacter?.name || undefined,
         characterDescription: attachedCharacter?.description || undefined,
         characterPhysicalDescription: attachedCharacter?.physicalDescription || undefined,
@@ -291,7 +293,9 @@ export function useQuickGenAgentAndBatch({
             !activeSeriesId && !branchFromImageId
               ? (inspirationImage?.sourceImageId ?? null)
               : null,
-          chatMessages: chatMessages.map((m) => ({ role: m.role, content: m.content })),
+          chatMessages: chatMessages
+            .filter((m) => !m.excludeFromAgent)
+            .map((m) => ({ role: m.role, content: m.content })),
           chatSnapshot: snapshotForBatch,
         });
       } else {
@@ -377,7 +381,9 @@ export function useQuickGenAgentAndBatch({
         theme: cleanConcept,
         count: batchCount,
         basePromptTemplate: '{theme}',
-        chatMessages: chatMessages.map((m) => ({ role: m.role, content: m.content })),
+        chatMessages: chatMessages
+          .filter((m) => !m.excludeFromAgent)
+          .map((m) => ({ role: m.role, content: m.content })),
       });
       const expanded =
         agentRes.prompts && agentRes.prompts.length > 0

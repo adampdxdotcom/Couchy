@@ -6,6 +6,7 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -110,6 +111,21 @@ export const QuickGenConversationView: React.FC<QuickGenConversationViewProps> =
           </div>
         ) : (
           messages.map((msg) => {
+            // Compact informational entry for Inspector stats/settings changes (omitted from Agent context)
+            if (msg.excludeFromAgent && !msg.proposedPrompt) {
+              return (
+                <div key={msg.id} className="flex justify-center py-0.5">
+                  <div
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900/75 border border-zinc-800/80 text-[11px] text-zinc-400 max-w-[95%]"
+                    title="Logged from Inspector for your reference — not sent to the Agent"
+                  >
+                    <SlidersHorizontal className="w-3 h-3 text-zinc-500 shrink-0" />
+                    <span className="break-words">{msg.content}</span>
+                  </div>
+                </div>
+              );
+            }
+
             const isExpandingThis = expandingMessageId === msg.id;
             const hasPreview = Array.isArray(msg.expandedPrompts) && msg.expandedPrompts.length > 0;
             const isConceptCard = msg.proposalKind === 'concept' || batchCount > 1;

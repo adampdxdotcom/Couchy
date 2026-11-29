@@ -26,6 +26,7 @@ import {
   type EditableGenerationParams,
 } from './workflowCompilerService.ts';
 import { attachUpscaledImageToSeries } from './seriesService.ts';
+import { describeInspectorParamChanges } from './seriesChatSnapshotUtils.ts';
 import type {
   DependencyStatus,
   ReproductionValidationResult,
@@ -540,14 +541,20 @@ export async function submitWorkflowReproduction(params: {
     JSON.stringify(validation.apiPromptPayload)
   );
 
+  let origPrompt: string | null = null;
+  if (params.imageId) {
+    const metaRow = db
+      .prepare('SELECT positive_prompt FROM image_metadata WHERE image_id = ?')
+      .get(params.imageId) as { positive_prompt?: string | null } | undefined;
+    origPrompt = metaRow?.positive_prompt ?? null;
+  }
+
+  const changedStats = describeInspectorParamChanges(params.imageId, {
+    loras: params.loras,
+    generationParams: params.generationParams,
+  });
+
   if (typeof params.positivePrompt === 'string') {
-    let origPrompt: string | null = null;
-    if (params.imageId) {
-      const metaRow = db
-        .prepare('SELECT positive_prompt FROM image_metadata WHERE image_id = ?')
-        .get(params.imageId) as { positive_prompt?: string | null } | undefined;
-      origPrompt = metaRow?.positive_prompt ?? null;
-    }
     injectPositivePromptIntoGraph(promptPayload, params.positivePrompt, origPrompt);
   }
 
@@ -639,7 +646,11 @@ export async function submitWorkflowReproduction(params: {
         if (params.imageId) {
           for (const derivedId of outputImageIds) {
             if (derivedId !== params.imageId) {
-              attachUpscaledImageToSeries(params.imageId, derivedId);
+              attachUpscaledImageToSeries(params.imageId, derivedId, {
+                sourcePrompt: origPrompt,
+                nextPrompt: typeof params.positivePrompt === 'string' ? params.positivePrompt : undefined,
+                changedStats,
+              });
             }
           }
           notifyImageIndexed();
@@ -799,7 +810,9 @@ export async function submitImageUpscale(params: {
       for (const derivedId of outputImageIds) {
         if (derivedId !== params.imageId) {
           copyImageMetadataToDerivedImage(params.imageId, derivedId);
-          attachUpscaledImageToSeries(params.imageId, derivedId);
+          attachUpscaledImageToSeries(params.imageId, derivedId, {
+            noteOverride: `Upscaled to ${targetMp.toFixed(1)} MP in Inspector`,
+          });
         }
       }
     },
