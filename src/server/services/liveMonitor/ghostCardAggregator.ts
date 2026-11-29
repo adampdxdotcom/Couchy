@@ -88,14 +88,6 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
     )
     .all() as any[];
 
-  const submittedRows = rows.filter((r) => r.status === 'submitted');
-  const oldestSubmittedItemId =
-    submittedRows.length > 0
-      ? [...submittedRows].sort((a, b) =>
-          a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
-        )[0].item_id
-      : null;
-
   // Identify batches that have at least one live prompt in ComfyUI so progressive pending siblings stay visible
   const activeComfyBatchIds = new Set<number>();
   for (const r of rows) {
@@ -106,6 +98,7 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
   }
 
   const validRowsByBatch = new Map<number, any[]>();
+  const validSubmittedRows: any[] = [];
   for (const r of rows) {
     const bid = Number(r.batch_id);
     if (isBatchCancelled(bid)) continue;
@@ -123,11 +116,21 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
       continue;
     }
     if (pid) seenPromptIds.add(pid);
+    if (r.status === 'submitted' && !r.output_image_id) {
+      validSubmittedRows.push(r);
+    }
 
     const list = validRowsByBatch.get(bid);
     if (list) list.push(r);
     else validRowsByBatch.set(bid, [r]);
   }
+
+  const oldestSubmittedItemId =
+    validSubmittedRows.length > 0
+      ? [...validSubmittedRows].sort((a, b) =>
+          a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
+        )[0].item_id
+      : null;
 
   // Look up finished (completed/failed) and cancelled counts per active batch
   const finishedCountByBatch = new Map<number, number>();
@@ -289,7 +292,8 @@ function collectReproductionJobGhosts(
     )
     .all() as any[];
 
-  const items: QueuedGhostCardItem[] = [];
+  // Filter valid rows first so fallback selection picks the oldest active reproduction job, not the newest
+  const validReproEntries: Array<{ rj: any; pid: string | null; outputImageId: number | null }> = [];
   for (const rj of reproRows) {
     const pid: string | null = rj.comfyui_prompt_id || null;
     if (pid && seenPromptIds.has(pid)) continue;
@@ -310,13 +314,23 @@ function collectReproductionJobGhosts(
       continue;
     }
     if (pid) seenPromptIds.add(pid);
+    validReproEntries.push({ rj, pid, outputImageId });
+  }
 
+  const activeReproJobIds = validReproEntries
+    .filter((entry) => entry.rj.status !== 'completed' && !entry.outputImageId)
+    .map((entry) => Number(entry.rj.job_id));
+  const oldestActiveReproJobId =
+    activeReproJobIds.length > 0 ? Math.min(...activeReproJobIds) : null;
+
+  const items: QueuedGhostCardItem[] = [];
+  for (const { rj, pid, outputImageId } of validReproEntries) {
     const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : undefined;
     const { cardState, progressPercent } = resolvePromptProgressState(
       pid,
       rj.status,
       Boolean(outputImageId),
-      existingCount + items.length === 0
+      existingCount === 0 && oldestActiveReproJobId !== null && Number(rj.job_id) === oldestActiveReproJobId
     );
     const reproLoraNames = queueMeta?.loraNames || parseLoraNamesJson(rj.img_lora_names_json);
     const seriesTarget = rj.source_image_id

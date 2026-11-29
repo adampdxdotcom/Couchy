@@ -25,7 +25,7 @@ interface UseQuickGenMediaImportParams {
   pulseHighlight: (durationMs?: number) => void;
   setPrompt: React.Dispatch<React.SetStateAction<string>>;
   setIsMinimized: React.Dispatch<React.SetStateAction<boolean>>;
-  setInspirationFilename: React.Dispatch<React.SetStateAction<string | null>>;
+  setUploadedInspiration: (filename: string | null, sourceUrl?: string | null) => void;
   setAspectRatio: React.Dispatch<React.SetStateAction<string>>;
   setAttachedCharacter: React.Dispatch<React.SetStateAction<CharacterProfile | null>>;
   setCharacterLoraStrength: React.Dispatch<React.SetStateAction<number>>;
@@ -50,7 +50,7 @@ export function useQuickGenMediaImport({
   pulseHighlight,
   setPrompt,
   setIsMinimized,
-  setInspirationFilename,
+  setUploadedInspiration,
   setAspectRatio,
   setAttachedCharacter,
   setCharacterLoraStrength,
@@ -97,7 +97,7 @@ export function useQuickGenMediaImport({
 
     setIsInterrogating(true);
     setIsMinimized(false);
-    setInspirationFilename(null);
+    setUploadedInspiration(null);
     try {
       const { dataUrl, width, height } = await downscaleImageFileTo1Mp(file);
       const matchedRatio = resolveClosestAspectRatio(width, height);
@@ -169,7 +169,7 @@ export function useQuickGenMediaImport({
       });
 
       if (res.savedFilename) {
-        setInspirationFilename(res.savedFilename);
+        setUploadedInspiration(res.savedFilename);
       }
 
       if (res.prompt) {
@@ -203,7 +203,7 @@ export function useQuickGenMediaImport({
 
     setIsImportingCivitai(true);
     setIsMinimized(false);
-    setInspirationFilename(null);
+    setUploadedInspiration(null);
     try {
       const res = await api.importCivitaiImageUrl(rawUrl);
       const hasAnyPayload =
@@ -220,7 +220,9 @@ export function useQuickGenMediaImport({
         return;
       }
 
-      if (res.inspirationFilename) setInspirationFilename(res.inspirationFilename);
+      if (res.inspirationFilename) {
+        setUploadedInspiration(res.inspirationFilename, res.sourceUrl ?? null);
+      }
       if (res.prompt) setPrompt(res.prompt);
       if (res.aspectRatio) setAspectRatio(res.aspectRatio);
       if (res.checkpointName) setAttachedCheckpoint(res.checkpointName);

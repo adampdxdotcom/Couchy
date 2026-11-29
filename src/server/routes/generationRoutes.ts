@@ -273,6 +273,7 @@ generationRouter.post('/lmstudio/submit-agent-batch', async (req, res) => {
       seriesId?: number | null;
       branchFromImageId?: number | null;
       inspirationFilename?: string | null;
+      inspirationSourceUrl?: string | null;
       inspirationSourceImageId?: number | null;
       chatMessages?: Array<{ role: string; content: string }>;
       chatSnapshot?: QuickGenChatMessage[];
@@ -303,6 +304,7 @@ generationRouter.post('/lmstudio/submit-agent-batch', async (req, res) => {
         seriesId: body.seriesId ?? null,
         branchFromImageId: body.branchFromImageId ?? null,
         inspirationFilename: body.inspirationFilename ?? null,
+        inspirationSourceUrl: body.inspirationSourceUrl ?? null,
         inspirationSourceImageId: body.inspirationSourceImageId ?? null,
         chatMessages: Array.isArray(body.chatMessages) ? body.chatMessages : undefined,
         chatSnapshot: body.chatSnapshot,
@@ -427,6 +429,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
       seriesId?: number | null;
       branchFromImageId?: number | null;
       inspirationFilename?: string | null;
+      inspirationSourceUrl?: string | null;
       inspirationSourceImageId?: number | null;
       chatSnapshot?: QuickGenChatMessage[];
     };
@@ -457,6 +460,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
       seriesId: body.seriesId,
       branchFromImageId: body.branchFromImageId,
       inspirationFilename: body.inspirationFilename,
+      inspirationSourceUrl: body.inspirationSourceUrl,
       inspirationSourceImageId: body.inspirationSourceImageId,
       chatSnapshot: body.chatSnapshot,
     });

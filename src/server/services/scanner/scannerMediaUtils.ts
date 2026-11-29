@@ -7,6 +7,7 @@ import { appConfig } from '../../config.ts';
 import { pathExistsAsync } from '../fsWalkService.ts';
 import { getBoolSetting, setBoolSetting } from '../settingsService.ts';
 import { invalidateStorageUsageStatsCache } from '../storageStatsService.ts';
+import { normalizeHttpUrl } from '../../../shared/utils.ts';
 
 export const SUPPORTED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
@@ -81,7 +82,8 @@ export function resolveImageDiskPath(row: {
  */
 export async function indexUploadedInspirationImage(
   filename: string,
-  positivePrompt?: string | null
+  positivePrompt?: string | null,
+  sourceUrl?: string | null
 ): Promise<number | null> {
   const safeName = path.basename(String(filename || '').trim());
   if (!safeName) return null;
@@ -95,11 +97,33 @@ export async function indexUploadedInspirationImage(
   const stat = await fs.promises.stat(fullPath).catch(() => null);
   if (!stat || !stat.isFile() || stat.size <= 0) return null;
 
+  const cleanSourceUrl = normalizeHttpUrl(sourceUrl);
   const relativePath = `__uploaded__/${safeName}`;
   const existing = db
     .prepare('SELECT id FROM images WHERE relative_path = ? LIMIT 1')
     .get(relativePath) as { id: number } | undefined;
   if (existing) {
+    if (cleanSourceUrl) {
+      const metaRow = db
+        .prepare('SELECT provenance_json FROM image_metadata WHERE image_id = ? LIMIT 1')
+        .get(existing.id) as { provenance_json?: string | null } | undefined;
+      try {
+        const parsed = metaRow?.provenance_json ? JSON.parse(metaRow.provenance_json) : {};
+        if (!parsed?.sourceUrl) {
+          const nextProvenance = JSON.stringify({
+            ...(parsed && typeof parsed === 'object' ? parsed : {}),
+            source: parsed?.source || 'uploaded_inspiration',
+            sourceUrl: cleanSourceUrl,
+          });
+          db.prepare('UPDATE image_metadata SET provenance_json = ? WHERE image_id = ?').run(
+            nextProvenance,
+            existing.id
+          );
+        }
+      } catch {
+        // Ignore malformed provenance_json on pre-existing row
+      }
+    }
     return existing.id;
   }
 
@@ -111,6 +135,11 @@ export async function indexUploadedInspirationImage(
 
   const mtimeIso = stat.mtime.toISOString();
   const cleanPrompt = (positivePrompt || '').trim() || null;
+  const provenanceJson = JSON.stringify(
+    cleanSourceUrl
+      ? { source: 'uploaded_inspiration', sourceUrl: cleanSourceUrl }
+      : { source: 'uploaded_inspiration' }
+  );
 
   const imageId = db.transaction(() => {
     const info = db
@@ -140,8 +169,8 @@ export async function indexUploadedInspirationImage(
     db.prepare(
       `INSERT INTO image_metadata (
         image_id, positive_prompt, missing_fields_json, provenance_json, raw_metadata_json
-      ) VALUES (?, ?, '[]', '{"source":"uploaded_inspiration"}', '{}')`
-    ).run(id, cleanPrompt);
+      ) VALUES (?, ?, '[]', ?, '{}')`
+    ).run(id, cleanPrompt, provenanceJson);
 
     return id;
   })();

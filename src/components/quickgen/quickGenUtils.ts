@@ -26,6 +26,7 @@ export interface QuickGenPrefillLora {
 export interface QuickGenInspirationImage {
   sourceImageId?: number | null;
   filename?: string | null;
+  sourceUrl?: string | null;
   thumbnailUrl?: string | null;
   label?: string | null;
 }

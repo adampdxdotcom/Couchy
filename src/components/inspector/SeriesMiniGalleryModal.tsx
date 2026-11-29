@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ExternalLink,
   Heart,
   Layers,
   Loader2,
@@ -13,6 +14,7 @@ import type {
   ImageSeriesKind,
   QueuedGhostCardItem,
 } from '../../shared/types.ts';
+import { normalizeHttpUrl } from '../../shared/utils.ts';
 import { GhostCancelButton } from '../gallery/GhostCancelButton.tsx';
 
 interface SeriesMiniGalleryModalProps {
@@ -101,6 +103,7 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
               const isLatest = idx === items.length - 1;
               const isBusy = busyId === item.imageId;
               const isInspo = Boolean(item.isUploadedReference);
+              const inspoSourceUrl = isInspo ? normalizeHttpUrl(item.inspirationSourceUrl) : null;
 
               return (
                 <div
@@ -114,37 +117,52 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
                   }`}
                 >
                   {/* Thumbnail Trigger -> Jumps Inspector to This Step */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectIteration(item.imageId);
-                      onClose();
-                    }}
-                    className="relative aspect-[3/4] w-full bg-zinc-900 overflow-hidden cursor-pointer text-left"
-                    title={
-                      isInspo
-                        ? `Inspect Uploaded Inspiration (${item.width}×${item.height})`
-                        : `Inspect Step #${idx + 1} (${item.width}×${item.height})`
-                    }
-                  >
-                    <img
-                      src={item.thumbnailUrl}
-                      alt={item.filename}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
+                  <div className="relative aspect-[3/4] w-full bg-zinc-900 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectIteration(item.imageId);
+                        onClose();
+                      }}
+                      className="block w-full h-full cursor-pointer text-left"
+                      title={
+                        isInspo
+                          ? `Inspect Uploaded Inspiration (${item.width}×${item.height})`
+                          : `Inspect Step #${idx + 1} (${item.width}×${item.height})`
+                      }
+                    >
+                      <img
+                        src={item.thumbnailUrl}
+                        alt={item.filename}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                      />
+                    </button>
 
-                    {/* Step Badge & Current Indicator */}
-                    <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold tabular-nums ${
-                          isInspo
-                            ? 'bg-cyan-950/90 border-cyan-500/50 text-cyan-200'
-                            : 'bg-black/80 border-zinc-700/70 text-zinc-100'
-                        }`}
-                      >
-                        {isInspo ? 'Inspo' : `#${idx + 1}`}
-                      </span>
+                    {/* Step Badge & Current Indicator (sibling to button so Inspo link is valid HTML) */}
+                    <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5 pointer-events-none">
+                      {isInspo && inspoSourceUrl ? (
+                        <a
+                          href={inspoSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold tabular-nums bg-cyan-950/90 hover:bg-cyan-900 border-cyan-500/50 hover:border-cyan-300 text-cyan-200 hover:text-white transition-colors"
+                          title={`Open inspiration source (${inspoSourceUrl})`}
+                        >
+                          <span>Inspo</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ) : (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold tabular-nums ${
+                            isInspo
+                              ? 'bg-cyan-950/90 border-cyan-500/50 text-cyan-200'
+                              : 'bg-black/80 border-zinc-700/70 text-zinc-100'
+                          }`}
+                        >
+                          {isInspo ? 'Inspo' : `#${idx + 1}`}
+                        </span>
+                      )}
                       {isSelected && (
                         <span className="px-1.5 py-0.5 rounded bg-indigo-600/90 text-[10px] font-medium text-white">
                           Viewing
@@ -153,7 +171,7 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
                     </div>
 
                     {/* Poster / Star Indicators */}
-                    <div className="absolute top-2 right-2 flex items-center gap-1">
+                    <div className="absolute top-2 right-2 flex items-center gap-1 pointer-events-none">
                       {item.rating > 0 && !isInspo && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-amber-300 tabular-nums">
                           <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
@@ -163,19 +181,32 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
                     </div>
 
                     {/* Resolution Chip */}
-                    <div className="absolute bottom-2 left-2">
+                    <div className="absolute bottom-2 left-2 pointer-events-none">
                       <span className="px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-zinc-300 tabular-nums">
                         {item.width}×{item.height}
                       </span>
                     </div>
-                  </button>
+                  </div>
 
                   {/* Compact Curation & Action Footer */}
                   <div className="px-2.5 py-2 border-t border-zinc-800/80 bg-zinc-950 flex items-center justify-between gap-1.5">
                     {isInspo ? (
-                      <span className="px-2 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium">
-                        Inspiration
-                      </span>
+                      inspoSourceUrl ? (
+                        <a
+                          href={inspoSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 hover:border-cyan-400/60 text-cyan-300 hover:text-cyan-100 text-[11px] font-medium transition-colors"
+                          title={`Open inspiration source (${inspoSourceUrl})`}
+                        >
+                          <span>Inspiration</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="px-2 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium">
+                          Inspiration
+                        </span>
+                      )
                     ) : (
                       <button
                         type="button"

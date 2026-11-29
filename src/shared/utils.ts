@@ -627,3 +627,20 @@ export function getPortraitImageStyle(crop?: { x: number; y: number; zoom: numbe
     transform: normalized.zoom > 1.001 ? `scale(${normalized.zoom})` : undefined,
   };
 }
+
+/**
+ * Validates and normalizes an external http(s) URL, returning null for non-http(s) or invalid values.
+ */
+export function normalizeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+

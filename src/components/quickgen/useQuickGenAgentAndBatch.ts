@@ -289,6 +289,8 @@ export function useQuickGenAgentAndBatch({
           branchFromImageId: null,
           inspirationFilename:
             !activeSeriesId && !branchFromImageId ? (inspirationImage?.filename ?? null) : null,
+          inspirationSourceUrl:
+            !activeSeriesId && !branchFromImageId ? (inspirationImage?.sourceUrl ?? null) : null,
           inspirationSourceImageId:
             !activeSeriesId && !branchFromImageId
               ? (inspirationImage?.sourceImageId ?? null)
@@ -321,6 +323,8 @@ export function useQuickGenAgentAndBatch({
           branchFromImageId: isMultiShotSet ? null : branchFromImageId,
           inspirationFilename:
             !activeSeriesId && !branchFromImageId ? (inspirationImage?.filename ?? null) : null,
+          inspirationSourceUrl:
+            !activeSeriesId && !branchFromImageId ? (inspirationImage?.sourceUrl ?? null) : null,
           inspirationSourceImageId:
             !activeSeriesId && !branchFromImageId
               ? (inspirationImage?.sourceImageId ?? null)

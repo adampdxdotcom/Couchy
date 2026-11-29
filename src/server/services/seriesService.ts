@@ -9,6 +9,7 @@ import type {
   ImageSeriesKind,
   QuickGenChatMessage,
 } from '../../shared/types.ts';
+import { normalizeHttpUrl } from '../../shared/utils.ts';
 
 /**
  * Safely parses a JSON-serialized QuickGenChatMessage array stored on an iteration step.
@@ -690,6 +691,7 @@ interface RawSeriesMemberRow {
   height: number;
   is_missing: number;
   is_uploaded_reference: number;
+  provenance_json?: string | null;
   is_favorite: number;
   rating: number;
   is_rejected: number;
@@ -700,6 +702,16 @@ function normalizeSeriesKind(raw: string | null | undefined): ImageSeriesKind {
   return raw === 'multi_shot' ? 'multi_shot' : 'iterative';
 }
 
+function extractInspirationSourceUrl(rawProvenance: string | null | undefined): string | null {
+  if (!rawProvenance || !rawProvenance.trim()) return null;
+  try {
+    const parsed = JSON.parse(rawProvenance);
+    return normalizeHttpUrl(parsed?.sourceUrl);
+  } catch {
+    return null;
+  }
+}
+
 function buildSeriesItemRecord(
   r: RawSeriesMemberRow,
   includeChatSnapshot = true
@@ -707,6 +719,7 @@ function buildSeriesItemRecord(
   const hashParam = r.content_hash ? `?h=${String(r.content_hash).slice(0, 12)}` : '';
   const chatSnapshot = includeChatSnapshot ? parseChatSnapshot(r.chat_snapshot_json) : [];
   const hasChat = includeChatSnapshot ? chatSnapshot.length > 0 : Boolean(r.has_chat);
+  const isUploadedReference = Boolean(r.is_uploaded_reference);
   return {
     seriesId: r.series_id,
     imageId: r.image_id,
@@ -721,7 +734,10 @@ function buildSeriesItemRecord(
     createdAt: r.item_created_at,
     hasChat,
     chatSnapshot,
-    isUploadedReference: Boolean(r.is_uploaded_reference),
+    isUploadedReference,
+    inspirationSourceUrl: isUploadedReference
+      ? extractInspirationSourceUrl(r.provenance_json)
+      : null,
     isRejected: Boolean(r.is_rejected),
     isArchived: Boolean(r.is_archived),
   };
@@ -775,6 +791,7 @@ export function enrichSingleImageWithSeries(
          isi.chat_snapshot_json, isi.created_at AS item_created_at,
          i.filename, i.content_hash, i.width, i.height, i.is_missing,
          COALESCE(i.is_uploaded_reference, 0) AS is_uploaded_reference,
+         im.provenance_json,
          COALESCE(r.is_favorite, 0) AS is_favorite,
          COALESCE(r.rating, 0) AS rating,
          COALESCE(r.is_rejected, 0) AS is_rejected,
@@ -782,6 +799,7 @@ export function enrichSingleImageWithSeries(
        FROM image_series_items isi
        JOIN image_series s ON s.id = isi.series_id
        JOIN images i ON i.id = isi.image_id
+       LEFT JOIN image_metadata im ON im.image_id = i.id
        LEFT JOIN ratings r ON r.content_hash = i.content_hash
        WHERE isi.series_id = ? AND i.is_missing = 0
        ORDER BY isi.step_order ASC`
@@ -822,6 +840,7 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
          isi.created_at AS item_created_at,
          i.filename, i.content_hash, i.width, i.height, i.is_missing,
          COALESCE(i.is_uploaded_reference, 0) AS is_uploaded_reference,
+         im.provenance_json,
          COALESCE(r.is_favorite, 0) AS is_favorite,
          COALESCE(r.rating, 0) AS rating,
          COALESCE(r.is_rejected, 0) AS is_rejected,
@@ -829,6 +848,7 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
        FROM image_series_items isi
        JOIN image_series s ON s.id = isi.series_id
        JOIN images i ON i.id = isi.image_id
+       LEFT JOIN image_metadata im ON im.image_id = i.id
        LEFT JOIN ratings r ON r.content_hash = i.content_hash
        WHERE i.is_missing = 0
        ORDER BY isi.series_id ASC, isi.step_order ASC`

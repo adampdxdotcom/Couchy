@@ -253,22 +253,45 @@ export function resolvePromptProgressState(
     return { cardState: 'indexing', progressPercent: 100 };
   }
 
-  // 2. Has emitted real multi-step sampling progress for this prompt_id
+  // 2. Has emitted real multi-step sampling progress for this specific prompt_id
   if (pid && liveMonitorState.promptProgressMap.has(pid)) {
     const pct = liveMonitorState.promptProgressMap.get(pid)!;
     return { cardState: 'generating', progressPercent: pct };
   }
 
-  // 3. Fallback when WebSocket frames didn't include prompt_id but a job is actively stepping
+  // 3. Explicitly queued in ComfyUI /queue -> never borrow progress from the running job
+  if (pid && liveMonitorState.pendingPromptIds.has(pid)) {
+    return { cardState: 'queued', progressPercent: null };
+  }
+
+  // 4. Another prompt_id is already known to be actively running -> never leak its progress here
+  const activePid = liveMonitorState.activePromptId;
+  if (activePid && pid !== activePid) {
+    return { cardState: 'queued', progressPercent: null };
+  }
   if (
-    isFallbackActiveJob &&
+    liveMonitorState.runningPromptIds.size > 0 &&
+    (!pid || !liveMonitorState.runningPromptIds.has(pid))
+  ) {
+    return { cardState: 'queued', progressPercent: null };
+  }
+
+  // 5. Confirmed running prompt (or sole fallback only when ComfyUI hasn't identified any running prompt_id)
+  const isConfirmedRunningPid = Boolean(
+    pid && (pid === activePid || liveMonitorState.runningPromptIds.has(pid))
+  );
+  const hasNoIdentifiedRunningPrompt =
+    !activePid && liveMonitorState.runningPromptIds.size === 0;
+
+  if (
+    (isConfirmedRunningPid || (isFallbackActiveJob && hasNoIdentifiedRunningPrompt)) &&
     liveMonitorState.runningCount > 0 &&
     liveMonitorState.progressPercent !== null
   ) {
     return { cardState: 'generating', progressPercent: liveMonitorState.progressPercent };
   }
 
-  // 4. Waiting in queue or loading models before step 1 begins -> show 'Pending' (progressPercent = null)
+  // 6. Waiting in queue or loading models before step 1 begins -> show 'Pending' (progressPercent = null)
   return { cardState: 'queued', progressPercent: null };
 }
 

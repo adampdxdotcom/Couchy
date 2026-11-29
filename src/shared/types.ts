@@ -123,6 +123,7 @@ export interface ImageSeriesItem {
   hasChat?: boolean;
   chatSnapshot: QuickGenChatMessage[];
   isUploadedReference?: boolean;
+  inspirationSourceUrl?: string | null;
   isRejected?: boolean;
   isArchived?: boolean;
 }

@@ -52,6 +52,7 @@ export interface DispatchGenerationBatchInput {
   seriesId?: number | null;
   branchFromImageId?: number | null;
   inspirationFilename?: string | null;
+  inspirationSourceUrl?: string | null;
   inspirationSourceImageId?: number | null;
   chatSnapshot?: QuickGenChatMessage[];
 }
@@ -420,7 +421,8 @@ export async function dispatchGenerationBatch(
     if (typeof input.inspirationFilename === 'string' && input.inspirationFilename.trim()) {
       inspirationImageId = await indexUploadedInspirationImage(
         input.inspirationFilename.trim(),
-        promptList[0]
+        promptList[0],
+        input.inspirationSourceUrl ?? null
       );
     } else if (
       input.inspirationSourceImageId !== null &&

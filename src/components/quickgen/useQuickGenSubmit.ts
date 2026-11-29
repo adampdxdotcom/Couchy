@@ -62,11 +62,10 @@ export function useQuickGenSubmit({
   const [fallbackInspirationImage, setFallbackInspirationImage] =
     useState<QuickGenInspirationImage | null>(null);
 
-  const setInspirationFilename: React.Dispatch<React.SetStateAction<string | null>> = (val) => {
-    setInspirationImage((prev) => {
-      const nextName = typeof val === 'function' ? val(prev?.filename ?? null) : val;
-      return nextName ? { filename: nextName, label: nextName } : null;
-    });
+  const setUploadedInspiration = (filename: string | null, sourceUrl?: string | null) => {
+    setInspirationImage(
+      filename ? { filename, sourceUrl: sourceUrl ?? null, label: filename } : null
+    );
     setFallbackInspirationImage(null);
   };
 
@@ -237,7 +236,7 @@ export function useQuickGenSubmit({
     pulseHighlight,
     setPrompt,
     setIsMinimized,
-    setInspirationFilename,
+    setUploadedInspiration,
     setAspectRatio,
     setAttachedCharacter,
     setCharacterLoraStrength,

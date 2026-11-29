@@ -2252,6 +2252,18 @@ function normalizePortraitCrop(raw) {
     zoom: Math.round(Math.min(3, Math.max(1, rawZoom)) * 100) / 100
   };
 }
+function normalizeHttpUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 var ASPECT_RATIO_PRESETS;
 var init_utils = __esm({
   "src/shared/utils.ts"() {
@@ -6508,10 +6520,20 @@ function setExclusiveSeriesFavorite(imageId, isFavorite) {
 function normalizeSeriesKind(raw) {
   return raw === "multi_shot" ? "multi_shot" : "iterative";
 }
+function extractInspirationSourceUrl(rawProvenance) {
+  if (!rawProvenance || !rawProvenance.trim()) return null;
+  try {
+    const parsed = JSON.parse(rawProvenance);
+    return normalizeHttpUrl(parsed?.sourceUrl);
+  } catch {
+    return null;
+  }
+}
 function buildSeriesItemRecord(r, includeChatSnapshot = true) {
   const hashParam = r.content_hash ? `?h=${String(r.content_hash).slice(0, 12)}` : "";
   const chatSnapshot = includeChatSnapshot ? parseChatSnapshot(r.chat_snapshot_json) : [];
   const hasChat = includeChatSnapshot ? chatSnapshot.length > 0 : Boolean(r.has_chat);
+  const isUploadedReference = Boolean(r.is_uploaded_reference);
   return {
     seriesId: r.series_id,
     imageId: r.image_id,
@@ -6526,7 +6548,8 @@ function buildSeriesItemRecord(r, includeChatSnapshot = true) {
     createdAt: r.item_created_at,
     hasChat,
     chatSnapshot,
-    isUploadedReference: Boolean(r.is_uploaded_reference),
+    isUploadedReference,
+    inspirationSourceUrl: isUploadedReference ? extractInspirationSourceUrl(r.provenance_json) : null,
     isRejected: Boolean(r.is_rejected),
     isArchived: Boolean(r.is_archived)
   };
@@ -6562,6 +6585,7 @@ function enrichSingleImageWithSeries(img, preferredSeriesId) {
          isi.chat_snapshot_json, isi.created_at AS item_created_at,
          i.filename, i.content_hash, i.width, i.height, i.is_missing,
          COALESCE(i.is_uploaded_reference, 0) AS is_uploaded_reference,
+         im.provenance_json,
          COALESCE(r.is_favorite, 0) AS is_favorite,
          COALESCE(r.rating, 0) AS rating,
          COALESCE(r.is_rejected, 0) AS is_rejected,
@@ -6569,6 +6593,7 @@ function enrichSingleImageWithSeries(img, preferredSeriesId) {
        FROM image_series_items isi
        JOIN image_series s ON s.id = isi.series_id
        JOIN images i ON i.id = isi.image_id
+       LEFT JOIN image_metadata im ON im.image_id = i.id
        LEFT JOIN ratings r ON r.content_hash = i.content_hash
        WHERE isi.series_id = ? AND i.is_missing = 0
        ORDER BY isi.step_order ASC`
@@ -6596,6 +6621,7 @@ function collapseSeriesInGalleryPool(pool) {
          isi.created_at AS item_created_at,
          i.filename, i.content_hash, i.width, i.height, i.is_missing,
          COALESCE(i.is_uploaded_reference, 0) AS is_uploaded_reference,
+         im.provenance_json,
          COALESCE(r.is_favorite, 0) AS is_favorite,
          COALESCE(r.rating, 0) AS rating,
          COALESCE(r.is_rejected, 0) AS is_rejected,
@@ -6603,6 +6629,7 @@ function collapseSeriesInGalleryPool(pool) {
        FROM image_series_items isi
        JOIN image_series s ON s.id = isi.series_id
        JOIN images i ON i.id = isi.image_id
+       LEFT JOIN image_metadata im ON im.image_id = i.id
        LEFT JOIN ratings r ON r.content_hash = i.content_hash
        WHERE i.is_missing = 0
        ORDER BY isi.series_id ASC, isi.step_order ASC`
@@ -6679,6 +6706,7 @@ var init_seriesService = __esm({
   "src/server/services/seriesService.ts"() {
     init_db();
     init_seriesChatSnapshotUtils();
+    init_utils();
   }
 });
 
@@ -7291,7 +7319,21 @@ function resolvePromptProgressState(pid, dbStatus, hasOutputImage, isFallbackAct
     const pct = liveMonitorState.promptProgressMap.get(pid);
     return { cardState: "generating", progressPercent: pct };
   }
-  if (isFallbackActiveJob && liveMonitorState.runningCount > 0 && liveMonitorState.progressPercent !== null) {
+  if (pid && liveMonitorState.pendingPromptIds.has(pid)) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  const activePid = liveMonitorState.activePromptId;
+  if (activePid && pid !== activePid) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  if (liveMonitorState.runningPromptIds.size > 0 && (!pid || !liveMonitorState.runningPromptIds.has(pid))) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  const isConfirmedRunningPid = Boolean(
+    pid && (pid === activePid || liveMonitorState.runningPromptIds.has(pid))
+  );
+  const hasNoIdentifiedRunningPrompt = !activePid && liveMonitorState.runningPromptIds.size === 0;
+  if ((isConfirmedRunningPid || isFallbackActiveJob && hasNoIdentifiedRunningPrompt) && liveMonitorState.runningCount > 0 && liveMonitorState.progressPercent !== null) {
     return { cardState: "generating", progressPercent: liveMonitorState.progressPercent };
   }
   return { cardState: "queued", progressPercent: null };
@@ -7705,10 +7747,6 @@ function collectGenerationBatchGhosts(seenPromptIds) {
       ORDER BY gi.batch_id DESC, gi.item_index ASC
     `
   ).all();
-  const submittedRows = rows.filter((r) => r.status === "submitted");
-  const oldestSubmittedItemId = submittedRows.length > 0 ? [...submittedRows].sort(
-    (a, b) => a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
-  )[0].item_id : null;
   const activeComfyBatchIds = /* @__PURE__ */ new Set();
   for (const r of rows) {
     const pid = r.comfyui_prompt_id || null;
@@ -7717,6 +7755,7 @@ function collectGenerationBatchGhosts(seenPromptIds) {
     }
   }
   const validRowsByBatch = /* @__PURE__ */ new Map();
+  const validSubmittedRows = [];
   for (const r of rows) {
     const bid = Number(r.batch_id);
     if (isBatchCancelled(bid)) continue;
@@ -7731,10 +7770,16 @@ function collectGenerationBatchGhosts(seenPromptIds) {
       continue;
     }
     if (pid) seenPromptIds.add(pid);
+    if (r.status === "submitted" && !r.output_image_id) {
+      validSubmittedRows.push(r);
+    }
     const list = validRowsByBatch.get(bid);
     if (list) list.push(r);
     else validRowsByBatch.set(bid, [r]);
   }
+  const oldestSubmittedItemId = validSubmittedRows.length > 0 ? [...validSubmittedRows].sort(
+    (a, b) => a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
+  )[0].item_id : null;
   const finishedCountByBatch = /* @__PURE__ */ new Map();
   const cancelledBatchSet = /* @__PURE__ */ new Set();
   if (validRowsByBatch.size > 0) {
@@ -7867,7 +7912,7 @@ function collectReproductionJobGhosts(seenPromptIds, existingCount) {
       ORDER BY rj.id DESC
     `
   ).all();
-  const items = [];
+  const validReproEntries = [];
   for (const rj of reproRows) {
     const pid = rj.comfyui_prompt_id || null;
     if (pid && seenPromptIds.has(pid)) continue;
@@ -7884,12 +7929,18 @@ function collectReproductionJobGhosts(seenPromptIds, existingCount) {
       continue;
     }
     if (pid) seenPromptIds.add(pid);
+    validReproEntries.push({ rj, pid, outputImageId });
+  }
+  const activeReproJobIds = validReproEntries.filter((entry) => entry.rj.status !== "completed" && !entry.outputImageId).map((entry) => Number(entry.rj.job_id));
+  const oldestActiveReproJobId = activeReproJobIds.length > 0 ? Math.min(...activeReproJobIds) : null;
+  const items = [];
+  for (const { rj, pid, outputImageId } of validReproEntries) {
     const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : void 0;
     const { cardState, progressPercent } = resolvePromptProgressState(
       pid,
       rj.status,
       Boolean(outputImageId),
-      existingCount + items.length === 0
+      existingCount === 0 && oldestActiveReproJobId !== null && Number(rj.job_id) === oldestActiveReproJobId
     );
     const reproLoraNames = queueMeta?.loraNames || parseLoraNamesJson(rj.img_lora_names_json);
     const seriesTarget = rj.source_image_id ? resolveSeriesTargetForJob(null, Number(rj.source_image_id), outputImageId, true) : { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
@@ -9051,7 +9102,7 @@ function resolveImageDiskPath(row) {
   }
   return path12.resolve(appConfig.comfyuiOutputDir, rel);
 }
-async function indexUploadedInspirationImage(filename, positivePrompt) {
+async function indexUploadedInspirationImage(filename, positivePrompt, sourceUrl) {
   const safeName = path12.basename(String(filename || "").trim());
   if (!safeName) return null;
   const fullPath = path12.resolve(appConfig.uploadedImagesDir, safeName);
@@ -9061,9 +9112,28 @@ async function indexUploadedInspirationImage(filename, positivePrompt) {
   }
   const stat = await fs12.promises.stat(fullPath).catch(() => null);
   if (!stat || !stat.isFile() || stat.size <= 0) return null;
+  const cleanSourceUrl = normalizeHttpUrl(sourceUrl);
   const relativePath = `__uploaded__/${safeName}`;
   const existing = db.prepare("SELECT id FROM images WHERE relative_path = ? LIMIT 1").get(relativePath);
   if (existing) {
+    if (cleanSourceUrl) {
+      const metaRow = db.prepare("SELECT provenance_json FROM image_metadata WHERE image_id = ? LIMIT 1").get(existing.id);
+      try {
+        const parsed = metaRow?.provenance_json ? JSON.parse(metaRow.provenance_json) : {};
+        if (!parsed?.sourceUrl) {
+          const nextProvenance = JSON.stringify({
+            ...parsed && typeof parsed === "object" ? parsed : {},
+            source: parsed?.source || "uploaded_inspiration",
+            sourceUrl: cleanSourceUrl
+          });
+          db.prepare("UPDATE image_metadata SET provenance_json = ? WHERE image_id = ?").run(
+            nextProvenance,
+            existing.id
+          );
+        }
+      } catch {
+      }
+    }
     return existing.id;
   }
   const contentHash = computeFileSha256(fullPath);
@@ -9073,6 +9143,9 @@ async function indexUploadedInspirationImage(filename, positivePrompt) {
   }
   const mtimeIso = stat.mtime.toISOString();
   const cleanPrompt = (positivePrompt || "").trim() || null;
+  const provenanceJson = JSON.stringify(
+    cleanSourceUrl ? { source: "uploaded_inspiration", sourceUrl: cleanSourceUrl } : { source: "uploaded_inspiration" }
+  );
   const imageId = db.transaction(() => {
     const info = db.prepare(
       `INSERT INTO images
@@ -9097,8 +9170,8 @@ async function indexUploadedInspirationImage(filename, positivePrompt) {
     db.prepare(
       `INSERT INTO image_metadata (
         image_id, positive_prompt, missing_fields_json, provenance_json, raw_metadata_json
-      ) VALUES (?, ?, '[]', '{"source":"uploaded_inspiration"}', '{}')`
-    ).run(id, cleanPrompt);
+      ) VALUES (?, ?, '[]', ?, '{}')`
+    ).run(id, cleanPrompt, provenanceJson);
     return id;
   })();
   invalidateStorageUsageStatsCache();
@@ -9202,6 +9275,7 @@ var init_scannerMediaUtils = __esm({
     init_fsWalkService();
     init_settingsService();
     init_storageStatsService();
+    init_utils();
     SUPPORTED_EXTENSIONS = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp"]);
     isThumbnailMigrationRunning = false;
     LOCAL_INSPIRATION_MAX_PIXELS = 1e6;
@@ -22072,7 +22146,8 @@ async function dispatchGenerationBatch(input) {
     if (typeof input.inspirationFilename === "string" && input.inspirationFilename.trim()) {
       inspirationImageId = await indexUploadedInspirationImage(
         input.inspirationFilename.trim(),
-        promptList[0]
+        promptList[0],
+        input.inspirationSourceUrl ?? null
       );
     } else if (input.inspirationSourceImageId !== null && input.inspirationSourceImageId !== void 0 && Number.isInteger(Number(input.inspirationSourceImageId)) && Number(input.inspirationSourceImageId) > 0) {
       inspirationImageId = await createUploadedInspirationFromImageId(
@@ -25270,6 +25345,7 @@ async function executeProgressiveAgentBatch(params) {
     seriesId: totalCount > 1 ? null : params.seriesId ?? null,
     branchFromImageId: totalCount > 1 ? null : params.branchFromImageId ?? null,
     inspirationFilename: params.inspirationFilename ?? null,
+    inspirationSourceUrl: params.inspirationSourceUrl ?? null,
     inspirationSourceImageId: params.inspirationSourceImageId ?? null,
     chatSnapshot: params.chatSnapshot
   });
@@ -25886,6 +25962,7 @@ var init_generationRoutes = __esm({
           seriesId: body.seriesId ?? null,
           branchFromImageId: body.branchFromImageId ?? null,
           inspirationFilename: body.inspirationFilename ?? null,
+          inspirationSourceUrl: body.inspirationSourceUrl ?? null,
           inspirationSourceImageId: body.inspirationSourceImageId ?? null,
           chatMessages: Array.isArray(body.chatMessages) ? body.chatMessages : void 0,
           chatSnapshot: body.chatSnapshot
@@ -25987,6 +26064,7 @@ var init_generationRoutes = __esm({
           seriesId: body.seriesId,
           branchFromImageId: body.branchFromImageId,
           inspirationFilename: body.inspirationFilename,
+          inspirationSourceUrl: body.inspirationSourceUrl,
           inspirationSourceImageId: body.inspirationSourceImageId,
           chatSnapshot: body.chatSnapshot
         });
