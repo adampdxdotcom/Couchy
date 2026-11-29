@@ -21,6 +21,7 @@ export type InspectorPhotoNavTarget =
   | {
       type: 'card';
       cardId: number;
+      seriesId?: number | null;
       iterationId: number;
       originalUrl: string;
     };
@@ -29,7 +30,9 @@ export interface InspectorNavigationTargets {
   prevPhoto: InspectorPhotoNavTarget | null;
   nextPhoto: InspectorPhotoNavTarget | null;
   prevStackCardId: number | null;
+  prevStackSeriesId?: number | null;
   nextStackCardId: number | null;
+  nextStackSeriesId?: number | null;
 }
 
 /**
@@ -95,6 +98,7 @@ function resolveCardEntryPhoto(
       return {
         type: 'card',
         cardId: card.id,
+        seriesId: card.seriesId ?? null,
         iterationId: chosen.imageId,
         originalUrl: chosen.originalUrl,
       };
@@ -103,6 +107,7 @@ function resolveCardEntryPhoto(
     return {
       type: 'card',
       cardId: card.id,
+      seriesId: card.seriesId ?? null,
       iterationId: card.id,
       originalUrl: card.originalUrl,
     };
@@ -112,6 +117,7 @@ function resolveCardEntryPhoto(
   return {
     type: 'card',
     cardId: card.id,
+    seriesId: card.seriesId ?? null,
     iterationId: card.id,
     originalUrl: card.originalUrl,
   };
@@ -125,6 +131,7 @@ export function resolveInspectorNavigationTargets(params: {
   activeImageId: number;
   activeSeriesItems?: ImageSeriesItem[];
   cardImageId: number;
+  cardSeriesId?: number | null;
   galleryCards: ImageRecord[];
   filter?: InspectorVisibilityFilter;
 }): InspectorNavigationTargets {
@@ -132,6 +139,7 @@ export function resolveInspectorNavigationTargets(params: {
     activeImageId,
     activeSeriesItems,
     cardImageId,
+    cardSeriesId = null,
     galleryCards,
     filter = DEFAULT_INSPECTOR_VISIBILITY_FILTER,
   } = params;
@@ -183,7 +191,15 @@ export function resolveInspectorNavigationTargets(params: {
   }
 
   // 2. Roll into adjacent gallery cards when reaching the edge of the current stack (or standalone photo)
-  let cardIdx = galleryCards.findIndex((c) => c.id === cardImageId);
+  let cardIdx =
+    cardSeriesId !== null
+      ? galleryCards.findIndex(
+          (c) => c.id === cardImageId && (c.seriesId ?? null) === cardSeriesId
+        )
+      : -1;
+  if (cardIdx < 0) {
+    cardIdx = galleryCards.findIndex((c) => c.id === cardImageId);
+  }
   if (cardIdx < 0) {
     cardIdx = galleryCards.findIndex((c) =>
       c.seriesItems?.some((si) => si.imageId === activeImageId)
@@ -191,11 +207,19 @@ export function resolveInspectorNavigationTargets(params: {
   }
 
   let prevStackCardId: number | null = null;
+  let prevStackSeriesId: number | null = null;
   let nextStackCardId: number | null = null;
+  let nextStackSeriesId: number | null = null;
 
   if (cardIdx >= 0) {
-    prevStackCardId = cardIdx > 0 ? galleryCards[cardIdx - 1].id : null;
-    nextStackCardId = cardIdx < galleryCards.length - 1 ? galleryCards[cardIdx + 1].id : null;
+    if (cardIdx > 0) {
+      prevStackCardId = galleryCards[cardIdx - 1].id;
+      prevStackSeriesId = galleryCards[cardIdx - 1].seriesId ?? null;
+    }
+    if (cardIdx < galleryCards.length - 1) {
+      nextStackCardId = galleryCards[cardIdx + 1].id;
+      nextStackSeriesId = galleryCards[cardIdx + 1].seriesId ?? null;
+    }
 
     if (!prevPhoto) {
       for (let i = cardIdx - 1; i >= 0; i--) {
@@ -222,6 +246,8 @@ export function resolveInspectorNavigationTargets(params: {
     prevPhoto,
     nextPhoto,
     prevStackCardId,
+    prevStackSeriesId,
     nextStackCardId,
+    nextStackSeriesId,
   };
 }

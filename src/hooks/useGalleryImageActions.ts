@@ -256,18 +256,24 @@ export function useGalleryImageActions({
   );
 
   const handleQuickFavorite = useCallback(
-    async (id: number, isFavorite: boolean) => {
+    async (id: number, isFavorite: boolean, seriesId?: number | null) => {
       const favoritedAt = isFavorite ? new Date().toISOString() : null;
-      const targetImg = images.find((img) => img.id === id);
+      const targetImg = images.find(
+        (img) => img.id === id && (seriesId == null || (img.seriesId ?? null) === seriesId)
+      );
+      const effectiveSeriesId = seriesId !== undefined ? seriesId : targetImg?.seriesId ?? null;
       setImages((prev) =>
         prev.map((img) => (img.id === id ? { ...img, isFavorite, favoritedAt } : img))
       );
       setAllImages?.((prev) =>
         prev.map((img) => (img.id === id ? { ...img, isFavorite, favoritedAt } : img))
       );
-      await api.updateImageAnnotations(id, { isFavorite });
+      await api.updateImageAnnotations(id, {
+        isFavorite,
+        ...(effectiveSeriesId ? { seriesId: effectiveSeriesId } : {}),
+      });
       // Refresh if favoriting a series poster or an image opened from a scoped detail view
-      if (!targetImg || (targetImg.seriesCount || 1) > 1) {
+      if (!targetImg || (targetImg.seriesCount || 1) > 1 || effectiveSeriesId) {
         await onRefreshAll();
       }
       pushToast(isFavorite ? 'Added to Favorites' : 'Removed from Favorites', 'info');

@@ -23,7 +23,7 @@ export interface CharacterImageTileProps {
   attachedGhost?: QueuedGhostCardItem | null;
   onOpenImage: (img: ImageRecord) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite?: (id: number, nextFav: boolean) => void;
+  onQuickFavorite?: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onSetPortrait: (img: ImageRecord) => Promise<void>;
   onReusePrompt?: (img: ImageRecord) => void;
   onOpenConversation?: (img: ImageRecord) => void;
@@ -110,7 +110,7 @@ export const CharacterImageTile: React.FC<CharacterImageTileProps> = ({
           {onQuickFavorite && (
             <button
               type="button"
-              onClick={() => onQuickFavorite(img.id, !img.isFavorite)}
+              onClick={() => onQuickFavorite(img.id, !img.isFavorite, img.seriesId ?? null)}
               aria-label="Toggle Favorite"
               className={`pointer-events-auto p-1.5 rounded-md bg-black/65 backdrop-blur-xs transition-opacity cursor-pointer mobile-show-actions ${
                 img.isFavorite

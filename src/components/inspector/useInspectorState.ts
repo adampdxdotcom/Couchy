@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client.ts';
-import { findAttachedGhostsForImage, matchAspectRatioPreset } from '../../shared/utils.ts';
+import {
+  findAttachedGhostsForImage,
+  getGalleryCardKey,
+  matchAspectRatioPreset,
+} from '../../shared/utils.ts';
 import { pickDefaultCompareImageId } from './splitCompareUtils.ts';
 import {
   DEFAULT_INSPECTOR_VISIBILITY_FILTER,
@@ -55,10 +59,18 @@ interface UseInspectorStateParams {
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
-  onSelectGalleryCard?: (cardId: number, iterationId?: number | null) => void;
+  onSelectGalleryCard?: (
+    cardId: number,
+    iterationId?: number | null,
+    seriesId?: number | null
+  ) => void;
   onUpdated: () => void | Promise<void>;
   onRateImage?: (imageId: number, rating: number) => Promise<void> | void;
-  onToggleFavoriteImage?: (imageId: number, nextFavorite: boolean) => Promise<void> | void;
+  onToggleFavoriteImage?: (
+    imageId: number,
+    nextFavorite: boolean,
+    seriesId?: number | null
+  ) => Promise<void> | void;
   onRejectImage?: (imageId: number, nextRejected: boolean) => Promise<void> | void;
   onAdvanceAfterReject?: (rejectedCardId: number) => void;
   onNavigateToImage?: (imageId: number) => void;
@@ -115,7 +127,7 @@ export function useInspectorState({
   const [selectedIterationId, setSelectedIterationId] = useState<number>(
     initialIterationId ?? image.id
   );
-  const prevOuterImageIdRef = useRef<number>(image.id);
+  const prevOuterCardKeyRef = useRef<string>(getGalleryCardKey(image));
   const [slotASeriesContextId, setSlotASeriesContextId] = useState<number | null>(
     image.seriesId ?? null
   );
@@ -238,8 +250,9 @@ export function useInspectorState({
 
   // Sync selectedIterationId and reset per-card mode state when outer card or initial step changes
   useEffect(() => {
-    const outerChanged = prevOuterImageIdRef.current !== image.id;
-    prevOuterImageIdRef.current = image.id;
+    const outerCardKey = getGalleryCardKey(image);
+    const outerChanged = prevOuterCardKeyRef.current !== outerCardKey;
+    prevOuterCardKeyRef.current = outerCardKey;
     const targetId = initialIterationId ?? image.id;
 
     if (outerChanged) {
@@ -256,7 +269,7 @@ export function useInspectorState({
       setShowComparePicker(false);
     }
     setSelectedIterationId(targetId);
-  }, [image.id, initialIterationId]);
+  }, [image.id, image.seriesId, initialIterationId]);
 
   const navTargets = useMemo(
     () =>
@@ -264,10 +277,18 @@ export function useInspectorState({
         activeImageId: activeImage.id,
         activeSeriesItems: knownSeriesItems,
         cardImageId: image.id,
+        cardSeriesId: image.seriesId ?? null,
         galleryCards,
         filter: effectiveGalleryFilter,
       }),
-    [activeImage.id, effectiveGalleryFilter, galleryCards, image.id, knownSeriesItems]
+    [
+      activeImage.id,
+      effectiveGalleryFilter,
+      galleryCards,
+      image.id,
+      image.seriesId,
+      knownSeriesItems,
+    ]
   );
 
   const applyPhotoNavTarget = useCallback(
@@ -275,7 +296,7 @@ export function useInspectorState({
       if (target.type === 'step') {
         setSelectedIterationId(target.imageId);
       } else if (onSelectGalleryCard) {
-        onSelectGalleryCard(target.cardId, target.iterationId);
+        onSelectGalleryCard(target.cardId, target.iterationId, target.seriesId ?? null);
       }
     },
     [onSelectGalleryCard]
@@ -300,18 +321,20 @@ export function useInspectorState({
   const handlePrevStack = useMemo(() => {
     if (navTargets.prevStackCardId !== null && onSelectGalleryCard) {
       const cardId = navTargets.prevStackCardId;
-      return () => onSelectGalleryCard(cardId, null);
+      const seriesId = navTargets.prevStackSeriesId ?? null;
+      return () => onSelectGalleryCard(cardId, null, seriesId);
     }
     return onPrev;
-  }, [navTargets.prevStackCardId, onPrev, onSelectGalleryCard]);
+  }, [navTargets.prevStackCardId, navTargets.prevStackSeriesId, onPrev, onSelectGalleryCard]);
 
   const handleNextStack = useMemo(() => {
     if (navTargets.nextStackCardId !== null && onSelectGalleryCard) {
       const cardId = navTargets.nextStackCardId;
-      return () => onSelectGalleryCard(cardId, null);
+      const seriesId = navTargets.nextStackSeriesId ?? null;
+      return () => onSelectGalleryCard(cardId, null, seriesId);
     }
     return onNext;
-  }, [navTargets.nextStackCardId, onNext, onSelectGalleryCard]);
+  }, [navTargets.nextStackCardId, navTargets.nextStackSeriesId, onNext, onSelectGalleryCard]);
 
   // Background-prefetch adjacent chronological photos (in-stack or cross-stack) for snappy navigation
   useEffect(() => {
@@ -474,12 +497,24 @@ export function useInspectorState({
     });
 
     if (onToggleFavoriteImage) {
-      await onToggleFavoriteImage(activeImage.id, nextFavorite);
+      await onToggleFavoriteImage(activeImage.id, nextFavorite, seriesContextId);
     } else {
-      await api.updateImageAnnotations(activeImage.id, { isFavorite: nextFavorite });
+      await api.updateImageAnnotations(activeImage.id, {
+        isFavorite: nextFavorite,
+        ...(seriesContextId ? { seriesId: seriesContextId } : {}),
+      });
       await onUpdated();
     }
-  }, [activeImage.id, activeImage.isFavorite, onToggleFavoriteImage, onUpdated, showCurationFeedback]);
+    refreshActiveDetail(activeImage.id, seriesContextId);
+  }, [
+    activeImage.id,
+    activeImage.isFavorite,
+    onToggleFavoriteImage,
+    onUpdated,
+    refreshActiveDetail,
+    seriesContextId,
+    showCurationFeedback,
+  ]);
 
   const handleRejectActiveImage = useCallback(
     async (autoAdvance: boolean) => {

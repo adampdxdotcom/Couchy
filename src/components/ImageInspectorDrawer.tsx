@@ -62,11 +62,19 @@ interface ImageInspectorDrawerProps {
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
-  onSelectGalleryCard?: (cardId: number, iterationId?: number | null) => void;
+  onSelectGalleryCard?: (
+    cardId: number,
+    iterationId?: number | null,
+    seriesId?: number | null
+  ) => void;
   onUpdated: () => void | Promise<void>;
   onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onRateImage?: (imageId: number, rating: number) => Promise<void> | void;
-  onToggleFavoriteImage?: (imageId: number, nextFavorite: boolean) => Promise<void> | void;
+  onToggleFavoriteImage?: (
+    imageId: number,
+    nextFavorite: boolean,
+    seriesId?: number | null
+  ) => Promise<void> | void;
   onRejectImage?: (imageId: number, nextRejected: boolean) => Promise<void> | void;
   onAdvanceAfterReject?: (rejectedCardId: number) => void;
   onNavigateToImage?: (imageId: number) => void;
@@ -492,7 +500,16 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
             handleSplitAnnotationRefresh();
           }}
           onToggleFavorite={async (targetId, nextFavorite) => {
-            await api.updateImageAnnotations(targetId, { isFavorite: nextFavorite });
+            const targetSeriesId =
+              targetId === activeImage.id
+                ? seriesContextId
+                : targetId === compareImage?.id
+                ? compareImage?.seriesId ?? null
+                : null;
+            await api.updateImageAnnotations(targetId, {
+              isFavorite: nextFavorite,
+              ...(targetSeriesId ? { seriesId: targetSeriesId } : {}),
+            });
             handleSplitAnnotationRefresh();
           }}
           onToggleReject={async (targetId, nextRejected) => {
@@ -959,7 +976,10 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
           onClose={() => setShowSeriesMiniGallery(false)}
           onSelectIteration={(nextId) => setSelectedIterationId(nextId)}
           onToggleFavorite={async (targetId, nextFavorite) => {
-            await api.updateImageAnnotations(targetId, { isFavorite: nextFavorite });
+            await api.updateImageAnnotations(targetId, {
+              isFavorite: nextFavorite,
+              ...(seriesContextId ? { seriesId: seriesContextId } : {}),
+            });
             refreshActiveDetail(selectedIterationId);
             onUpdated();
           }}

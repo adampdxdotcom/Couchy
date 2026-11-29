@@ -1,6 +1,7 @@
 import React from 'react';
 import { Star } from 'lucide-react';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
+import { getGalleryCardKey } from '../../shared/utils.ts';
 import { CharacterImageTile } from './CharacterImageTile.tsx';
 
 interface CharacterHighestRatedCardProps {
@@ -10,7 +11,7 @@ interface CharacterHighestRatedCardProps {
   activePortraitId: number | null;
   onOpenImage: (img: ImageRecord) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite?: (id: number, nextFav: boolean) => void;
+  onQuickFavorite?: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onSetPortrait: (img: ImageRecord) => Promise<void>;
   onReusePrompt?: (img: ImageRecord) => void;
   onOpenConversation?: (img: ImageRecord) => void;
@@ -61,7 +62,7 @@ export const CharacterHighestRatedCard: React.FC<CharacterHighestRatedCardProps>
           <div className="grid grid-cols-2 gap-3 content-start items-start">
             {images.map((img) => (
               <CharacterImageTile
-                key={img.id}
+                key={getGalleryCardKey(img)}
                 img={img}
                 character={character}
                 activePortraitId={activePortraitId}

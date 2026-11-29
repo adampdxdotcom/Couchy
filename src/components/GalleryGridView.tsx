@@ -43,6 +43,7 @@ import {
   filterAndSortGhostItems,
   findAttachedGhostsForImage,
   formatImageAspectRatio,
+  getGalleryCardKey,
   isGhostOutputInImages,
 } from '../shared/utils.ts';
 import type { GalleryViewLayout } from './GalleryFilterBar.tsx';
@@ -99,7 +100,7 @@ interface GalleryGridViewProps {
   onReusePrompt?: (image: ImageRecord) => void;
   onOpenConversation?: (image: ImageRecord) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite: (id: number, nextFav: boolean) => void;
+  onQuickFavorite: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onQuickReject?: (id: number, nextRejected: boolean) => void;
   onBulkAction: (payload: any) => Promise<void>;
   onExportSelectedZip: () => void;
@@ -284,7 +285,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   const visibleGhostItems = ghostItems.filter((g) => !isGhostOutputInImages(g, images));
 
   // Separate ghosts targeting an existing series card (across all matching pages) from standalone / branch cards
-  const attachedGhostsByCardId = new Map<number, QueuedGhostCardItem>();
+  const attachedGhostsByCardKey = new Map<string, QueuedGhostCardItem>();
   const attachedGhostIds = new Set<number>();
   for (const img of images) {
     const matches = findAttachedGhostsForImage(img, visibleGhostItems);
@@ -297,7 +298,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   for (const img of pagedImages) {
     const matches = findAttachedGhostsForImage(img, visibleGhostItems);
     if (matches.length > 0) {
-      attachedGhostsByCardId.set(img.id, matches[0]);
+      attachedGhostsByCardKey.set(getGalleryCardKey(img), matches[0]);
     }
   }
   const rawStandaloneGhosts = visibleGhostItems.filter((g) => !attachedGhostIds.has(g.itemId));
@@ -646,10 +647,11 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
           })}
 
         {pagedImages.map((img) => {
+          const cardKey = getGalleryCardKey(img);
           const isSelected = selectedIds.has(img.id);
           const confirmedChars = img.characters.filter((c) => c.status === 'confirmed');
           const suggestedChars = img.characters.filter((c) => c.status === 'suggested');
-          const attachedGhost = attachedGhostsByCardId.get(img.id) || null;
+          const attachedGhost = attachedGhostsByCardKey.get(cardKey) || null;
           const shareSummary = img.civitaiShareSummary ?? null;
           const showCivitaiReactions = Boolean(
             civitaiActivityNotificationsEnabled &&
@@ -704,7 +706,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
 
           return (
             <article
-              key={img.id}
+              key={cardKey}
               className={`group relative bg-zinc-900 border rounded-xl overflow-hidden transition-all duration-300 break-inside-avoid ${
                 isSelected ? 'border-indigo-500 ring-1 ring-indigo-500' : 'border-zinc-800/80 hover:border-zinc-700'
               }`}
@@ -779,7 +781,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onQuickFavorite(img.id, !img.isFavorite)}
+                    onClick={() => onQuickFavorite(img.id, !img.isFavorite, img.seriesId ?? null)}
                     aria-label="Toggle Favorite"
                     className={`pointer-events-auto p-1.5 rounded-md bg-black/65 backdrop-blur-xs transition-opacity cursor-pointer mobile-show-actions ${
                       img.isFavorite

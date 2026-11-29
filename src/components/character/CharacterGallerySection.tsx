@@ -8,6 +8,7 @@ import type {
 import {
   filterAndSortGhostItems,
   findAttachedGhostsForImage,
+  getGalleryCardKey,
   isGhostOutputInImages,
 } from '../../shared/utils.ts';
 import { GhostCancelButton } from '../gallery/GhostCancelButton.tsx';
@@ -21,7 +22,7 @@ interface CharacterGallerySectionProps {
   activePortraitId: number | null;
   onOpenImage: (img: ImageRecord) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite?: (id: number, nextFav: boolean) => void;
+  onQuickFavorite?: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onSetPortrait: (img: ImageRecord) => Promise<void>;
   onReusePrompt?: (img: ImageRecord) => void;
   onOpenConversation?: (img: ImageRecord) => void;
@@ -56,12 +57,12 @@ export const CharacterGallerySection: React.FC<CharacterGallerySectionProps> = (
 }) => {
   const visibleGhostItems = ghostItems.filter((g) => !isGhostOutputInImages(g, images));
 
-  const attachedGhostsByCardId = new Map<number, QueuedGhostCardItem>();
+  const attachedGhostsByCardKey = new Map<string, QueuedGhostCardItem>();
   const attachedGhostIds = new Set<number>();
   for (const img of images) {
     const matches = findAttachedGhostsForImage(img, visibleGhostItems);
     if (matches.length > 0) {
-      attachedGhostsByCardId.set(img.id, matches[0]);
+      attachedGhostsByCardKey.set(getGalleryCardKey(img), matches[0]);
       for (const m of matches) {
         attachedGhostIds.add(m.itemId);
       }
@@ -172,23 +173,26 @@ export const CharacterGallerySection: React.FC<CharacterGallerySectionProps> = (
             );
           })}
 
-          {images.map((img) => (
-            <CharacterImageTile
-              key={img.id}
-              img={img}
-              character={character}
-              activePortraitId={activePortraitId}
-              attachedGhost={attachedGhostsByCardId.get(img.id) || null}
-              onOpenImage={onOpenImage}
-              onQuickRate={onQuickRate}
-              onQuickFavorite={onQuickFavorite}
-              onSetPortrait={onSetPortrait}
-              onReusePrompt={onReusePrompt}
-              onOpenConversation={onOpenConversation}
-              onQuickReject={onQuickReject}
-              onCancelGhost={onCancelGhost}
-            />
-          ))}
+          {images.map((img) => {
+            const cardKey = getGalleryCardKey(img);
+            return (
+              <CharacterImageTile
+                key={cardKey}
+                img={img}
+                character={character}
+                activePortraitId={activePortraitId}
+                attachedGhost={attachedGhostsByCardKey.get(cardKey) || null}
+                onOpenImage={onOpenImage}
+                onQuickRate={onQuickRate}
+                onQuickFavorite={onQuickFavorite}
+                onSetPortrait={onSetPortrait}
+                onReusePrompt={onReusePrompt}
+                onOpenConversation={onOpenConversation}
+                onQuickReject={onQuickReject}
+                onCancelGhost={onCancelGhost}
+              />
+            );
+          })}
         </div>
       )}
     </div>

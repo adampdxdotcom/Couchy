@@ -634,37 +634,74 @@ export function attachUpscaledImageToSeries(
 }
 
 /**
- * Enforces that within any series containing `imageId`, only ONE image can be hearted (`is_favorite = 1`).
- * That hearted image becomes the series `poster_image_id`.
+ * Enforces exclusive poster favorites within a series without clobbering sibling branched stacks.
+ * When `scopedSeriesId` is given, only that stack's `poster_image_id` is updated; shared ancestors
+ * that remain the explicit poster of another series keep their `ratings.is_favorite` flag intact.
  */
-export function setExclusiveSeriesFavorite(imageId: number, isFavorite: boolean): void {
+export function setExclusiveSeriesFavorite(
+  imageId: number,
+  isFavorite: boolean,
+  scopedSeriesId?: number | null
+): void {
   const seriesRows = db
-    .prepare(`SELECT DISTINCT series_id FROM image_series_items WHERE image_id = ?`)
-    .all(imageId) as { series_id: number }[];
+    .prepare(
+      `SELECT isi.series_id, s.poster_image_id, isi.step_order,
+              (SELECT MAX(step_order) FROM image_series_items WHERE series_id = isi.series_id) AS max_step
+       FROM image_series_items isi
+       JOIN image_series s ON s.id = isi.series_id
+       WHERE isi.image_id = ?
+       ORDER BY (isi.series_id = COALESCE(?, -1)) DESC,
+                (s.poster_image_id = ?) DESC,
+                (isi.step_order = max_step) DESC,
+                isi.series_id ASC`
+    )
+    .all(imageId, scopedSeriesId ?? null, imageId) as {
+    series_id: number;
+    poster_image_id: number | null;
+    step_order: number;
+    max_step: number;
+  }[];
 
   if (seriesRows.length === 0) return;
 
+  const normalizedScope =
+    scopedSeriesId && Number.isInteger(Number(scopedSeriesId)) && Number(scopedSeriesId) > 0
+      ? Number(scopedSeriesId)
+      : null;
+
   const tx = db.transaction(() => {
     if (isFavorite) {
-      for (const { series_id } of seriesRows) {
+      // Only update the explicitly targeted stack (or the primary stack when unscoped) so
+      // hearting a shared ancestor never hijacks branched sibling stacks.
+      const targetRow =
+        (normalizedScope ? seriesRows.find((r) => r.series_id === normalizedScope) : undefined) ||
+        seriesRows[0];
+      if (!targetRow) return;
+
+      const targetSeriesId = targetRow.series_id;
+      db.prepare(
+        `UPDATE image_series SET poster_image_id = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(imageId, targetSeriesId);
+
+      // Clear sibling favorites in this stack unless the sibling is still the explicit poster of another stack
+      const siblingRows = db
+        .prepare(
+          `SELECT i.id, i.content_hash
+           FROM image_series_items isi
+           JOIN images i ON i.id = isi.image_id
+           WHERE isi.series_id = ?
+             AND isi.image_id != ?
+             AND NOT EXISTS (
+               SELECT 1 FROM image_series other
+               WHERE other.id != ? AND other.poster_image_id = isi.image_id
+             )`
+        )
+        .all(targetSeriesId, imageId, targetSeriesId) as { id: number; content_hash: string }[];
+
+      for (const sib of siblingRows) {
         db.prepare(
-          `UPDATE image_series SET poster_image_id = ?, updated_at = datetime('now') WHERE id = ?`
-        ).run(imageId, series_id);
-
-        const siblingRows = db
-          .prepare(
-            `SELECT i.id, i.content_hash
-             FROM image_series_items isi
-             JOIN images i ON i.id = isi.image_id
-             WHERE isi.series_id = ? AND isi.image_id != ?`
-          )
-          .all(series_id, imageId) as { id: number; content_hash: string }[];
-
-        for (const sib of siblingRows) {
-          db.prepare(
-            `UPDATE ratings SET is_favorite = 0, favorited_at = NULL WHERE content_hash = ?`
-          ).run(sib.content_hash);
-        }
+          `UPDATE ratings SET is_favorite = 0, favorited_at = NULL WHERE content_hash = ?`
+        ).run(sib.content_hash);
       }
     } else {
       db.prepare(
@@ -866,9 +903,11 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
 
   const membersBySeries = new Map<number, RawSeriesMemberRow[]>();
   const imageIdsInAnySeries = new Set<number>();
+  const seriesCountByImageId = new Map<number, number>();
 
   for (const row of allSeriesMemberRows) {
     imageIdsInAnySeries.add(row.image_id);
+    seriesCountByImageId.set(row.image_id, (seriesCountByImageId.get(row.image_id) ?? 0) + 1);
     const list = membersBySeries.get(row.series_id);
     if (list) list.push(row);
     else membersBySeries.set(row.series_id, [row]);
@@ -893,11 +932,20 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
     if (visibleMembers.length === 0) continue;
 
     const posterId = members[0]?.poster_image_id ?? null;
+    // Prefer this stack's explicit poster_image_id; when unset (e.g. newly branched stack),
+    // only fall back to an is_favorite image exclusive to this stack so shared hearted ancestors
+    // never hijack a branched stack's cover.
     const posterMember =
       (posterId
         ? visibleMembers.find((m) => m.image_id === posterId && Boolean(m.is_favorite))
         : undefined) ||
-      [...visibleMembers].reverse().find((m) => Boolean(m.is_favorite)) ||
+      (!posterId
+        ? [...visibleMembers]
+            .reverse()
+            .find(
+              (m) => Boolean(m.is_favorite) && (seriesCountByImageId.get(m.image_id) ?? 0) <= 1
+            )
+        : undefined) ||
       visibleMembers[visibleMembers.length - 1];
 
     const baseRecord = poolById.get(posterMember.image_id);
@@ -908,8 +956,13 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
     const seriesKind = normalizeSeriesKind(members[0]?.series_kind);
 
     let mergedShareSummary = baseRecord.civitaiShareSummary ?? null;
+    let latestFileMtime = baseRecord.fileMtime;
     for (const m of visibleMembers) {
-      const s = poolById.get(m.image_id)?.civitaiShareSummary;
+      const rec = poolById.get(m.image_id);
+      if (rec && rec.fileMtime > latestFileMtime) {
+        latestFileMtime = rec.fileMtime;
+      }
+      const s = rec?.civitaiShareSummary;
       if (!s) continue;
       if (!mergedShareSummary) {
         mergedShareSummary = { ...s };
@@ -936,10 +989,10 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
       }
     }
 
-    // Use the latest member's fileMtime when sorting by newest if the poster is an older hearted step,
-    // or keep baseRecord fields while attaching lightweight seriesItems
+    // Use the latest member's fileMtime so stacks with an older hearted cover still sort by newest activity
     result.push({
       ...baseRecord,
+      fileMtime: latestFileMtime,
       seriesId,
       seriesKind,
       seriesCount: seriesItems.length,

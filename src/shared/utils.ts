@@ -388,6 +388,13 @@ export function resolveDefaultWorkflow<
 // ==========================================
 
 /**
+ * Returns a stable unique key for a gallery card, distinguishing multiple stacks that share the same cover image ID.
+ */
+export function getGalleryCardKey(img: Pick<ImageRecord, 'id' | 'seriesId'>): string {
+  return img.seriesId ? `s${img.seriesId}-i${img.id}` : `i${img.id}`;
+}
+
+/**
  * Returns true once a ghost's output image is already present as a card or series iteration in `images`.
  */
 export function isGhostOutputInImages(

@@ -259,7 +259,7 @@ imagesRouter.patch('/:id/annotations', (req, res) => {
       return;
     }
 
-    const { rating, isFavorite, isRejected, isArchived, notes } = req.body || {};
+    const { rating, isFavorite, isRejected, isArchived, notes, seriesId } = req.body || {};
     db.prepare('INSERT OR IGNORE INTO ratings (content_hash, image_id) VALUES (?, ?)').run(
       img.content_hash,
       img.id
@@ -289,7 +289,11 @@ imagesRouter.patch('/:id/annotations', (req, res) => {
     ).run(nextRating, nextFav, nextRej, nextArch, nextNotes, favAt, img.content_hash);
 
     if (isFavorite !== undefined) {
-      setExclusiveSeriesFavorite(img.id, Boolean(isFavorite));
+      const parsedSeriesId =
+        seriesId !== undefined && seriesId !== null && Number(seriesId) > 0
+          ? Number(seriesId)
+          : null;
+      setExclusiveSeriesFavorite(img.id, Boolean(isFavorite), parsedSeriesId);
     }
 
     res.json({ ok: true });

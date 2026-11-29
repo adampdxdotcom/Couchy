@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.ts';
 import { normalizePillTypeSettings } from '../shared/pillSettings.ts';
+import { getGalleryCardKey } from '../shared/utils.ts';
 import { OptimisticRejectionTracker } from './optimisticRejectionTracker.ts';
 import type { WorkspaceTab } from '../components/TopNavHeader.tsx';
 import type {
@@ -374,8 +375,8 @@ export function useWorkspaceData(activeTab: WorkspaceTab = 'gallery') {
       setLoadedInfinitePages(nextPage);
       loadedInfinitePagesRef.current = nextPage;
       setImages((prev) => {
-        const seen = new Set(prev.map((i) => i.id));
-        const appended = incoming.filter((i) => !seen.has(i.id));
+        const seen = new Set(prev.map((i) => getGalleryCardKey(i)));
+        const appended = incoming.filter((i) => !seen.has(getGalleryCardKey(i)));
         const merged = appended.length > 0 ? [...prev, ...appended] : prev;
         imagesRef.current = merged;
         return merged;

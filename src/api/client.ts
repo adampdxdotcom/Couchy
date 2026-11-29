@@ -214,6 +214,7 @@ export const api = {
       isRejected?: boolean;
       isArchived?: boolean;
       notes?: string;
+      seriesId?: number | null;
     }
   ) =>
     requestJson<{ ok: boolean }>(`/api/images/${id}/annotations`, {

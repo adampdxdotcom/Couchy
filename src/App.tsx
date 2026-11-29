@@ -32,6 +32,7 @@ export default function App() {
   const [layout, setLayout] = useState<GalleryViewLayout>('standard');
   const [thumbScale, setThumbScale] = useState<'sm' | 'md' | 'lg'>('md');
   const [inspectedImageId, setInspectedImageId] = useState<number | null>(null);
+  const [inspectedSeriesId, setInspectedSeriesId] = useState<number | null>(null);
   const [inspectedIterationId, setInspectedIterationId] = useState<number | null>(null);
   const [inspectedFallbackImage, setInspectedFallbackImage] = useState<ImageRecord | null>(null);
   const [selectedCharacterId, setSelectedCharacterId] = useState<number | null>(null);
@@ -72,9 +73,17 @@ export default function App() {
     (
       cardId: number | null,
       iterationId: number | null = null,
-      seedRecord: ImageRecord | null = null
+      seedRecord: ImageRecord | null = null,
+      seriesId: number | null | undefined = undefined
     ) => {
+      const resolvedSeriesId =
+        cardId === null
+          ? null
+          : seriesId !== undefined
+          ? seriesId
+          : seedRecord?.seriesId ?? null;
       setInspectedImageId(cardId);
+      setInspectedSeriesId(resolvedSeriesId);
       setInspectedIterationId(cardId === null ? null : iterationId);
       if (cardId === null) {
         setInspectedFallbackImage(null);
@@ -145,9 +154,15 @@ export default function App() {
     setQuickGenPrefill,
   });
 
+  const matchesInspectedCard = (i: ImageRecord) =>
+    i.id === inspectedImageId &&
+    (inspectedSeriesId === null || (i.seriesId ?? null) === inspectedSeriesId);
+
   const inspectedFromGallery =
     inspectedImageId !== null
-      ? workspace.images.find((i) => i.id === inspectedImageId) || null
+      ? workspace.images.find(matchesInspectedCard) ||
+        workspace.images.find((i) => i.id === inspectedImageId) ||
+        null
       : null;
 
   // Fetch full record on demand when opening an image ID that is outside the active gallery page
@@ -157,11 +172,16 @@ export default function App() {
       return;
     }
     if (inspectedFromGallery) return;
-    if (inspectedFallbackImage?.id === inspectedImageId) return;
+    if (
+      inspectedFallbackImage?.id === inspectedImageId &&
+      (inspectedSeriesId === null || (inspectedFallbackImage.seriesId ?? null) === inspectedSeriesId)
+    ) {
+      return;
+    }
 
     let cancelled = false;
     api
-      .getImageDetail(inspectedImageId)
+      .getImageDetail(inspectedImageId, inspectedSeriesId)
       .then((res) => {
         if (!cancelled && res.image) {
           setInspectedFallbackImage(res.image);
@@ -170,12 +190,19 @@ export default function App() {
       .catch(() => {
         if (!cancelled) {
           setInspectedImageId(null);
+          setInspectedSeriesId(null);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [inspectedImageId, inspectedFromGallery, inspectedFallbackImage?.id]);
+  }, [
+    inspectedImageId,
+    inspectedSeriesId,
+    inspectedFromGallery,
+    inspectedFallbackImage?.id,
+    inspectedFallbackImage?.seriesId,
+  ]);
 
   const inspectedImage =
     inspectedFromGallery ||
@@ -183,7 +210,15 @@ export default function App() {
       ? inspectedFallbackImage
       : null);
 
-  const inspectedIdx = workspace.images.findIndex((i) => i.id === inspectedImageId);
+  const inspectedIdx =
+    inspectedImageId !== null
+      ? (() => {
+          const exactIdx = workspace.images.findIndex(matchesInspectedCard);
+          return exactIdx >= 0
+            ? exactIdx
+            : workspace.images.findIndex((i) => i.id === inspectedImageId);
+        })()
+      : -1;
   const hasCivitaiKey = Boolean(workspace.healthData?.config?.hasCivitaiKey);
   const showQuickGenBar =
     workspace.healthData?.config?.quickGenBoxEnabled !== false && activeTab !== 'generation';
@@ -343,7 +378,7 @@ export default function App() {
               imageActions.setSelectedIds(new Set(workspace.images.map((i) => i.id)))
             }
             onClearSelection={imageActions.handleClearSelection}
-            onOpenInspector={(img) => openInspectedImage(img.id)}
+            onOpenInspector={(img) => openInspectedImage(img.id, null, img, img.seriesId ?? null)}
             onOpenCharacterGallery={(charId) => {
               setSelectedCharacterId(charId);
               setActiveTab('characters');
@@ -535,25 +570,33 @@ export default function App() {
           ghostItems={livePolling.activeGhostItems}
           onCancelGhost={livePolling.cancelGhostJob}
           onClose={() => openInspectedImage(null)}
-          onSelectGalleryCard={(cardId, iterationId) => openInspectedImage(cardId, iterationId ?? null)}
+          onSelectGalleryCard={(cardId, iterationId, seriesId) =>
+            openInspectedImage(cardId, iterationId ?? null, null, seriesId)
+          }
           onPrev={
             inspectedIdx > 0
-              ? () => openInspectedImage(workspace.images[inspectedIdx - 1].id)
+              ? () => {
+                  const prevCard = workspace.images[inspectedIdx - 1];
+                  openInspectedImage(prevCard.id, null, prevCard, prevCard.seriesId ?? null);
+                }
               : inspectedIdx === 0 && !workspace.infiniteScroll && workspace.currentGalleryPage > 1
               ? () => {
                   void workspace.loadAdjacentPageForInspector('prev').then((target) => {
-                    if (target) openInspectedImage(target.id, null, target);
+                    if (target) openInspectedImage(target.id, null, target, target.seriesId ?? null);
                   });
                 }
               : undefined
           }
           onNext={
             inspectedIdx >= 0 && inspectedIdx < workspace.images.length - 1
-              ? () => openInspectedImage(workspace.images[inspectedIdx + 1].id)
+              ? () => {
+                  const nextCard = workspace.images[inspectedIdx + 1];
+                  openInspectedImage(nextCard.id, null, nextCard, nextCard.seriesId ?? null);
+                }
               : inspectedIdx === workspace.images.length - 1 && workspace.hasMoreGalleryImages
               ? () => {
                   void workspace.loadAdjacentPageForInspector('next').then((target) => {
-                    if (target) openInspectedImage(target.id, null, target);
+                    if (target) openInspectedImage(target.id, null, target, target.seriesId ?? null);
                   });
                 }
               : undefined

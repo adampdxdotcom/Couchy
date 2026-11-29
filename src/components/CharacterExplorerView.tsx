@@ -40,7 +40,7 @@ interface CharacterExplorerViewProps {
   ) => void;
   onLaunchNewImage?: (payload: CharacterNewImagePayload) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite?: (id: number, nextFav: boolean) => void;
+  onQuickFavorite?: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onReusePrompt?: (img: ImageRecord) => void;
   onOpenConversation?: (img: ImageRecord) => void;
   onQuickReject?: (id: number, nextRejected: boolean) => void;

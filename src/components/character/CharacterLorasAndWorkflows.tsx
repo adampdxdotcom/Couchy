@@ -33,7 +33,7 @@ interface CharacterLorasAndWorkflowsProps {
   onLaunchNewImage?: (payload: CharacterNewImagePayload) => void;
   onOpenImage: (img: ImageRecord) => void;
   onQuickRate: (id: number, rating: number) => void;
-  onQuickFavorite?: (id: number, nextFav: boolean) => void;
+  onQuickFavorite?: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onSetPortrait: (img: ImageRecord) => Promise<void>;
   onReusePrompt?: (img: ImageRecord) => void;
   onOpenConversation?: (img: ImageRecord) => void;
