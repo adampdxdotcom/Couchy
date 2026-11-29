@@ -378,6 +378,7 @@ export interface EditableGenerationParams {
   scheduler?: string | null;
   denoise?: number | null;
   batchSize?: number | null;
+  aspectRatio?: string | null;
 }
 
 /**
@@ -518,6 +519,43 @@ export function injectGenerationParamsIntoGraph(
           node.inputs.batch_size = clampedBatch;
           modified = true;
         }
+      }
+    }
+  }
+
+  // 5. Aspect Ratio (ResolutionSelector or EmptyLatentImage)
+  if (typeof params.aspectRatio === 'string' && params.aspectRatio.trim()) {
+    const normalizedRatio = normalizeResolutionSelectorRatio(params.aspectRatio.trim());
+    const resNode =
+      graph['49']?.class_type === 'ResolutionSelector'
+        ? graph['49']
+        : Object.values(graph).find(
+            (n: any) =>
+              n &&
+              typeof n === 'object' &&
+              n.inputs &&
+              (n.class_type === 'ResolutionSelector' ||
+                'aspect_ratio' in n.inputs ||
+                /Empty.*Latent/i.test(String(n.class_type || '')))
+          );
+
+    if (resNode?.inputs) {
+      if ('aspect_ratio' in resNode.inputs) {
+        resNode.inputs.aspect_ratio = normalizedRatio;
+        modified = true;
+      } else if (
+        typeof resNode.inputs.width === 'number' &&
+        typeof resNode.inputs.height === 'number'
+      ) {
+        // Preserve existing megapixel area when recomputing latent width/height
+        const currentMp = Math.max(
+          0.25,
+          Math.min(10.0, (resNode.inputs.width * resNode.inputs.height) / 1_000_000)
+        );
+        const dims = computeDimensionsFromMegapixels(normalizedRatio, currentMp);
+        resNode.inputs.width = dims.width;
+        resNode.inputs.height = dims.height;
+        modified = true;
       }
     }
   }

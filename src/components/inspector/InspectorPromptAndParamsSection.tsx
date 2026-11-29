@@ -24,6 +24,7 @@ import {
   buildEditableGenParamsFromImage,
   type InspectorEditableGenParams,
 } from './useInspectorState.ts';
+import { InspectorAspectRatioSection } from './InspectorAspectRatioSection.tsx';
 
 const MIN_STRENGTH = -10.0;
 const MAX_STRENGTH = 10.0;
@@ -436,7 +437,11 @@ export const InspectorPromptAndParamsSection: React.FC<
   };
 
   const handleResetGenParams = () => {
-    onChangeEditableGenParams(buildEditableGenParamsFromImage(activeImage));
+    const base = buildEditableGenParamsFromImage(activeImage);
+    onChangeEditableGenParams((prev) => ({
+      ...base,
+      aspectRatio: prev.aspectRatio,
+    }));
   };
 
   const renderStrengthControl = (
@@ -739,6 +744,18 @@ export const InspectorPromptAndParamsSection: React.FC<
           </p>
         )}
       </div>
+
+      {/* Aspect Ratio Selector */}
+      <InspectorAspectRatioSection
+        activeImage={activeImage}
+        selectedAspectRatio={editableGenParams.aspectRatio}
+        onChangeAspectRatio={(nextRatio) =>
+          onChangeEditableGenParams((prev) => ({
+            ...prev,
+            aspectRatio: nextRatio,
+          }))
+        }
+      />
 
       {/* Editable LoRA Chain */}
       <div className="space-y-2" ref={addPickerContainerRef}>

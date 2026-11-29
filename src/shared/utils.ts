@@ -150,6 +150,30 @@ export function formatImageAspectRatio(width: number, height: number): string {
   return `${Math.round(width / divisor)}:${Math.round(height / divisor)}`;
 }
 
+/**
+ * Matches pixel dimensions to one of Couchy's standard ASPECT_RATIO_PRESETS within ~6% tolerance
+ * (accounting for latent rounding). Returns the preset's canonical value or null if non-standard.
+ */
+export function matchAspectRatioPreset(width: number, height: number): string | null {
+  if (!width || !height || width <= 0 || height <= 0) return null;
+  const ratio = width / height;
+  let bestValue: string | null = null;
+  let minDiff = Infinity;
+
+  for (const preset of ASPECT_RATIO_PRESETS) {
+    const [wStr, hStr] = preset.shortRatio.split(':');
+    const presetRatio = Number(wStr) / Number(hStr);
+    if (!Number.isFinite(presetRatio) || presetRatio <= 0) continue;
+    const diff = Math.abs(Math.log(ratio / presetRatio));
+    if (diff < minDiff) {
+      minDiff = diff;
+      bestValue = preset.value;
+    }
+  }
+
+  return minDiff < 0.06 ? bestValue : null;
+}
+
 // ==========================================
 // 2. Byte & Data Size Formatting
 // ==========================================

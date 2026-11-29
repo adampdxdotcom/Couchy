@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client.ts';
-import { findAttachedGhostsForImage } from '../../shared/utils.ts';
+import { findAttachedGhostsForImage, matchAspectRatioPreset } from '../../shared/utils.ts';
 import { pickDefaultCompareImageId } from './splitCompareUtils.ts';
 import {
   DEFAULT_INSPECTOR_VISIBILITY_FILTER,
@@ -28,6 +28,7 @@ export interface InspectorEditableGenParams {
   scheduler: string;
   denoise: string;
   batchSize: string;
+  aspectRatio: string;
 }
 
 export function buildEditableGenParamsFromImage(img: ImageRecord): InspectorEditableGenParams {
@@ -41,6 +42,7 @@ export function buildEditableGenParamsFromImage(img: ImageRecord): InspectorEdit
     scheduler: img.scheduler || '',
     denoise: img.denoise !== null && img.denoise !== undefined ? String(img.denoise) : '1',
     batchSize: img.batchSize !== null && img.batchSize !== undefined ? String(img.batchSize) : '1',
+    aspectRatio: matchAspectRatioPreset(img.width, img.height) || '',
   };
 }
 
@@ -759,6 +761,10 @@ export function useInspectorState({
       const parsedCfg = Number(editableGenParams.cfg);
       const parsedDenoise = Number(editableGenParams.denoise);
       const parsedBatch = Number(editableGenParams.batchSize);
+      const originalAspectRatio = matchAspectRatioPreset(activeImage.width, activeImage.height) || '';
+      const nextAspectRatio = editableGenParams.aspectRatio.trim();
+      const aspectRatioOverride =
+        nextAspectRatio && nextAspectRatio !== originalAspectRatio ? nextAspectRatio : null;
 
       const res = await api.submitReproduction({
         imageId: activeImage.id,
@@ -791,6 +797,7 @@ export function useInspectorState({
             editableGenParams.batchSize.trim() !== '' && Number.isFinite(parsedBatch)
               ? parsedBatch
               : null,
+          aspectRatio: aspectRatioOverride,
         },
       });
       setReproStatusIsError(false);

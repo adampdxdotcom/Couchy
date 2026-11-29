@@ -692,6 +692,7 @@ export const api = {
       scheduler?: string | null;
       denoise?: number | null;
       batchSize?: number | null;
+      aspectRatio?: string | null;
     };
   }) =>
     requestJson<{ job: ReproductionJobRecord }>('/api/reproduce/submit', {

@@ -1,5 +1,6 @@
 import { db } from '../db.ts';
 import type { QuickGenChatMessage } from '../../shared/types.ts';
+import { formatImageAspectRatio, normalizeResolutionSelectorRatio } from '../../shared/utils.ts';
 import type { EditableGenerationParams } from './workflowCompilerService.ts';
 
 export interface InspectorSeriesAttachOptions {
@@ -19,6 +20,8 @@ interface StoredMetaRow {
   scheduler: string | null;
   denoise: number | null;
   batch_size: number | null;
+  width: number | null;
+  height: number | null;
 }
 
 interface StoredLoraRow {
@@ -64,9 +67,11 @@ export function describeInspectorParamChanges(
   const changed: string[] = [];
   const meta = db
     .prepare(
-      `SELECT checkpoint_name, vae_name, seed, steps, cfg, sampler, scheduler, denoise, batch_size
-       FROM image_metadata
-       WHERE image_id = ?`
+      `SELECT im.checkpoint_name, im.vae_name, im.seed, im.steps, im.cfg, im.sampler, im.scheduler, im.denoise, im.batch_size,
+              i.width, i.height
+       FROM image_metadata im
+       JOIN images i ON i.id = im.image_id
+       WHERE im.image_id = ?`
     )
     .get(sourceImageId) as StoredMetaRow | undefined;
 
@@ -126,6 +131,18 @@ export function describeInspectorParamChanges(
     const prevVae = normalizeModelBasename(meta.vae_name);
     if (nextVae && nextVae !== prevVae) {
       changed.push('VAE');
+    }
+
+    if (typeof gp.aspectRatio === 'string' && gp.aspectRatio.trim()) {
+      const normalizedNext = normalizeResolutionSelectorRatio(gp.aspectRatio.trim());
+      const nextShort = normalizedNext.split(' ')[0];
+      const prevShort =
+        meta.width && meta.height ? formatImageAspectRatio(meta.width, meta.height) : '';
+      if (nextShort && nextShort !== prevShort) {
+        changed.push(
+          prevShort ? `Aspect Ratio (${prevShort} → ${nextShort})` : `Aspect Ratio (${nextShort})`
+        );
+      }
     }
   }
 
