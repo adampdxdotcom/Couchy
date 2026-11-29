@@ -91,6 +91,16 @@ describe('helpDocsService modular User Manual', () => {
       ),
       'expected keyboard-shortcuts or gallery-and-inspector chapter to rank in top matches'
     );
+
+    const troubleshootMatches = selectRelevantSections(
+      'Why am I not getting progress percentages on renders after restarting ComfyUI?',
+      'percentages pending restart comfyui',
+      sections
+    );
+    assert.ok(
+      troubleshootMatches.some((s) => s.chapterSlug === 'troubleshooting'),
+      'expected troubleshooting chapter to rank in top matches'
+    );
   });
 
   it('appends extra docs/*.md chapters alphabetically and falls back to README.md when docs/ is missing', () => {

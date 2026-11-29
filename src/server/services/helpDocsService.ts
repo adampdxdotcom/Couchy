@@ -28,6 +28,7 @@ export const MANUAL_CHAPTER_FILES = [
   'civitai-integration.md',
   'workflows-and-system.md',
   'keyboard-shortcuts.md',
+  'troubleshooting.md',
   'technical-reference.md',
 ] as const;
 
@@ -53,6 +54,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['tagger', 'wd14', 'onnx', 'interrogate', 'interrogation', 'vision'],
   ['workflow', 'workflows', 'krea', 'node', 'mapper', 'resolution', 'upscale'],
   ['backup', 'backups', 'restore', 'database', 'sqlite', 'annotations'],
+  ['troubleshoot', 'troubleshooting', 'progress', 'percentage', 'percentages', 'percent', 'websocket', 'pending', 'stuck', 'restart'],
 ];
 
 /**

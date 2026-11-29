@@ -37,6 +37,7 @@ Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read 
 | [Civitai Integration](./docs/civitai-integration.md) | `Civitai Activity Notifications` switch, draft sharing, pulled post & LoRA stats/comments, auto-match & manual linking |
 | [Workflows & System Administration](./docs/workflows-and-system.md) | Structured Krea 2 Node Editor, validation tests, System & export metadata switches & all 8 System tabs |
 | [Keyboard Shortcuts & Hotkeys](./docs/keyboard-shortcuts.md) | Inspector, Gallery, and Quick Gen Box hotkeys |
+| [Troubleshooting](./docs/troubleshooting.md) | Common runtime issues such as missing live render progress percentages after restarting ComfyUI & Couchy |
 | [Configuration & Technical Reference](./docs/technical-reference.md) | Full `docker-compose.yml`, `extra_model_paths.yaml`, Agent prompt contracts, architecture & backups |
 
 ---
