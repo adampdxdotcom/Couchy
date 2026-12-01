@@ -283,7 +283,11 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
         <CharacterGallerySection
           title={`All Confirmed Images (${confirmedImages.length})`}
           images={confirmedImages}
-          ghostItems={ghostItems.filter((g) => g.characterId === selectedCharacter.id)}
+          ghostItems={ghostItems.filter((g) =>
+            g.characterIds && g.characterIds.length > 0
+              ? g.characterIds.includes(selectedCharacter.id)
+              : g.characterId === selectedCharacter.id
+          )}
           character={selectedCharacter}
           activePortraitId={activePortraitId}
           onOpenImage={onOpenImage}

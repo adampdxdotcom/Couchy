@@ -10,6 +10,7 @@ import {
   MAX_SYSTEM_LORAS,
   isCharacterLora,
   normalizeLoraKey,
+  resolvePrefillCharacters,
   snapToHalfMp,
   type QuickGenInspirationImage,
   type QuickGenPrefill,
@@ -46,10 +47,10 @@ interface UseQuickGenAttachmentsParams {
   setMegapixels: React.Dispatch<React.SetStateAction<number>>;
   setBatchCount: React.Dispatch<React.SetStateAction<number>>;
   setIsMinimized: React.Dispatch<React.SetStateAction<boolean>>;
-  attachedCharacter: CharacterProfile | null;
-  setAttachedCharacter: React.Dispatch<React.SetStateAction<CharacterProfile | null>>;
-  characterLoraStrength: number;
-  setCharacterLoraStrength: React.Dispatch<React.SetStateAction<number>>;
+  attachedCharacters: CharacterProfile[];
+  setAttachedCharacters: React.Dispatch<React.SetStateAction<CharacterProfile[]>>;
+  characterLoraStrengths: Record<number, number>;
+  setCharacterLoraStrengths: React.Dispatch<React.SetStateAction<Record<number, number>>>;
   attachedPreset: LoraPreset | null;
   setAttachedPreset: React.Dispatch<React.SetStateAction<LoraPreset | null>>;
   attachedCheckpoint: string | null;
@@ -86,10 +87,10 @@ export function useQuickGenAttachments({
   setMegapixels,
   setBatchCount,
   setIsMinimized,
-  attachedCharacter,
-  setAttachedCharacter,
-  characterLoraStrength,
-  setCharacterLoraStrength,
+  attachedCharacters,
+  setAttachedCharacters,
+  characterLoraStrengths,
+  setCharacterLoraStrengths,
   attachedPreset,
   setAttachedPreset,
   attachedCheckpoint,
@@ -103,10 +104,10 @@ export function useQuickGenAttachments({
 
   const resolveActiveLoraStack = () =>
     resolveActiveLoraStackData({
-      attachedCharacter,
+      attachedCharacters,
       attachedLoras,
       removedLoraKeys,
-      characterLoraStrength,
+      characterLoraStrengths,
       loras,
     });
 
@@ -126,26 +127,33 @@ export function useQuickGenAttachments({
     setRemovedLoraKeys(excludedKeySet);
 
     if (prefillPayload.prompt !== undefined) setPrompt(prefillPayload.prompt);
-    if (prefillPayload.character !== undefined) setAttachedCharacter(prefillPayload.character);
+    const resolvedPrefillChars = resolvePrefillCharacters(prefillPayload);
+    if (resolvedPrefillChars !== undefined) {
+      setAttachedCharacters(resolvedPrefillChars);
+    }
     setAttachedCheckpoint(
       prefillPayload.checkpointName ? String(prefillPayload.checkpointName).trim() || null : null
     );
 
     if (prefillPayload.loras !== undefined) {
-      const { reusedSelections, characterStrength } = buildReusedLoraSelections({
+      const { reusedSelections, characterStrengths } = buildReusedLoraSelections({
         prefillLoras: prefillPayload.loras,
-        prefillCharacter: prefillPayload.character,
+        prefillCharacters: resolvedPrefillChars ?? [],
         excludedKeySet,
         loras,
       });
       setAttachedLoras(reusedSelections);
-      if (characterStrength !== null) {
-        setCharacterLoraStrength(characterStrength);
+      if (resolvedPrefillChars !== undefined) {
+        setCharacterLoraStrengths(characterStrengths);
       }
     } else {
       setAttachedLoras([]);
-      if (prefillPayload.character !== undefined) {
-        setCharacterLoraStrength(1.0);
+      if (resolvedPrefillChars !== undefined) {
+        const defaultStrengths: Record<number, number> = {};
+        for (const ch of resolvedPrefillChars) {
+          defaultStrengths[ch.id] = 1.0;
+        }
+        setCharacterLoraStrengths(defaultStrengths);
       }
     }
 
@@ -190,24 +198,24 @@ export function useQuickGenAttachments({
     setAttachedCheckpoint(preset.checkpointName || null);
 
     let truncatedCount = 0;
-    let matchedCharStrength: number | null = null;
+    let matchedCharStrengths: Record<number, number> = {};
     setAttachedLoras((prev) => {
       const merged = mergePresetLoras({
         prevLoras: prev,
         preset,
         prevPreset: attachedPreset,
-        attachedCharacter,
+        attachedCharacters,
         removedLoraKeys,
         respectRemovedKeys: respectRemoved,
         loras,
       });
       truncatedCount = merged.truncatedCount;
-      matchedCharStrength = merged.matchedCharacterStrength;
+      matchedCharStrengths = merged.matchedCharacterStrengths;
       return merged.nextLoras;
     });
 
-    if (matchedCharStrength !== null) {
-      setCharacterLoraStrength(matchedCharStrength);
+    if (Object.keys(matchedCharStrengths).length > 0) {
+      setCharacterLoraStrengths((prev) => ({ ...prev, ...matchedCharStrengths }));
     }
     setAttachedPreset(preset);
     if (truncatedCount > 0 && !options?.silent) {
@@ -233,9 +241,7 @@ export function useQuickGenAttachments({
 
     const presetKeys = new Set(presetToRemove.items.map((it) => normalizeLoraKey(it.loraName)));
     const charKeys = new Set(
-      attachedCharacter
-        ? attachedCharacter.loras.map((cl) => normalizeLoraKey(cl.loraName))
-        : []
+      attachedCharacters.flatMap((ch) => ch.loras.map((cl) => normalizeLoraKey(cl.loraName)))
     );
 
     setAttachedLoras((prev) =>
@@ -267,25 +273,44 @@ export function useQuickGenAttachments({
     setFallbackInspirationImage(null);
   };
 
-  const handleRemoveCharacter = () => {
-    const charToRemove = attachedCharacter;
-    setAttachedCharacter(null);
-    setCharacterLoraStrength(1.0);
+  const handleRemoveCharacter = (characterId: number) => {
+    const charToRemove = attachedCharacters.find((c) => c.id === characterId);
     if (!charToRemove) return;
 
-    const removedKeys = new Set(charToRemove.loras.map((cl) => normalizeLoraKey(cl.loraName)));
-    setRemovedLoraKeys((prev) => {
-      const next = new Set(prev);
-      removedKeys.forEach((k) => next.add(k));
+    const remainingCharacters = attachedCharacters.filter((c) => c.id !== characterId);
+    setAttachedCharacters(remainingCharacters);
+    setCharacterLoraStrengths((prev) => {
+      const next = { ...prev };
+      delete next[characterId];
       return next;
     });
+
+    const remainingCharKeys = new Set(
+      remainingCharacters.flatMap((c) => c.loras.map((cl) => normalizeLoraKey(cl.loraName)))
+    );
+    const removedKeys = new Set(
+      charToRemove.loras
+        .map((cl) => normalizeLoraKey(cl.loraName))
+        .filter((k) => !remainingCharKeys.has(k))
+    );
+
+    if (removedKeys.size > 0) {
+      setRemovedLoraKeys((prev) => {
+        const next = new Set(prev);
+        removedKeys.forEach((k) => next.add(k));
+        return next;
+      });
+    }
+
     setAttachedLoras((prev) =>
-      prev.filter(
-        (al) =>
-          !removedKeys.has(normalizeLoraKey(al.loraName)) &&
-          !isCharacterLora(al.loraName, charToRemove, loras) &&
-          al.showPill !== false
-      )
+      prev.filter((al) => {
+        const key = normalizeLoraKey(al.loraName);
+        if (remainingCharKeys.has(key)) return true;
+        if (removedKeys.has(key) || isCharacterLora(al.loraName, charToRemove, loras)) {
+          return false;
+        }
+        return remainingCharacters.length > 0 || al.showPill !== false;
+      })
     );
   };
 
@@ -297,7 +322,7 @@ export function useQuickGenAttachments({
 
     setAttachedLoras((prev) => {
       const remaining = prev.filter((l) => normalizeLoraKey(l.loraName) !== keyToRemove);
-      if (!attachedCharacter && !remaining.some((l) => l.showPill !== false)) {
+      if (attachedCharacters.length === 0 && !remaining.some((l) => l.showPill !== false)) {
         return [];
       }
       return remaining;
@@ -313,11 +338,15 @@ export function useQuickGenAttachments({
     const clamped = clampLoraStrength(nextStrength);
     const targetKey = normalizeLoraKey(loraName);
 
-    if (
-      attachedCharacter &&
-      attachedCharacter.loras.some((cl) => normalizeLoraKey(cl.loraName) === targetKey)
-    ) {
-      setCharacterLoraStrength(clamped);
+    const matchingCharIds = attachedCharacters
+      .filter((ch) => ch.loras.some((cl) => normalizeLoraKey(cl.loraName) === targetKey))
+      .map((ch) => ch.id);
+    if (matchingCharIds.length > 0) {
+      setCharacterLoraStrengths((prev) => {
+        const next = { ...prev };
+        for (const cid of matchingCharIds) next[cid] = clamped;
+        return next;
+      });
     }
 
     setAttachedLoras((prev) =>
@@ -329,12 +358,13 @@ export function useQuickGenAttachments({
     );
   };
 
-  const handleUpdateCharacterStrength = (nextStrength: number) => {
-    if (!Number.isFinite(nextStrength) || !attachedCharacter) return;
+  const handleUpdateCharacterStrength = (characterId: number, nextStrength: number) => {
+    const targetChar = attachedCharacters.find((c) => c.id === characterId);
+    if (!Number.isFinite(nextStrength) || !targetChar) return;
     const clamped = clampLoraStrength(nextStrength);
-    setCharacterLoraStrength(clamped);
+    setCharacterLoraStrengths((prev) => ({ ...prev, [characterId]: clamped }));
 
-    const charKeys = new Set(attachedCharacter.loras.map((cl) => normalizeLoraKey(cl.loraName)));
+    const charKeys = new Set(targetChar.loras.map((cl) => normalizeLoraKey(cl.loraName)));
     setAttachedLoras((prev) => {
       if (!prev.some((al) => charKeys.has(normalizeLoraKey(al.loraName)))) return prev;
       return prev.map((al) =>

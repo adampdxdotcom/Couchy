@@ -3,6 +3,7 @@ import type { CharacterProfile, LoraCategory, PortraitCrop } from '../../shared/
 import { normalizePortraitCrop } from '../../shared/utils.ts';
 import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichmentService.ts';
 import { getOrBuildStampedCatalog } from './stampedCatalogCache.ts';
+import { normalizeLoraBasenameKey } from './characterBatchUtils.ts';
 
 /**
  * First-Class Character Organization & Assisted Character Identification Service.
@@ -676,9 +677,15 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
   const characters = db.prepare('SELECT id, name FROM characters').all() as { id: number; name: string }[];
   if (characters.length === 0) return 0;
 
-  const imageLoras = db
-    .prepare('SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?')
-    .all(img.id) as { lname: string; lora_hash: string | null }[];
+  const imageLoras = (
+    db
+      .prepare('SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?')
+      .all(img.id) as { lname: string; lora_hash: string | null }[]
+  ).map((il) => ({
+    lname: il.lname,
+    baseKey: normalizeLoraBasenameKey(il.lname),
+    hashLower: il.lora_hash ? il.lora_hash.trim().toLowerCase() : null,
+  }));
 
   const imageWorkflows = db
     .prepare('SELECT workflow_id FROM image_workflows WHERE image_id = ?')
@@ -690,16 +697,35 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
     VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
   `);
 
+  const insertConfirmedLora = db.prepare(`
+    INSERT OR IGNORE INTO image_characters
+      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
+  `);
+
+  const upgradeSuggestedToConfirmedLora = db.prepare(`
+    UPDATE image_characters
+    SET image_id = ?,
+        status = 'confirmed',
+        source = 'lora_match',
+        confidence = 1.0,
+        match_reason = ?,
+        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
+        updated_at = datetime('now')
+    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+  `);
+
   let createdCount = 0;
 
   for (const char of characters) {
-    // Check if an association (confirmed, suggested, or rejected) already exists
     const existing = db
       .prepare('SELECT status FROM image_characters WHERE image_content_hash = ? AND character_id = ?')
       .get(img.content_hash, char.id) as { status: string } | undefined;
-    if (existing) continue;
 
-    // 1. Check Linked Character LoRAs (Confidence 0.90)
+    // Never overwrite user-confirmed or explicitly rejected associations
+    if (existing && existing.status !== 'suggested') continue;
+
+    // 1. Check Linked Character LoRAs (Confidence 1.0 -> auto-confirm, including upgrading legacy 90% suggestions)
     const charLoras = db
       .prepare(
         'SELECT LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras WHERE character_id = ?'
@@ -708,29 +734,33 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
 
     let matched = false;
     for (const cl of charLoras) {
+      const clBaseKey = normalizeLoraBasenameKey(cl.lname);
+      const clHashLower = cl.lora_hash ? cl.lora_hash.trim().toLowerCase() : null;
       const hit = imageLoras.find(
         (il) =>
           il.lname === cl.lname ||
-          il.lname.replace(/\.(safetensors|pt|ckpt)$/i, '') ===
-            cl.lname.replace(/\.(safetensors|pt|ckpt)$/i, '') ||
-          (cl.lora_hash && il.lora_hash && cl.lora_hash === il.lora_hash)
+          (clBaseKey && il.baseKey === clBaseKey) ||
+          (clHashLower && il.hashLower && clHashLower === il.hashLower)
       );
       if (hit) {
-        const info = insertSuggestion.run(
-          img.id,
-          img.content_hash,
-          char.id,
-          'lora_match',
-          0.9,
-          `Matched linked character LoRA: ${hit.lname}`,
-          cl.appearance_label || 'Default'
-        );
+        const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
+        const appearance = cl.appearance_label || 'Default';
+        const info = existing
+          ? upgradeSuggestedToConfirmedLora.run(
+              img.id,
+              reason,
+              appearance,
+              img.content_hash,
+              char.id
+            )
+          : insertConfirmedLora.run(img.id, img.content_hash, char.id, reason, appearance);
         if (info.changes > 0) createdCount++;
+        ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
         matched = true;
         break;
       }
     }
-    if (matched) continue;
+    if (matched || existing) continue;
 
     // 2. Check Positive Prompt for Character Name or Aliases (Confidence 0.75)
     if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
@@ -810,7 +840,7 @@ export function runAssistedCharacterIdentificationForAll(): number {
   // Bulk load character rules
   const charLorasByChar = new Map<
     number,
-    { lname: string; baseName: string; lora_hash: string | null; appearance_label: string }[]
+    { lname: string; baseName: string; hashLower: string | null; appearance_label: string }[]
   >();
   for (const cl of db
     .prepare(
@@ -820,8 +850,8 @@ export function runAssistedCharacterIdentificationForAll(): number {
     const arr = charLorasByChar.get(cl.character_id) || [];
     arr.push({
       lname: cl.lname,
-      baseName: cl.lname.replace(/\.(safetensors|pt|ckpt)$/i, ''),
-      lora_hash: cl.lora_hash,
+      baseName: normalizeLoraBasenameKey(cl.lname),
+      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
       appearance_label: cl.appearance_label || 'Default',
     });
     charLorasByChar.set(cl.character_id, arr);
@@ -865,18 +895,17 @@ export function runAssistedCharacterIdentificationForAll(): number {
     set.add(cw.workflow_id);
   }
 
-  // Bulk load existing associations and image relations
-  const existingAssocKeys = new Set<string>(
-    (
-      db
-        .prepare('SELECT image_content_hash, character_id FROM image_characters')
-        .all() as { image_content_hash: string; character_id: number }[]
-    ).map((r) => `${r.image_content_hash}:${r.character_id}`)
-  );
+  // Bulk load existing association statuses so rejected/confirmed rows stay untouched while suggested LoRA rows can upgrade
+  const existingAssocStatus = new Map<string, string>();
+  for (const r of db
+    .prepare('SELECT image_content_hash, character_id, status FROM image_characters')
+    .all() as { image_content_hash: string; character_id: number; status: string }[]) {
+    existingAssocStatus.set(`${r.image_content_hash}:${r.character_id}`, r.status);
+  }
 
   const lorasByImageId = new Map<
     number,
-    { lname: string; baseName: string; lora_hash: string | null }[]
+    { lname: string; baseName: string; hashLower: string | null }[]
   >();
   for (const il of db
     .prepare('SELECT image_id, LOWER(lora_name) AS lname, lora_hash FROM image_loras')
@@ -884,8 +913,8 @@ export function runAssistedCharacterIdentificationForAll(): number {
     const arr = lorasByImageId.get(il.image_id) || [];
     arr.push({
       lname: il.lname,
-      baseName: il.lname.replace(/\.(safetensors|pt|ckpt)$/i, ''),
-      lora_hash: il.lora_hash,
+      baseName: normalizeLoraBasenameKey(il.lname),
+      hashLower: il.lora_hash ? String(il.lora_hash).trim().toLowerCase() : null,
     });
     lorasByImageId.set(il.image_id, arr);
   }
@@ -905,6 +934,24 @@ export function runAssistedCharacterIdentificationForAll(): number {
     VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
   `);
 
+  const insertConfirmedLora = db.prepare(`
+    INSERT OR IGNORE INTO image_characters
+      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
+  `);
+
+  const upgradeSuggestedToConfirmedLora = db.prepare(`
+    UPDATE image_characters
+    SET image_id = ?,
+        status = 'confirmed',
+        source = 'lora_match',
+        confidence = 1.0,
+        match_reason = ?,
+        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
+        updated_at = datetime('now')
+    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+  `);
+
   let totalSuggested = 0;
   const tx = db.transaction(() => {
     for (const img of allImages) {
@@ -912,34 +959,45 @@ export function runAssistedCharacterIdentificationForAll(): number {
       const imageWorkflows = wfsByImageId.get(img.id) || [];
 
       for (const char of characters) {
-        if (existingAssocKeys.has(`${img.content_hash}:${char.id}`)) continue;
+        const assocKey = `${img.content_hash}:${char.id}`;
+        const existingStatus = existingAssocStatus.get(assocKey);
+        if (existingStatus && existingStatus !== 'suggested') continue;
 
-        // 1. Check Linked Character LoRAs (Confidence 0.90)
+        // 1. Check Linked Character LoRAs (Confidence 1.0 -> auto-confirm, upgrading legacy suggestions)
         const charLoras = charLorasByChar.get(char.id) || [];
         let matched = false;
         for (const cl of charLoras) {
           const hit = imageLoras.find(
             (il) =>
               il.lname === cl.lname ||
-              il.baseName === cl.baseName ||
-              (cl.lora_hash && il.lora_hash && cl.lora_hash === il.lora_hash)
+              (cl.baseName && il.baseName === cl.baseName) ||
+              (cl.hashLower && il.hashLower && cl.hashLower === il.hashLower)
           );
           if (hit) {
-            const info = insertSuggestion.run(
-              img.id,
-              img.content_hash,
-              char.id,
-              'lora_match',
-              0.9,
-              `Matched linked character LoRA: ${hit.lname}`,
-              cl.appearance_label
-            );
+            const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
+            const info = existingStatus
+              ? upgradeSuggestedToConfirmedLora.run(
+                  img.id,
+                  reason,
+                  cl.appearance_label,
+                  img.content_hash,
+                  char.id
+                )
+              : insertConfirmedLora.run(
+                  img.id,
+                  img.content_hash,
+                  char.id,
+                  reason,
+                  cl.appearance_label
+                );
             if (info.changes > 0) totalSuggested++;
+            existingAssocStatus.set(assocKey, 'confirmed');
+            ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
             matched = true;
             break;
           }
         }
-        if (matched) continue;
+        if (matched || existingStatus) continue;
 
         // 2. Check Positive Prompt for Character Name or Aliases (Confidence 0.75)
         if (img.positive_prompt && img.positive_prompt.trim().length > 0) {

@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types.ts';
 
 export const MAX_SYSTEM_LORAS = 5;
+export const MAX_ATTACHED_CHARACTERS = 2;
 
 export interface QuickGenPrefillLora {
   loraName: string;
@@ -34,6 +35,7 @@ export interface QuickGenInspirationImage {
 export interface QuickGenPrefill {
   prompt: string;
   character?: CharacterProfile | null;
+  characters?: CharacterProfile[];
   checkpointName?: string | null;
   loras?: Array<ImageLoraRecord | QuickGenPrefillLora>;
   excludedLoras?: string[];
@@ -178,21 +180,82 @@ export function resolveReusableCheckpoint(
   return { checkpointName: clean, unavailableLabel: null };
 }
 
-/** Checks whether a LoRA filename belongs to the given CharacterProfile. */
+/**
+ * Resolves up to MAX_ATTACHED_CHARACTERS unique CharacterProfiles from a QuickGen prefill payload.
+ * Returns `undefined` when neither `characters` nor `character` was provided on the prefill.
+ */
+export function resolvePrefillCharacters(
+  prefill: Pick<QuickGenPrefill, 'character' | 'characters'>
+): CharacterProfile[] | undefined {
+  if (prefill.characters === undefined && prefill.character === undefined) {
+    return undefined;
+  }
+  const source =
+    prefill.characters !== undefined
+      ? prefill.characters
+      : prefill.character
+      ? [prefill.character]
+      : [];
+  const result: CharacterProfile[] = [];
+  const seen = new Set<number>();
+  for (const ch of source) {
+    if (!ch || seen.has(ch.id)) continue;
+    seen.add(ch.id);
+    result.push(ch);
+    if (result.length >= MAX_ATTACHED_CHARACTERS) break;
+  }
+  return result;
+}
+
+/**
+ * Picks up to MAX_ATTACHED_CHARACTERS characters from an ImageRecord for Quick Gen reuse/iteration,
+ * preferring confirmed character links and falling back to the first link if none are confirmed.
+ */
+export function resolveImageReuseCharacters(
+  img: Pick<ImageRecord, 'characters'>,
+  allCharacters: CharacterProfile[]
+): CharacterProfile[] {
+  const confirmedLinks = img.characters.filter((c) => c.status === 'confirmed');
+  const candidateLinks =
+    confirmedLinks.length > 0 ? confirmedLinks : img.characters.slice(0, 1);
+  const matched: CharacterProfile[] = [];
+  const seen = new Set<number>();
+  for (const link of candidateLinks) {
+    if (seen.has(link.characterId)) continue;
+    const profile = allCharacters.find((c) => c.id === link.characterId);
+    if (profile) {
+      seen.add(profile.id);
+      matched.push(profile);
+      if (matched.length >= MAX_ATTACHED_CHARACTERS) break;
+    }
+  }
+  return matched;
+}
+
+/** Checks whether a LoRA filename belongs to the given CharacterProfile(s). */
 export function isCharacterLora(
   loraName: string,
-  character: CharacterProfile | null,
+  characterOrCharacters: CharacterProfile | CharacterProfile[] | null,
   allLoras: LoraExplorerItem[]
 ): boolean {
-  if (!character) return false;
+  const charList = Array.isArray(characterOrCharacters)
+    ? characterOrCharacters
+    : characterOrCharacters
+    ? [characterOrCharacters]
+    : [];
+  if (charList.length === 0) return false;
   const key = normalizeLoraKey(loraName);
-  if (character.loras.some((cl) => normalizeLoraKey(cl.loraName) === key)) {
-    return true;
+  const charIdSet = new Set<number>();
+  for (const character of charList) {
+    charIdSet.add(character.id);
+    if (character.loras.some((cl) => normalizeLoraKey(cl.loraName) === key)) {
+      return true;
+    }
   }
   const explorerMatch = allLoras.find(
     (l) => normalizeLoraKey(l.filename) === key || normalizeLoraKey(l.name) === key
   );
-  return Boolean(explorerMatch?.characters?.some((c) => c.id === character.id));
+  return Boolean(explorerMatch?.characters?.some((c) => charIdSet.has(c.id)));
 }
 
 /** Clamps and snaps any megapixel value to 0.5 MP increments between 0.5 and 10.0. */

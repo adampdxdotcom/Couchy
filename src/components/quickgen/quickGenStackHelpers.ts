@@ -14,59 +14,68 @@ import {
 
 /**
  * Resolves the active ordered LoRA stack and deduplicated comma-separated trigger words
- * from the attached Character, pilled LoRAs, explorer defaults, and removed keys.
+ * from up to 2 attached Characters, pilled LoRAs, explorer defaults, and removed keys.
  */
 export function resolveActiveLoraStackData(params: {
-  attachedCharacter: CharacterProfile | null;
+  attachedCharacters: CharacterProfile[];
   attachedLoras: GenerationLoraSelection[];
   removedLoraKeys: ReadonlySet<string>;
-  characterLoraStrength: number;
+  characterLoraStrengths: Record<number, number>;
   loras: LoraExplorerItem[];
 }): { selectedLoras: GenerationLoraSelection[]; triggerWord: string } {
   const {
-    attachedCharacter,
+    attachedCharacters,
     attachedLoras,
     removedLoraKeys,
-    characterLoraStrength,
+    characterLoraStrengths,
     loras,
   } = params;
 
-  const activeCharLoraRecords = attachedCharacter
-    ? attachedCharacter.loras.filter((l) => !removedLoraKeys.has(normalizeLoraKey(l.loraName)))
-    : [];
+  const selectedLoras: GenerationLoraSelection[] = [];
+  const seenSelectedKeys = new Set<string>();
+  const activeCharLoraRecords: Array<{ triggerWord?: string | null }> = [];
 
-  const charLoras: GenerationLoraSelection[] = activeCharLoraRecords.map((l) => {
-    const matchingAttached = attachedLoras.find(
-      (al) => normalizeLoraKey(al.loraName) === normalizeLoraKey(l.loraName)
-    );
-    const resolvedModelStrength = matchingAttached
-      ? matchingAttached.modelStrength
-      : characterLoraStrength;
-    const resolvedClipStrength = matchingAttached
-      ? matchingAttached.clipStrength
-      : characterLoraStrength;
-    return {
-      loraName: l.loraName,
-      modelStrength: resolvedModelStrength,
-      clipStrength: resolvedClipStrength,
-      triggerWord: l.triggerWord || '',
-      appearanceLabel: l.appearanceLabel || '',
-    };
-  });
+  for (const char of attachedCharacters) {
+    const fallbackStrength = characterLoraStrengths[char.id] ?? 1.0;
+    for (const l of char.loras) {
+      const key = normalizeLoraKey(l.loraName);
+      if (!key || removedLoraKeys.has(key) || seenSelectedKeys.has(key)) continue;
+      if (selectedLoras.length >= MAX_SYSTEM_LORAS) break;
+      seenSelectedKeys.add(key);
+      activeCharLoraRecords.push(l);
 
-  const selectedLoras: GenerationLoraSelection[] = [...charLoras];
-  for (const al of attachedLoras) {
-    const alKey = normalizeLoraKey(al.loraName);
-    if (removedLoraKeys.has(alKey)) continue;
-    if (!selectedLoras.some((sl) => normalizeLoraKey(sl.loraName) === alKey)) {
-      const matchedExplorer = loras.find(
-        (l) => normalizeLoraKey(l.filename) === alKey || normalizeLoraKey(l.name) === alKey
+      const matchingAttached = attachedLoras.find(
+        (al) => normalizeLoraKey(al.loraName) === key
       );
+      const resolvedModelStrength = matchingAttached
+        ? matchingAttached.modelStrength
+        : fallbackStrength;
+      const resolvedClipStrength = matchingAttached
+        ? matchingAttached.clipStrength
+        : fallbackStrength;
+
       selectedLoras.push({
-        ...al,
-        triggerWord: al.triggerWord?.trim() || matchedExplorer?.triggerWord?.trim() || '',
+        loraName: l.loraName,
+        modelStrength: resolvedModelStrength,
+        clipStrength: resolvedClipStrength,
+        triggerWord: l.triggerWord || '',
+        appearanceLabel: l.appearanceLabel || '',
       });
     }
+  }
+
+  for (const al of attachedLoras) {
+    if (selectedLoras.length >= MAX_SYSTEM_LORAS) break;
+    const alKey = normalizeLoraKey(al.loraName);
+    if (!alKey || removedLoraKeys.has(alKey) || seenSelectedKeys.has(alKey)) continue;
+    seenSelectedKeys.add(alKey);
+    const matchedExplorer = loras.find(
+      (l) => normalizeLoraKey(l.filename) === alKey || normalizeLoraKey(l.name) === alKey
+    );
+    selectedLoras.push({
+      ...al,
+      triggerWord: al.triggerWord?.trim() || matchedExplorer?.triggerWord?.trim() || '',
+    });
   }
 
   // Join unique trigger tokens (character triggers first, then active pilled LoRAs)
@@ -95,23 +104,26 @@ export function resolveActiveLoraStackData(params: {
 }
 
 /**
- * Hydrates reused LoRA selections and initial character strength from a QuickGen prefill payload.
+ * Hydrates reused LoRA selections and per-character strengths from a QuickGen prefill payload.
  */
 export function buildReusedLoraSelections(params: {
   prefillLoras: NonNullable<QuickGenPrefill['loras']>;
-  prefillCharacter?: CharacterProfile | null;
+  prefillCharacters?: CharacterProfile[];
   excludedKeySet: ReadonlySet<string>;
   loras: LoraExplorerItem[];
 }): {
   reusedSelections: GenerationLoraSelection[];
-  characterStrength: number | null;
+  characterStrengths: Record<number, number>;
 } {
-  const { prefillLoras, prefillCharacter, excludedKeySet, loras } = params;
+  const { prefillLoras, prefillCharacters = [], excludedKeySet, loras } = params;
   const reusedSelections: GenerationLoraSelection[] = [];
   const seenLoraNames = new Set<string>();
-  const prefillCharLoraKeys = new Set(
-    (prefillCharacter?.loras || []).map((cl) => normalizeLoraKey(cl.loraName))
-  );
+  const prefillCharLoraKeys = new Set<string>();
+  for (const ch of prefillCharacters) {
+    for (const cl of ch.loras) {
+      prefillCharLoraKeys.add(normalizeLoraKey(cl.loraName));
+    }
+  }
 
   for (const imgLora of prefillLoras) {
     const rawKey = normalizeLoraKey(imgLora.loraName);
@@ -159,60 +171,64 @@ export function buildReusedLoraSelections(params: {
     });
   }
 
-  let characterStrength: number | null = null;
-  if (prefillCharacter) {
+  const characterStrengths: Record<number, number> = {};
+  for (const ch of prefillCharacters) {
     const charLoraKeys = new Set(
-      prefillCharacter.loras
+      ch.loras
         .map((cl) => normalizeLoraKey(cl.loraName))
         .filter((k) => !excludedKeySet.has(k))
     );
     const matchedCharReused = reusedSelections.find((rs) =>
       charLoraKeys.has(normalizeLoraKey(rs.loraName))
     );
-    characterStrength = matchedCharReused ? matchedCharReused.modelStrength : 1.0;
-  } else if (prefillCharacter === null) {
-    characterStrength = 1.0;
+    characterStrengths[ch.id] = matchedCharReused ? matchedCharReused.modelStrength : 1.0;
   }
 
-  return { reusedSelections, characterStrength };
+  return { reusedSelections, characterStrengths };
 }
 
 /**
  * Merges a preset's LoRAs onto existing Quick Gen LoRA pills, replacing previous preset pills
- * while preserving character LoRAs, manual pills, and the 5-LoRA system cap.
+ * while preserving attached characters' LoRAs, manual pills, and the 5-LoRA system cap.
  */
 export function mergePresetLoras(params: {
   prevLoras: GenerationLoraSelection[];
   preset: LoraPreset;
   prevPreset: LoraPreset | null;
-  attachedCharacter: CharacterProfile | null;
+  attachedCharacters: CharacterProfile[];
   removedLoraKeys: ReadonlySet<string>;
   respectRemovedKeys: boolean;
   loras: LoraExplorerItem[];
 }): {
   nextLoras: GenerationLoraSelection[];
-  matchedCharacterStrength: number | null;
+  matchedCharacterStrengths: Record<number, number>;
   truncatedCount: number;
 } {
   const {
     prevLoras,
     preset,
     prevPreset,
-    attachedCharacter,
+    attachedCharacters,
     removedLoraKeys,
     respectRemovedKeys,
     loras,
   } = params;
 
-  const charLoraKeys = new Set(
-    attachedCharacter
-      ? attachedCharacter.loras.map((cl) => normalizeLoraKey(cl.loraName))
-      : []
-  );
-  const activeCharLoraCount = attachedCharacter
-    ? attachedCharacter.loras.filter((cl) => !removedLoraKeys.has(normalizeLoraKey(cl.loraName)))
-        .length
-    : 0;
+  const charLoraKeyToCharIds = new Map<string, number[]>();
+  const activeCharLoraKeySet = new Set<string>();
+  for (const ch of attachedCharacters) {
+    for (const cl of ch.loras) {
+      const key = normalizeLoraKey(cl.loraName);
+      if (!key) continue;
+      const list = charLoraKeyToCharIds.get(key) || [];
+      if (!list.includes(ch.id)) list.push(ch.id);
+      charLoraKeyToCharIds.set(key, list);
+      if (!removedLoraKeys.has(key)) {
+        activeCharLoraKeySet.add(key);
+      }
+    }
+  }
+  const activeCharLoraCount = activeCharLoraKeySet.size;
   const prevPresetKeys = new Set(
     (prevPreset?.items || []).map((it) => normalizeLoraKey(it.loraName))
   );
@@ -220,15 +236,15 @@ export function mergePresetLoras(params: {
   // Keep character LoRAs + manual pills not introduced solely by the previous preset
   const nextList = prevLoras.filter((al) => {
     const k = normalizeLoraKey(al.loraName);
-    if (charLoraKeys.has(k)) return true;
+    if (charLoraKeyToCharIds.has(k)) return true;
     return !prevPresetKeys.has(k);
   });
 
   const countActiveNonChar = () =>
-    nextList.filter((al) => !charLoraKeys.has(normalizeLoraKey(al.loraName))).length;
+    nextList.filter((al) => !charLoraKeyToCharIds.has(normalizeLoraKey(al.loraName))).length;
 
   let truncatedCount = 0;
-  let matchedCharacterStrength: number | null = null;
+  const matchedCharacterStrengths: Record<number, number> = {};
 
   for (const item of preset.items) {
     const itemKey = normalizeLoraKey(item.loraName);
@@ -237,7 +253,8 @@ export function mergePresetLoras(params: {
     const matchedExplorer = loras.find(
       (l) => normalizeLoraKey(l.filename) === itemKey || normalizeLoraKey(l.name) === itemKey
     );
-    const belongsToChar = charLoraKeys.has(itemKey);
+    const matchedCharIds = charLoraKeyToCharIds.get(itemKey) || [];
+    const belongsToChar = matchedCharIds.length > 0;
     const resolvedLabel = getCleanLoraLabel(
       matchedExplorer || { name: item.displayName, loraName: item.loraName }
     );
@@ -254,8 +271,8 @@ export function mergePresetLoras(params: {
         nickname: resolvedLabel,
         showPill: belongsToChar ? false : true,
       };
-      if (belongsToChar) {
-        matchedCharacterStrength = item.modelStrength;
+      for (const cid of matchedCharIds) {
+        matchedCharacterStrengths[cid] = item.modelStrength;
       }
       continue;
     }
@@ -273,9 +290,12 @@ export function mergePresetLoras(params: {
       nickname: resolvedLabel,
       showPill: !belongsToChar,
     });
+    for (const cid of matchedCharIds) {
+      matchedCharacterStrengths[cid] = item.modelStrength;
+    }
   }
 
-  return { nextLoras: nextList, matchedCharacterStrength, truncatedCount };
+  return { nextLoras: nextList, matchedCharacterStrengths, truncatedCount };
 }
 
 /** Clamps a Quick Gen LoRA strength multiplier to [-10.0, 10.0] rounded to 2 decimals. */

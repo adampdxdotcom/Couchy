@@ -605,14 +605,26 @@ export function compileWorkflowForGeneration(params: {
   injectPositivePromptIntoGraph(graph, cleanPositivePrompt || params.positivePrompt);
 
   // 2. Character / LoRA Trigger Word (Node #30_27)
+  // Omit any token already embedded inline in the positive prompt (e.g., dual-character binding)
   const activeLoras = (params.loras || []).filter((l) => Boolean(l.loraName?.trim()));
-  const resolvedTriggerWord =
+  const rawTriggerWord =
     params.triggerWord !== undefined
       ? String(params.triggerWord).trim()
       : activeLoras
           .map((l) => (l.triggerWord || '').trim())
           .filter(Boolean)
           .join(', ');
+  const promptForTriggerCheck = cleanPositivePrompt || params.positivePrompt || '';
+  const resolvedTriggerWord = rawTriggerWord
+    .split(',')
+    .map((t) => t.trim())
+    .filter((token) => {
+      if (!token) return false;
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const inlineMatch = new RegExp(`(?:^|[^\\w])${escaped}(?:$|[^\\w])`, 'i');
+      return !inlineMatch.test(promptForTriggerCheck);
+    })
+    .join(', ');
 
   if (graph['30_27']?.inputs) {
     graph['30_27'].inputs.string_b = resolvedTriggerWord;

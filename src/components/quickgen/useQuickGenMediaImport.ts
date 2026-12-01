@@ -18,7 +18,7 @@ interface UseQuickGenMediaImportParams {
   lmStudioOnline: boolean;
   isQuickGenEmpty: boolean;
   prompt: string;
-  attachedCharacter: CharacterProfile | null;
+  attachedCharacters: CharacterProfile[];
   attachedLoras: GenerationLoraSelection[];
   onPushToast: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   focusInputAtEnd: (delayMs?: number, moveToEnd?: boolean) => void;
@@ -27,8 +27,8 @@ interface UseQuickGenMediaImportParams {
   setIsMinimized: React.Dispatch<React.SetStateAction<boolean>>;
   setUploadedInspiration: (filename: string | null, sourceUrl?: string | null) => void;
   setAspectRatio: React.Dispatch<React.SetStateAction<string>>;
-  setAttachedCharacter: React.Dispatch<React.SetStateAction<CharacterProfile | null>>;
-  setCharacterLoraStrength: React.Dispatch<React.SetStateAction<number>>;
+  setAttachedCharacters: React.Dispatch<React.SetStateAction<CharacterProfile[]>>;
+  setCharacterLoraStrengths: React.Dispatch<React.SetStateAction<Record<number, number>>>;
   setAttachedCheckpoint: React.Dispatch<React.SetStateAction<string | null>>;
   setAttachedLoras: React.Dispatch<React.SetStateAction<GenerationLoraSelection[]>>;
   setRemovedLoraKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
@@ -43,7 +43,7 @@ export function useQuickGenMediaImport({
   lmStudioOnline,
   isQuickGenEmpty,
   prompt,
-  attachedCharacter,
+  attachedCharacters,
   attachedLoras,
   onPushToast,
   focusInputAtEnd,
@@ -52,8 +52,8 @@ export function useQuickGenMediaImport({
   setIsMinimized,
   setUploadedInspiration,
   setAspectRatio,
-  setAttachedCharacter,
-  setCharacterLoraStrength,
+  setAttachedCharacters,
+  setCharacterLoraStrengths,
   setAttachedCheckpoint,
   setAttachedLoras,
   setRemovedLoraKeys,
@@ -104,23 +104,25 @@ export function useQuickGenMediaImport({
       setAspectRatio(matchedRatio);
 
       // When Model Match mode is on and no subject is attached yet, scan faces and attach closest match first
-      let effectiveCharacter = attachedCharacter;
+      let effectiveCharacters: CharacterProfile[] = attachedCharacters;
       let matchedFaceInfo: { name: string; similarity: number } | null = null;
 
-      if (modelMatchEnabled && !effectiveCharacter) {
+      if (modelMatchEnabled && attachedCharacters.length === 0) {
         setIsMatchingFace(true);
         try {
           const matchRes = await api.matchCharacterFace({ imageBase64DataUrl: dataUrl });
           if (matchRes.matched && matchRes.character) {
-            effectiveCharacter = matchRes.character;
+            effectiveCharacters = [matchRes.character];
             const matchedCharKeys = new Set(
               matchRes.character.loras.map((cl) => normalizeLoraKey(cl.loraName))
             );
             const preExistingCharLora = attachedLoras.find((al) =>
               matchedCharKeys.has(normalizeLoraKey(al.loraName))
             );
-            setAttachedCharacter(matchRes.character);
-            setCharacterLoraStrength(preExistingCharLora ? preExistingCharLora.modelStrength : 1.0);
+            setAttachedCharacters([matchRes.character]);
+            setCharacterLoraStrengths({
+              [matchRes.character.id]: preExistingCharLora ? preExistingCharLora.modelStrength : 1.0,
+            });
             setAttachedLoras((prev) =>
               prev.map((al) =>
                 matchedCharKeys.has(normalizeLoraKey(al.loraName))
@@ -164,7 +166,9 @@ export function useQuickGenMediaImport({
       const existingHint = prompt.trim();
       const res = await api.interrogateImage({
         imageBase64DataUrl: dataUrl,
-        characterName: effectiveCharacter?.name,
+        characterName: effectiveCharacters[0]?.name,
+        characterNames:
+          effectiveCharacters.length > 0 ? effectiveCharacters.map((c) => c.name) : undefined,
         userHint: existingHint || undefined,
       });
 

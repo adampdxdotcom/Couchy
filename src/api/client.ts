@@ -12,6 +12,7 @@ import type {
   GenerationLoraSelection,
   HelpReadmePayload,
   ImageRecord,
+  LlmCharacterContextInput,
   LmStudioGuidingTemplate,
   LmStudioStatus,
   LoraCategory,
@@ -782,6 +783,7 @@ export const api = {
     ),
 
   generateSetPromptsWithAgent: (payload: {
+    characters?: LlmCharacterContextInput[];
     characterName: string;
     characterDescription?: string;
     characterPhysicalDescription?: string;
@@ -810,6 +812,8 @@ export const api = {
 
   submitAgentBatch: (payload: {
     characterId?: number | null;
+    characterIds?: number[];
+    characters?: LlmCharacterContextInput[];
     characterName?: string;
     characterDescription?: string;
     characterPhysicalDescription?: string;
@@ -848,6 +852,7 @@ export const api = {
       proposedPrompt?: string | null;
       proposalKind?: 'prompt' | 'concept';
     }>;
+    characters?: LlmCharacterContextInput[];
     characterName?: string;
     characterDescription?: string;
     characterPhysicalDescription?: string;
@@ -871,6 +876,7 @@ export const api = {
   interrogateImage: (payload: {
     imageBase64DataUrl: string;
     characterName?: string;
+    characterNames?: string[];
     userHint?: string;
   }) =>
     requestJson<{
@@ -889,6 +895,7 @@ export const api = {
 
   submitGenerationBatch: (payload: {
     characterId?: number | null;
+    characterIds?: number[];
     workflowId: number;
     mode: 'single' | 'theme_set';
     themeTitle?: string;

@@ -9,6 +9,7 @@ import {
 } from './liveMonitorState.ts';
 import { parseLoraNamesJson, toIsoUtc } from './promptGraphUtils.ts';
 import { resolveSeriesTargetForJob } from './seriesTargetResolver.ts';
+import { parseBatchCharacterIds } from '../characterBatchUtils.ts';
 
 /**
  * Checks whether an uncompleted DB row is orphaned/stale per prompt ID so an unrelated
@@ -66,6 +67,7 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
         gb.lora_count,
         gb.lora_names_json,
         gb.character_id,
+        gb.character_ids_json,
         gb.series_id,
         gb.branch_from_image_id,
         c.name AS character_name,
@@ -158,6 +160,26 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
     }
   }
 
+  // Pre-resolve character names for any multi-character batches
+  const allGhostCharIds = new Set<number>();
+  for (const batchRows of validRowsByBatch.values()) {
+    const sample = batchRows[0];
+    if (!sample) continue;
+    for (const cid of parseBatchCharacterIds(sample.character_ids_json, sample.character_id)) {
+      allGhostCharIds.add(cid);
+    }
+  }
+  const ghostCharNameById = new Map<number, string>();
+  if (allGhostCharIds.size > 0) {
+    const idList = Array.from(allGhostCharIds);
+    const placeholders = idList.map(() => '?').join(',');
+    for (const cRow of db
+      .prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`)
+      .all(...idList) as { id: number; name: string }[]) {
+      ghostCharNameById.set(cRow.id, cRow.name);
+    }
+  }
+
   const items: QueuedGhostCardItem[] = [];
   for (const [bid, batchRows] of validRowsByBatch.entries()) {
     const activeRows = batchRows.filter((r) => r.status !== 'completed' && !r.output_image_id);
@@ -200,6 +222,10 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
         : 1;
 
     const batchLoraNames = parseLoraNamesJson(chosen.lora_names_json);
+    const resolvedCharIds = parseBatchCharacterIds(chosen.character_ids_json, chosen.character_id);
+    const resolvedCharNames = resolvedCharIds
+      .map((id) => ghostCharNameById.get(id))
+      .filter((n): n is string => Boolean(n));
 
     items.push({
       itemId: Number(chosen.item_id),
@@ -215,8 +241,10 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
       workflowName: chosen.workflow_name || null,
       loraCount: Number(chosen.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
       loraNames: batchLoraNames || queueMeta?.loraNames || undefined,
-      characterId: chosen.character_id ? Number(chosen.character_id) : null,
-      characterName: chosen.character_name || null,
+      characterId: resolvedCharIds[0] ?? (chosen.character_id ? Number(chosen.character_id) : null),
+      ...(resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {}),
+      characterName:
+        resolvedCharNames.length > 0 ? resolvedCharNames.join(' · ') : chosen.character_name || null,
       outputImageId: outputImgId,
       targetSeriesId: seriesTarget.targetSeriesId,
       targetImageId: seriesTarget.targetImageId,

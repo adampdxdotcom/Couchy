@@ -3,6 +3,7 @@ import { api } from '../../api/client.ts';
 import type {
   CharacterProfile,
   GenerationLoraSelection,
+  LlmCharacterContextInput,
   LoraExplorerItem,
   LoraPreset,
   QuickGenChatMessage,
@@ -26,7 +27,7 @@ interface UseQuickGenAgentAndBatchParams {
   setAgentEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   chatMessages: QuickGenChatMessage[];
   setChatMessages: React.Dispatch<React.SetStateAction<QuickGenChatMessage[]>>;
-  attachedCharacter: CharacterProfile | null;
+  attachedCharacters: CharacterProfile[];
   attachedPreset: LoraPreset | null;
   attachedCheckpoint: string | null;
   setAttachedLoras: React.Dispatch<React.SetStateAction<GenerationLoraSelection[]>>;
@@ -66,7 +67,7 @@ export function useQuickGenAgentAndBatch({
   setAgentEnabled,
   chatMessages,
   setChatMessages,
-  attachedCharacter,
+  attachedCharacters,
   attachedPreset,
   attachedCheckpoint,
   setAttachedLoras,
@@ -90,6 +91,27 @@ export function useQuickGenAgentAndBatch({
   onRefreshAll,
   onPushToast,
 }: UseQuickGenAgentAndBatchParams) {
+  const primaryCharacter = attachedCharacters[0] ?? null;
+  const attachedCharacterIds = attachedCharacters.map((c) => c.id);
+  const buildAttachedLlmCharacters = (): LlmCharacterContextInput[] | undefined => {
+    if (attachedCharacters.length === 0) return undefined;
+    return attachedCharacters.map((c) => {
+      const triggers = Array.from(
+        new Set(
+          c.loras
+            .filter((cl) => !removedLoraKeys.has(normalizeLoraKey(cl.loraName)))
+            .map((cl) => (cl.triggerWord || '').trim())
+            .filter(Boolean)
+        )
+      ).join(', ');
+      return {
+        name: c.name,
+        description: c.description || undefined,
+        physicalDescription: c.physicalDescription || undefined,
+        triggerWord: triggers || undefined,
+      };
+    });
+  };
   const [isChatting, setIsChatting] = useState(false);
   const [expandingMessageId, setExpandingMessageId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -128,9 +150,10 @@ export function useQuickGenAgentAndBatch({
             proposedPrompt: m.proposedPrompt ?? undefined,
             proposalKind: m.proposalKind,
           })),
-        characterName: attachedCharacter?.name || undefined,
-        characterDescription: attachedCharacter?.description || undefined,
-        characterPhysicalDescription: attachedCharacter?.physicalDescription || undefined,
+        characters: buildAttachedLlmCharacters(),
+        characterName: primaryCharacter?.name || undefined,
+        characterDescription: primaryCharacter?.description || undefined,
+        characterPhysicalDescription: primaryCharacter?.physicalDescription || undefined,
         loraNames: selectedLoras.map((l) => l.loraName),
         excludedLoras: currentRemovedKeys,
         activePresetName: attachedPreset?.name || undefined,
@@ -167,7 +190,7 @@ export function useQuickGenAgentAndBatch({
         if (
           matched.loraCategory === 'character' ||
           matched.characters.length > 0 ||
-          isCharacterLora(matched.filename, attachedCharacter, loras)
+          isCharacterLora(matched.filename, attachedCharacters, loras)
         ) {
           continue;
         }
@@ -271,10 +294,12 @@ export function useQuickGenAgentAndBatch({
       let res: { batch: Awaited<ReturnType<typeof api.submitGenerationBatch>>['batch'] };
       if (isProgressiveAgentExpand) {
         res = await api.submitAgentBatch({
-          characterId: attachedCharacter?.id || null,
-          characterName: attachedCharacter?.name || '',
-          characterDescription: attachedCharacter?.description || '',
-          characterPhysicalDescription: attachedCharacter?.physicalDescription || '',
+          characterId: primaryCharacter?.id || null,
+          characterIds: attachedCharacterIds,
+          characters: buildAttachedLlmCharacters(),
+          characterName: primaryCharacter?.name || '',
+          characterDescription: primaryCharacter?.description || '',
+          characterPhysicalDescription: primaryCharacter?.physicalDescription || '',
           workflowId: resolvedWorkflow.id,
           theme: cleanPrompt,
           count: batchCount,
@@ -307,7 +332,8 @@ export function useQuickGenAgentAndBatch({
             : Array.from({ length: batchCount }, () => cleanPrompt);
 
         res = await api.submitGenerationBatch({
-          characterId: attachedCharacter?.id || null,
+          characterId: primaryCharacter?.id || null,
+          characterIds: attachedCharacterIds,
           workflowId: resolvedWorkflow.id,
           mode: isMultiShotSet ? 'theme_set' : 'single',
           themeTitle: (cleanPrompt || promptsToRun[0] || '').slice(0, 80),
@@ -343,7 +369,7 @@ export function useQuickGenAgentAndBatch({
         );
       } else {
         const attachedCharKeys = new Set(
-          (attachedCharacter?.loras || []).map((cl) => normalizeLoraKey(cl.loraName))
+          attachedCharacters.flatMap((c) => c.loras.map((cl) => normalizeLoraKey(cl.loraName)))
         );
         const extraLoraCount = selectedLoras.filter(
           (sl) => !attachedCharKeys.has(normalizeLoraKey(sl.loraName))
@@ -353,10 +379,12 @@ export function useQuickGenAgentAndBatch({
           isProgressiveAgentExpand && res.batch.totalCount > 1
             ? ' · writing remaining shots…'
             : '';
+        const charsNotice =
+          attachedCharacters.length > 0
+            ? ` · ${attachedCharacters.map((c) => c.name).join(' · ')}`
+            : '';
         onPushToast(
-          `Queued Batch #${res.batch.id} (${submittedCount}/${res.batch.totalCount} sent${
-            attachedCharacter ? ` · ${attachedCharacter.name}` : ''
-          }${loraCountNotice}${progressiveNotice})`,
+          `Queued Batch #${res.batch.id} (${submittedCount}/${res.batch.totalCount} sent${charsNotice}${loraCountNotice}${progressiveNotice})`,
           'success'
         );
       }
@@ -378,9 +406,10 @@ export function useQuickGenAgentAndBatch({
     try {
       const { selectedLoras } = resolveActiveLoraStack();
       const agentRes = await api.generateSetPromptsWithAgent({
-        characterName: attachedCharacter?.name || '',
-        characterDescription: attachedCharacter?.description || '',
-        characterPhysicalDescription: attachedCharacter?.physicalDescription || '',
+        characters: buildAttachedLlmCharacters(),
+        characterName: primaryCharacter?.name || '',
+        characterDescription: primaryCharacter?.description || '',
+        characterPhysicalDescription: primaryCharacter?.physicalDescription || '',
         loraNames: selectedLoras.map((l) => l.loraName),
         theme: cleanConcept,
         count: batchCount,
@@ -467,7 +496,7 @@ export function useQuickGenAgentAndBatch({
     if (isRollingRandom || isSubmitting || isChatting) return;
     setIsRollingRandom(true);
     try {
-      const pinnedCharacterId = attachedCharacter?.id ?? null;
+      const pinnedCharacterId = primaryCharacter?.id ?? null;
       const requestedCount = Math.max(1, Math.min(8, Math.round(batchCount || 1)));
       const res = await api.triggerRandomRoll({
         ...(pinnedCharacterId ? { characterId: pinnedCharacterId } : {}),

@@ -8,6 +8,7 @@ import {
   resolveImageDiskPath,
   runDirectoryScan,
 } from './scannerService.ts';
+import { normalizeBatchCharacterIds } from './characterBatchUtils.ts';
 import {
   COUCHY_COMFY_CLIENT_ID,
   isPromptActiveOrFinishedInComfy,
@@ -41,6 +42,7 @@ export interface PolledComfyOutputResult {
 export interface PollComfyPromptOptions {
   promptId: string;
   characterId?: number | null;
+  characterIds?: number[];
   maxAttempts?: number;
   intervalMs?: number;
   onSuccess: (result: PolledComfyOutputResult) => void | Promise<void>;
@@ -74,12 +76,14 @@ export function pollComfyPromptCompletion(options: PollComfyPromptOptions): void
   const {
     promptId,
     characterId = null,
+    characterIds,
     maxAttempts = 480,
     intervalMs = 2500,
     onSuccess,
     onError,
     onTimeout,
   } = options;
+  const effectiveCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
 
   let consecutiveMissingFromQueue = 0;
 
@@ -138,7 +142,7 @@ export function pollComfyPromptCompletion(options: PollComfyPromptOptions): void
                     fullPath,
                     appConfig.comfyuiOutputDir,
                     false,
-                    characterId
+                    effectiveCharacterIds.length > 0 ? effectiveCharacterIds : null
                   );
                   if (resIndex.imageId) {
                     outputImageIds.push(resIndex.imageId);

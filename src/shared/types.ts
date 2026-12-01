@@ -605,6 +605,14 @@ export interface GenerationLoraSelection {
   portraitCrop?: PortraitCrop | null;
 }
 
+/** Character profile context passed to Local LLM conversation and batch expansion services. */
+export interface LlmCharacterContextInput {
+  name: string;
+  description?: string;
+  physicalDescription?: string;
+  triggerWord?: string;
+}
+
 export interface GenerationItemRecord {
   id: number;
   batchId: number;
@@ -624,6 +632,7 @@ export interface GenerationItemRecord {
 export interface GenerationBatchRecord {
   id: number;
   characterId: number | null;
+  characterIds?: number[];
   characterName: string | null;
   workflowId: number | null;
   workflowName: string | null;
@@ -655,6 +664,7 @@ export interface QueuedGhostCardItem {
   loraCount: number;
   loraNames?: string[];
   characterId: number | null;
+  characterIds?: number[];
   characterName: string | null;
   outputImageId: number | null;
   targetSeriesId?: number | null;
@@ -715,6 +725,7 @@ export interface ComfyUiExecutionErrorNotice {
   recovery?: {
     prompt: string;
     characterId: number | null;
+    characterIds?: number[];
     aspectRatio: string;
     megapixels: number;
     seriesId: number | null;

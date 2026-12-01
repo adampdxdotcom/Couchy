@@ -11,6 +11,7 @@ import {
   recordComfyExecutionError,
 } from './comfyuiLiveMonitor.ts';
 import { pollComfyPromptCompletion } from './comfyuiService.ts';
+import { normalizeBatchCharacterIds, parseBatchCharacterIds } from './characterBatchUtils.ts';
 import {
   copyImageMetadataToDerivedImage,
   createUploadedInspirationFromImageId,
@@ -36,6 +37,7 @@ import {
 
 export interface DispatchGenerationBatchInput {
   characterId?: number | null;
+  characterIds?: number[];
   workflowId: number;
   mode?: 'single' | 'theme_set';
   themeTitle?: string | null;
@@ -78,6 +80,25 @@ export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
     )
     .all(limit) as any[];
 
+  const allCharIds = new Set<number>();
+  const batchCharIdsMap = new Map<number, number[]>();
+  for (const b of batchRows) {
+    const ids = parseBatchCharacterIds(b.character_ids_json, b.character_id);
+    batchCharIdsMap.set(b.id, ids);
+    for (const id of ids) allCharIds.add(id);
+  }
+
+  const charNameById = new Map<number, string>();
+  if (allCharIds.size > 0) {
+    const idsList = Array.from(allCharIds);
+    const placeholders = idsList.map(() => '?').join(',');
+    for (const row of db
+      .prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`)
+      .all(...idsList) as { id: number; name: string }[]) {
+      charNameById.set(row.id, row.name);
+    }
+  }
+
   const itemStmt = db.prepare(
     `SELECT gi.*, i.id as resolved_image_id
      FROM generation_items gi
@@ -105,10 +126,16 @@ export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
       completedAt: it.completed_at,
     }));
 
+    const resolvedCharIds = batchCharIdsMap.get(b.id) || [];
+    const resolvedNames = resolvedCharIds
+      .map((id) => charNameById.get(id))
+      .filter((name): name is string => Boolean(name));
+
     return {
       id: b.id,
-      characterId: b.character_id,
-      characterName: b.character_name || null,
+      characterId: resolvedCharIds[0] ?? b.character_id ?? null,
+      ...(resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {}),
+      characterName: resolvedNames.length > 0 ? resolvedNames.join(' · ') : b.character_name || null,
       workflowId: b.workflow_id,
       workflowName: b.workflow_name || null,
       themeTitle: b.theme_title || null,
@@ -131,13 +158,14 @@ export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
 function trackGenerationItem(
   itemId: number,
   promptId: string,
-  characterId: number | null,
+  characterIds: number[],
   fallbackUpscaleMp?: number,
   baseImageId?: number | null
 ): void {
   pollComfyPromptCompletion({
     promptId,
-    characterId,
+    characterId: characterIds[0] ?? null,
+    characterIds,
     onSuccess: async ({ firstImageId, firstOutputSpec }) => {
       if (fallbackUpscaleMp && fallbackUpscaleMp > 3.0 && firstOutputSpec) {
         try {
@@ -168,7 +196,7 @@ function trackGenerationItem(
                  WHERE id = ?`
               ).run(upData.prompt_id, firstImageId, itemId);
               markPromptSubmitted(upData.prompt_id);
-              trackGenerationItem(itemId, upData.prompt_id, characterId, undefined, firstImageId);
+              trackGenerationItem(itemId, upData.prompt_id, characterIds, undefined, firstImageId);
               return;
             }
           }
@@ -246,6 +274,7 @@ async function submitItemToComfyUi(params: {
   triggerWord?: string;
   negativePrompt?: string;
   characterId?: number | null;
+  characterIds?: number[];
 }): Promise<void> {
   const {
     batchId,
@@ -263,7 +292,9 @@ async function submitItemToComfyUi(params: {
     triggerWord,
     negativePrompt,
     characterId,
+    characterIds,
   } = params;
+  const resolvedCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
 
   try {
     const apiPayload = compileWorkflowForGeneration({
@@ -329,7 +360,7 @@ async function submitItemToComfyUi(params: {
     trackGenerationItem(
       itemId,
       promptId,
-      characterId ? Number(characterId) : null,
+      resolvedCharacterIds,
       megapixels > 3.0 && !hasInlineUpscale ? megapixels : undefined
     );
     logger.info(
@@ -466,14 +497,20 @@ export async function dispatchGenerationBatch(
     }
   }
 
+  const resolvedCharacterIds = normalizeBatchCharacterIds(input.characterIds, input.characterId);
+  const primaryCharacterId = resolvedCharacterIds[0] ?? null;
+  const serializedCharacterIds =
+    resolvedCharacterIds.length > 0 ? JSON.stringify(resolvedCharacterIds) : null;
+
   const batchInfo = db
     .prepare(
       `INSERT INTO generation_batches
-        (character_id, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (character_id, character_ids_json, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
-      input.characterId ? Number(input.characterId) : null,
+      primaryCharacterId,
+      serializedCharacterIds,
       workflowId,
       input.themeTitle ? String(input.themeTitle).trim() : null,
       input.mode === 'theme_set' ? 'theme_set' : 'single',
@@ -544,7 +581,8 @@ export async function dispatchGenerationBatch(
       checkpointName: resolvedCheckpointName,
       triggerWord: input.triggerWord,
       negativePrompt: input.negativePrompt,
-      characterId: input.characterId,
+      characterId: primaryCharacterId,
+      characterIds: resolvedCharacterIds,
     });
   }
 
@@ -587,6 +625,7 @@ export async function dispatchPendingGenerationItem(params: {
   triggerWord?: string;
   negativePrompt?: string;
   characterId?: number | null;
+  characterIds?: number[];
 }): Promise<{ cancelled: boolean }> {
   const { batchId, itemId } = params;
   if (!db.open || isBatchCancelled(batchId)) {
@@ -612,7 +651,7 @@ export async function dispatchPendingGenerationItem(params: {
 
   const batchRow = db
     .prepare(
-      `SELECT aspect_ratio, megapixels, width, height, checkpoint_name
+      `SELECT aspect_ratio, megapixels, width, height, checkpoint_name, character_id, character_ids_json
        FROM generation_batches
        WHERE id = ?`
     )
@@ -623,6 +662,8 @@ export async function dispatchPendingGenerationItem(params: {
         width: number;
         height: number;
         checkpoint_name: string | null;
+        character_id: number | null;
+        character_ids_json: string | null;
       }
     | undefined;
 
@@ -634,6 +675,12 @@ export async function dispatchPendingGenerationItem(params: {
     params.aspectRatio || batchRow.aspect_ratio || undefined
   );
   const resolvedMp = Number(params.megapixels ?? batchRow.megapixels ?? 3.0);
+  const resolvedCharIds = normalizeBatchCharacterIds(
+    params.characterIds && params.characterIds.length > 0
+      ? params.characterIds
+      : parseBatchCharacterIds(batchRow.character_ids_json, batchRow.character_id),
+    params.characterId ?? batchRow.character_id
+  );
 
   await submitItemToComfyUi({
     batchId,
@@ -650,7 +697,8 @@ export async function dispatchPendingGenerationItem(params: {
     checkpointName: params.checkpointName ?? batchRow.checkpoint_name ?? null,
     triggerWord: params.triggerWord,
     negativePrompt: params.negativePrompt,
-    characterId: params.characterId,
+    characterId: resolvedCharIds[0] ?? null,
+    characterIds: resolvedCharIds,
   });
 
   invalidateComfyQueueCache();

@@ -9,6 +9,7 @@ import type {
   PillTypeSettings,
 } from '../../shared/types.ts';
 import {
+  MAX_ATTACHED_CHARACTERS,
   buildMentionEntries,
   getCleanLoraLabel,
   getCleanModelMentionLabel,
@@ -24,13 +25,14 @@ interface UseQuickGenMentionsParams {
   presets?: LoraPreset[];
   prompt: string;
   setPrompt: React.Dispatch<React.SetStateAction<string>>;
-  attachedCharacter: CharacterProfile | null;
-  setAttachedCharacter: React.Dispatch<React.SetStateAction<CharacterProfile | null>>;
-  setCharacterLoraStrength: React.Dispatch<React.SetStateAction<number>>;
+  attachedCharacters: CharacterProfile[];
+  setAttachedCharacters: React.Dispatch<React.SetStateAction<CharacterProfile[]>>;
+  setCharacterLoraStrengths: React.Dispatch<React.SetStateAction<Record<number, number>>>;
   setAttachedCheckpoint: React.Dispatch<React.SetStateAction<string | null>>;
   setAttachedLoras: React.Dispatch<React.SetStateAction<GenerationLoraSelection[]>>;
   setRemovedLoraKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
   onApplyPreset: (preset: LoraPreset) => void;
+  onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   setShowSettingsMenu: React.Dispatch<React.SetStateAction<boolean>>;
   pillTypeSettings?: PillTypeSettings;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -46,13 +48,14 @@ export function useQuickGenMentions({
   presets = [],
   prompt,
   setPrompt,
-  attachedCharacter,
-  setAttachedCharacter,
-  setCharacterLoraStrength,
+  attachedCharacters,
+  setAttachedCharacters,
+  setCharacterLoraStrengths,
   setAttachedCheckpoint,
   setAttachedLoras,
   setRemovedLoraKeys,
   onApplyPreset,
+  onPushToast,
   setShowSettingsMenu,
   pillTypeSettings = DEFAULT_PILL_TYPE_SETTINGS,
   inputRef,
@@ -154,8 +157,8 @@ export function useQuickGenMentions({
       const lora = entry.loraItem;
       const cleanLabel = getCleanLoraLabel(lora);
       const loraKey = normalizeLoraKey(lora.filename);
-      const belongsToAttachedChar = Boolean(
-        attachedCharacter?.loras.some((cl) => normalizeLoraKey(cl.loraName) === loraKey)
+      const belongsToAttachedChar = attachedCharacters.some((ch) =>
+        ch.loras.some((cl) => normalizeLoraKey(cl.loraName) === loraKey)
       );
       setRemovedLoraKeys((prev) => {
         if (!prev.has(loraKey)) return prev;
@@ -201,27 +204,47 @@ export function useQuickGenMentions({
       );
     } else if (entry.character) {
       const char = entry.character;
-      const charKeys = new Set(char.loras.map((cl) => normalizeLoraKey(cl.loraName)));
-      setAttachedCharacter(char);
-      setAttachedLoras((prev) => {
-        const preExisting = prev.find((al) => charKeys.has(normalizeLoraKey(al.loraName)));
-        setCharacterLoraStrength(preExisting ? preExisting.modelStrength : 1.0);
-        return prev.map((al) =>
-          charKeys.has(normalizeLoraKey(al.loraName)) ? { ...al, showPill: false } : al
+      const alreadyAttached = attachedCharacters.some((c) => c.id === char.id);
+      if (!alreadyAttached && attachedCharacters.length >= MAX_ATTACHED_CHARACTERS) {
+        onPushToast?.(
+          `Up to ${MAX_ATTACHED_CHARACTERS} characters can be attached at once. Remove one to add another.`,
+          'warning'
         );
-      });
-      setRemovedLoraKeys((prev) => {
-        const next = new Set(prev);
-        for (const cl of char.loras) {
-          next.delete(normalizeLoraKey(cl.loraName));
+        nextPrompt = applyMentionPromptUpdate('', false);
+      } else {
+        const charKeys = new Set(char.loras.map((cl) => normalizeLoraKey(cl.loraName)));
+        if (!alreadyAttached) {
+          setAttachedCharacters((prev) =>
+            prev.some((c) => c.id === char.id) || prev.length >= MAX_ATTACHED_CHARACTERS
+              ? prev
+              : [...prev, char]
+          );
         }
-        return next;
-      });
+        setAttachedLoras((prev) => {
+          const preExisting = prev.find((al) => charKeys.has(normalizeLoraKey(al.loraName)));
+          setCharacterLoraStrengths((prevStrengths) => ({
+            ...prevStrengths,
+            [char.id]: preExisting
+              ? preExisting.modelStrength
+              : prevStrengths[char.id] ?? 1.0,
+          }));
+          return prev.map((al) =>
+            charKeys.has(normalizeLoraKey(al.loraName)) ? { ...al, showPill: false } : al
+          );
+        });
+        setRemovedLoraKeys((prev) => {
+          const next = new Set(prev);
+          for (const cl of char.loras) {
+            next.delete(normalizeLoraKey(cl.loraName));
+          }
+          return next;
+        });
 
-      nextPrompt = applyMentionPromptUpdate(
-        char.name,
-        pillTypeSettings.character.insertMentionName
-      );
+        nextPrompt = applyMentionPromptUpdate(
+          char.name,
+          pillTypeSettings.character.insertMentionName
+        );
+      }
     }
 
     setPrompt(nextPrompt);

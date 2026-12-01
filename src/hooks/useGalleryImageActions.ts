@@ -4,6 +4,7 @@ import type { QuickGenPrefill } from '../components/FloatingQuickGenBar.tsx';
 import type { WorkspaceTab } from '../components/TopNavHeader.tsx';
 import {
   resolveBaseModelDisplayLabel,
+  resolveImageReuseCharacters,
   resolveReusableCheckpoint,
 } from '../components/quickgen/quickGenUtils.ts';
 import { resolveClosestAspectRatio } from '../shared/utils.ts';
@@ -80,15 +81,12 @@ export function useGalleryImageActions({
 
   const handleReusePrompt = useCallback(
     (img: ImageRecord, options?: { stackFromSource?: boolean }) => {
-      const confirmedCharLink = img.characters.find((c) => c.status === 'confirmed');
-      const firstCharLink = confirmedCharLink || img.characters[0];
-      const matchedChar = firstCharLink
-        ? characters.find((c) => c.id === firstCharLink.characterId) || null
-        : null;
+      const matchedChars = resolveImageReuseCharacters(img, characters);
+      const primaryChar = matchedChars[0] || null;
 
       let promptText = (img.positivePrompt || '').trim();
-      if (!promptText && matchedChar?.name) {
-        promptText = `portrait of ${matchedChar.name}`;
+      if (!promptText && matchedChars.length > 0) {
+        promptText = `portrait of ${matchedChars.map((c) => c.name).join(' and ')}`;
       }
 
       const targetRatio = resolveClosestAspectRatio(img.width, img.height);
@@ -109,7 +107,8 @@ export function useGalleryImageActions({
 
       setQuickGenPrefill({
         prompt: promptText,
-        character: matchedChar,
+        character: primaryChar,
+        characters: matchedChars,
         checkpointName: reusableCheckpoint,
         loras: img.loras || [],
         aspectRatio: targetRatio,
@@ -126,7 +125,8 @@ export function useGalleryImageActions({
         timestamp: Date.now(),
       });
 
-      const charLabel = matchedChar ? ` with ${matchedChar.name}` : '';
+      const charLabel =
+        matchedChars.length > 0 ? ` with ${matchedChars.map((c) => c.name).join(' & ')}` : '';
       const ckptLabel = reusableCheckpoint
         ? ` + ${resolveBaseModelDisplayLabel(reusableCheckpoint, models)}`
         : '';
@@ -158,11 +158,8 @@ export function useGalleryImageActions({
         return;
       }
 
-      const confirmedCharLink = img.characters.find((c) => c.status === 'confirmed');
-      const firstCharLink = confirmedCharLink || img.characters[0];
-      const matchedChar = firstCharLink
-        ? characters.find((c) => c.id === firstCharLink.characterId) || null
-        : null;
+      const matchedChars = resolveImageReuseCharacters(img, characters);
+      const primaryChar = matchedChars[0] || null;
 
       const targetRatio = resolveClosestAspectRatio(img.width, img.height);
       const targetMp =
@@ -225,7 +222,8 @@ export function useGalleryImageActions({
 
       setQuickGenPrefill({
         prompt: '',
-        character: matchedChar,
+        character: primaryChar,
+        characters: matchedChars,
         checkpointName: reusableCheckpoint,
         loras: img.loras || [],
         excludedLoras: latestExcludedMsg?.excludedLoras || [],

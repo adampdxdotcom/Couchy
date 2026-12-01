@@ -1070,6 +1070,22 @@ var init_migrationsV33 = __esm({
   }
 });
 
+// src/server/db/migrationsV34.ts
+var migrationsV34;
+var init_migrationsV34 = __esm({
+  "src/server/db/migrationsV34.ts"() {
+    migrationsV34 = [
+      {
+        version: 34,
+        name: "generation_batches_multi_character_ids",
+        sql: `
+      ALTER TABLE generation_batches ADD COLUMN character_ids_json TEXT;
+    `
+      }
+    ];
+  }
+});
+
 // src/shared/agentPromptDefaults.ts
 var DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT;
 var init_agentPromptDefaults = __esm({
@@ -1514,6 +1530,7 @@ var init_db = __esm({
     init_migrationsV31();
     init_migrationsV32();
     init_migrationsV33();
+    init_migrationsV34();
     init_seedPromptsAndLlm();
     init_seedWorkflowsAndInstances();
     db = new Database(appConfig.databasePath);
@@ -1528,7 +1545,8 @@ var init_db = __esm({
       ...migrationsV30,
       ...migrationsV31,
       ...migrationsV32,
-      ...migrationsV33
+      ...migrationsV33,
+      ...migrationsV34
     ];
   }
 });
@@ -5100,6 +5118,53 @@ var init_stampedCatalogCache = __esm({
   }
 });
 
+// src/server/services/characterBatchUtils.ts
+function normalizeBatchCharacterIds(characterIds, primaryCharacterId) {
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  const pushId = (raw) => {
+    if (result.length >= MAX_GENERATION_CHARACTERS) return;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      result.push(n);
+    }
+  };
+  if (Array.isArray(characterIds)) {
+    for (const id of characterIds) pushId(id);
+  } else if (typeof characterIds === "number") {
+    pushId(characterIds);
+  }
+  if (primaryCharacterId !== void 0 && primaryCharacterId !== null) {
+    pushId(primaryCharacterId);
+  }
+  return result;
+}
+function parseBatchCharacterIds(characterIdsJson, fallbackCharacterId) {
+  if (typeof characterIdsJson === "string" && characterIdsJson.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(characterIdsJson);
+      const ids = normalizeBatchCharacterIds(parsed, fallbackCharacterId);
+      if (ids.length > 0) return ids;
+    } catch {
+    }
+  }
+  return normalizeBatchCharacterIds(void 0, fallbackCharacterId);
+}
+function normalizeLoraBasenameKey(rawName) {
+  if (!rawName) return "";
+  const trimmed = String(rawName).trim();
+  if (!trimmed) return "";
+  const basename = trimmed.replace(/\\/g, "/").split("/").pop() || trimmed;
+  return basename.replace(/\.(safetensors|pt|ckpt|pth|bin|gguf|sft)$/i, "").toLowerCase();
+}
+var MAX_GENERATION_CHARACTERS;
+var init_characterBatchUtils = __esm({
+  "src/server/services/characterBatchUtils.ts"() {
+    MAX_GENERATION_CHARACTERS = 2;
+  }
+});
+
 // src/server/services/characterService.ts
 function listCharacterProfiles() {
   return getOrBuildStampedCatalog("characters:list", () => {
@@ -5609,41 +5674,64 @@ function runAssistedCharacterIdentificationForImage(imageId) {
   if (!img) return 0;
   const characters = db.prepare("SELECT id, name FROM characters").all();
   if (characters.length === 0) return 0;
-  const imageLoras = db.prepare("SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?").all(img.id);
+  const imageLoras = db.prepare("SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?").all(img.id).map((il) => ({
+    lname: il.lname,
+    baseKey: normalizeLoraBasenameKey(il.lname),
+    hashLower: il.lora_hash ? il.lora_hash.trim().toLowerCase() : null
+  }));
   const imageWorkflows = db.prepare("SELECT workflow_id FROM image_workflows WHERE image_id = ?").all(img.id);
   const insertSuggestion = db.prepare(`
     INSERT OR IGNORE INTO image_characters
       (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
     VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
   `);
+  const insertConfirmedLora = db.prepare(`
+    INSERT OR IGNORE INTO image_characters
+      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
+  `);
+  const upgradeSuggestedToConfirmedLora = db.prepare(`
+    UPDATE image_characters
+    SET image_id = ?,
+        status = 'confirmed',
+        source = 'lora_match',
+        confidence = 1.0,
+        match_reason = ?,
+        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
+        updated_at = datetime('now')
+    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+  `);
   let createdCount = 0;
   for (const char of characters) {
     const existing = db.prepare("SELECT status FROM image_characters WHERE image_content_hash = ? AND character_id = ?").get(img.content_hash, char.id);
-    if (existing) continue;
+    if (existing && existing.status !== "suggested") continue;
     const charLoras = db.prepare(
       "SELECT LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras WHERE character_id = ?"
     ).all(char.id);
     let matched = false;
     for (const cl of charLoras) {
+      const clBaseKey = normalizeLoraBasenameKey(cl.lname);
+      const clHashLower = cl.lora_hash ? cl.lora_hash.trim().toLowerCase() : null;
       const hit = imageLoras.find(
-        (il) => il.lname === cl.lname || il.lname.replace(/\.(safetensors|pt|ckpt)$/i, "") === cl.lname.replace(/\.(safetensors|pt|ckpt)$/i, "") || cl.lora_hash && il.lora_hash && cl.lora_hash === il.lora_hash
+        (il) => il.lname === cl.lname || clBaseKey && il.baseKey === clBaseKey || clHashLower && il.hashLower && clHashLower === il.hashLower
       );
       if (hit) {
-        const info = insertSuggestion.run(
+        const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
+        const appearance = cl.appearance_label || "Default";
+        const info = existing ? upgradeSuggestedToConfirmedLora.run(
           img.id,
+          reason,
+          appearance,
           img.content_hash,
-          char.id,
-          "lora_match",
-          0.9,
-          `Matched linked character LoRA: ${hit.lname}`,
-          cl.appearance_label || "Default"
-        );
+          char.id
+        ) : insertConfirmedLora.run(img.id, img.content_hash, char.id, reason, appearance);
         if (info.changes > 0) createdCount++;
+        ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
         matched = true;
         break;
       }
     }
-    if (matched) continue;
+    if (matched || existing) continue;
     if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
       const aliases = db.prepare("SELECT alias FROM character_aliases WHERE character_id = ?").all(char.id);
       const terms = [char.name, ...aliases.map((a) => a.alias)].filter((t) => t.trim().length >= 3);
@@ -5707,8 +5795,8 @@ function runAssistedCharacterIdentificationForAll() {
     const arr = charLorasByChar.get(cl.character_id) || [];
     arr.push({
       lname: cl.lname,
-      baseName: cl.lname.replace(/\.(safetensors|pt|ckpt)$/i, ""),
-      lora_hash: cl.lora_hash,
+      baseName: normalizeLoraBasenameKey(cl.lname),
+      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
       appearance_label: cl.appearance_label || "Default"
     });
     charLorasByChar.set(cl.character_id, arr);
@@ -5744,16 +5832,17 @@ function runAssistedCharacterIdentificationForAll() {
     }
     set.add(cw.workflow_id);
   }
-  const existingAssocKeys = new Set(
-    db.prepare("SELECT image_content_hash, character_id FROM image_characters").all().map((r) => `${r.image_content_hash}:${r.character_id}`)
-  );
+  const existingAssocStatus = /* @__PURE__ */ new Map();
+  for (const r of db.prepare("SELECT image_content_hash, character_id, status FROM image_characters").all()) {
+    existingAssocStatus.set(`${r.image_content_hash}:${r.character_id}`, r.status);
+  }
   const lorasByImageId = /* @__PURE__ */ new Map();
   for (const il of db.prepare("SELECT image_id, LOWER(lora_name) AS lname, lora_hash FROM image_loras").all()) {
     const arr = lorasByImageId.get(il.image_id) || [];
     arr.push({
       lname: il.lname,
-      baseName: il.lname.replace(/\.(safetensors|pt|ckpt)$/i, ""),
-      lora_hash: il.lora_hash
+      baseName: normalizeLoraBasenameKey(il.lname),
+      hashLower: il.lora_hash ? String(il.lora_hash).trim().toLowerCase() : null
     });
     lorasByImageId.set(il.image_id, arr);
   }
@@ -5768,35 +5857,60 @@ function runAssistedCharacterIdentificationForAll() {
       (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
     VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
   `);
+  const insertConfirmedLora = db.prepare(`
+    INSERT OR IGNORE INTO image_characters
+      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
+  `);
+  const upgradeSuggestedToConfirmedLora = db.prepare(`
+    UPDATE image_characters
+    SET image_id = ?,
+        status = 'confirmed',
+        source = 'lora_match',
+        confidence = 1.0,
+        match_reason = ?,
+        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
+        updated_at = datetime('now')
+    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+  `);
   let totalSuggested = 0;
   const tx = db.transaction(() => {
     for (const img of allImages) {
       const imageLoras = lorasByImageId.get(img.id) || [];
       const imageWorkflows = wfsByImageId.get(img.id) || [];
       for (const char of characters) {
-        if (existingAssocKeys.has(`${img.content_hash}:${char.id}`)) continue;
+        const assocKey = `${img.content_hash}:${char.id}`;
+        const existingStatus = existingAssocStatus.get(assocKey);
+        if (existingStatus && existingStatus !== "suggested") continue;
         const charLoras = charLorasByChar.get(char.id) || [];
         let matched = false;
         for (const cl of charLoras) {
           const hit = imageLoras.find(
-            (il) => il.lname === cl.lname || il.baseName === cl.baseName || cl.lora_hash && il.lora_hash && cl.lora_hash === il.lora_hash
+            (il) => il.lname === cl.lname || cl.baseName && il.baseName === cl.baseName || cl.hashLower && il.hashLower && cl.hashLower === il.hashLower
           );
           if (hit) {
-            const info = insertSuggestion.run(
+            const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
+            const info = existingStatus ? upgradeSuggestedToConfirmedLora.run(
+              img.id,
+              reason,
+              cl.appearance_label,
+              img.content_hash,
+              char.id
+            ) : insertConfirmedLora.run(
               img.id,
               img.content_hash,
               char.id,
-              "lora_match",
-              0.9,
-              `Matched linked character LoRA: ${hit.lname}`,
+              reason,
               cl.appearance_label
             );
             if (info.changes > 0) totalSuggested++;
+            existingAssocStatus.set(assocKey, "confirmed");
+            ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
             matched = true;
             break;
           }
         }
-        if (matched) continue;
+        if (matched || existingStatus) continue;
         if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
           const regexes = charRegexesByChar.get(char.id) || [];
           for (const { term, regex } of regexes) {
@@ -5859,6 +5973,7 @@ var init_characterService = __esm({
     init_utils();
     init_civitaiModelEnrichmentService();
     init_stampedCatalogCache();
+    init_characterBatchUtils();
   }
 });
 
@@ -6408,6 +6523,7 @@ function preserveFailedGenerationConversation(itemId) {
     `SELECT
          gi.prompt,
          gb.character_id,
+         gb.character_ids_json,
          gb.aspect_ratio,
          gb.megapixels,
          gb.series_id,
@@ -6468,9 +6584,11 @@ function preserveFailedGenerationConversation(itemId) {
       console.warn("Failed to persist failed batch conversation onto series:", err);
     }
   }
+  const resolvedCharacterIds = parseBatchCharacterIds(row.character_ids_json, row.character_id);
   return {
     prompt: row.prompt || "",
-    characterId: row.character_id ? Number(row.character_id) : null,
+    characterId: resolvedCharacterIds[0] ?? null,
+    ...resolvedCharacterIds.length > 0 ? { characterIds: resolvedCharacterIds } : {},
     aspectRatio: row.aspect_ratio || "2:3 (Portrait Photo)",
     megapixels: Number(row.megapixels || 3),
     seriesId: resolvedSeriesId,
@@ -6774,6 +6892,7 @@ function collapseSeriesInGalleryPool(pool) {
 var init_seriesService = __esm({
   "src/server/services/seriesService.ts"() {
     init_db();
+    init_characterBatchUtils();
     init_seriesChatSnapshotUtils();
     init_utils();
   }
@@ -7796,6 +7915,7 @@ function collectGenerationBatchGhosts(seenPromptIds) {
         gb.lora_count,
         gb.lora_names_json,
         gb.character_id,
+        gb.character_ids_json,
         gb.series_id,
         gb.branch_from_image_id,
         c.name AS character_name,
@@ -7871,6 +7991,22 @@ function collectGenerationBatchGhosts(seenPromptIds) {
       }
     }
   }
+  const allGhostCharIds = /* @__PURE__ */ new Set();
+  for (const batchRows of validRowsByBatch.values()) {
+    const sample = batchRows[0];
+    if (!sample) continue;
+    for (const cid of parseBatchCharacterIds(sample.character_ids_json, sample.character_id)) {
+      allGhostCharIds.add(cid);
+    }
+  }
+  const ghostCharNameById = /* @__PURE__ */ new Map();
+  if (allGhostCharIds.size > 0) {
+    const idList = Array.from(allGhostCharIds);
+    const placeholders = idList.map(() => "?").join(",");
+    for (const cRow of db.prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`).all(...idList)) {
+      ghostCharNameById.set(cRow.id, cRow.name);
+    }
+  }
   const items = [];
   for (const [bid, batchRows] of validRowsByBatch.entries()) {
     const activeRows = batchRows.filter((r) => r.status !== "completed" && !r.output_image_id);
@@ -7901,6 +8037,8 @@ function collectGenerationBatchGhosts(seenPromptIds) {
     const finishedInBatch = finishedCountByBatch.get(bid) ?? 0;
     const batchCurrentNumber = batchTotalCount > 1 ? Math.min(batchTotalCount, activeRows.length > 0 ? finishedInBatch + 1 : batchTotalCount) : 1;
     const batchLoraNames = parseLoraNamesJson(chosen.lora_names_json);
+    const resolvedCharIds = parseBatchCharacterIds(chosen.character_ids_json, chosen.character_id);
+    const resolvedCharNames = resolvedCharIds.map((id) => ghostCharNameById.get(id)).filter((n) => Boolean(n));
     items.push({
       itemId: Number(chosen.item_id),
       batchId: bid,
@@ -7915,8 +8053,9 @@ function collectGenerationBatchGhosts(seenPromptIds) {
       workflowName: chosen.workflow_name || null,
       loraCount: Number(chosen.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
       loraNames: batchLoraNames || queueMeta?.loraNames || void 0,
-      characterId: chosen.character_id ? Number(chosen.character_id) : null,
-      characterName: chosen.character_name || null,
+      characterId: resolvedCharIds[0] ?? (chosen.character_id ? Number(chosen.character_id) : null),
+      ...resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {},
+      characterName: resolvedCharNames.length > 0 ? resolvedCharNames.join(" \xB7 ") : chosen.character_name || null,
       outputImageId: outputImgId,
       targetSeriesId: seriesTarget.targetSeriesId,
       targetImageId: seriesTarget.targetImageId,
@@ -8115,6 +8254,7 @@ var init_ghostCardAggregator = __esm({
     init_liveMonitorState();
     init_promptGraphUtils();
     init_seriesTargetResolver();
+    init_characterBatchUtils();
   }
 });
 
@@ -9516,7 +9656,8 @@ var init_scannerPersistenceHelpers = __esm({
 import fs13 from "fs";
 import path13 from "path";
 import crypto5 from "crypto";
-async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = false, characterId) {
+async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = false, characterIdOrIds) {
+  const requestedCharacterIds = normalizeBatchCharacterIds(characterIdOrIds);
   try {
     const stat = await fs13.promises.stat(fullPath);
     if (!stat.isFile()) return { outcome: "unchanged", imageId: null, contentHash: null };
@@ -9546,16 +9687,18 @@ async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = fa
           );
         }
       }
-      if (characterId) {
+      if (requestedCharacterIds.length > 0) {
         const meta = db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(existingByPath.id);
         const loras = db.prepare("SELECT lora_name AS loraName FROM image_loras WHERE image_id = ?").all(existingByPath.id);
-        confirmImageCharacterLink({
-          imageId: existingByPath.id,
-          contentHash: existingByPath.content_hash,
-          characterId,
-          positivePrompt: meta?.positive_prompt ?? null,
-          loras
-        });
+        for (const cid of requestedCharacterIds) {
+          confirmImageCharacterLink({
+            imageId: existingByPath.id,
+            contentHash: existingByPath.content_hash,
+            characterId: cid,
+            positivePrompt: meta?.positive_prompt ?? null,
+            loras
+          });
+        }
       }
       return { outcome: "unchanged", imageId: existingByPath.id, contentHash: existingByPath.content_hash };
     }
@@ -9696,11 +9839,11 @@ async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = fa
           dep.provenance
         );
       }
-      let effectiveCharacterId = characterId || null;
+      let effectiveCharacterIds = [...requestedCharacterIds];
       let matchedGenItemId2 = null;
       if (parsed.seed) {
         const matchedGenItem = db.prepare(
-          `SELECT gi.id, gb.character_id
+          `SELECT gi.id, gb.character_id, gb.character_ids_json
              FROM generation_items gi
              JOIN generation_batches gb ON gb.id = gi.batch_id
              WHERE gi.output_image_id IS NULL
@@ -9716,16 +9859,23 @@ async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = fa
              SET status = 'completed', output_image_id = ?, completed_at = COALESCE(completed_at, datetime('now'))
              WHERE id = ?`
           ).run(imageId, matchedGenItem.id);
-          if (!effectiveCharacterId && matchedGenItem.character_id) {
-            effectiveCharacterId = matchedGenItem.character_id;
+          const batchCharIds = parseBatchCharacterIds(
+            matchedGenItem.character_ids_json,
+            matchedGenItem.character_id
+          );
+          if (batchCharIds.length > 0) {
+            effectiveCharacterIds = normalizeBatchCharacterIds([
+              ...effectiveCharacterIds,
+              ...batchCharIds
+            ]);
           }
         }
       }
-      if (effectiveCharacterId) {
+      for (const cid of effectiveCharacterIds) {
         confirmImageCharacterLink({
           imageId,
           contentHash,
-          characterId: effectiveCharacterId,
+          characterId: cid,
           positivePrompt: parsed.positivePrompt,
           loras: parsed.loras
         });
@@ -9760,6 +9910,7 @@ var init_imageIndexer = __esm({
     init_logger();
     init_pngMetadataParser();
     init_characterService();
+    init_characterBatchUtils();
     init_fsWalkService();
     init_seriesService();
     init_storageStatsService();
@@ -13340,7 +13491,14 @@ function compileWorkflowForGeneration(params) {
   const cleanPositivePrompt = (params.positivePrompt || "").replace(/\b[\w\.\-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "").replace(/\s*,\s*,+/g, ",").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").trim();
   injectPositivePromptIntoGraph(graph, cleanPositivePrompt || params.positivePrompt);
   const activeLoras = (params.loras || []).filter((l) => Boolean(l.loraName?.trim()));
-  const resolvedTriggerWord = params.triggerWord !== void 0 ? String(params.triggerWord).trim() : activeLoras.map((l) => (l.triggerWord || "").trim()).filter(Boolean).join(", ");
+  const rawTriggerWord = params.triggerWord !== void 0 ? String(params.triggerWord).trim() : activeLoras.map((l) => (l.triggerWord || "").trim()).filter(Boolean).join(", ");
+  const promptForTriggerCheck = cleanPositivePrompt || params.positivePrompt || "";
+  const resolvedTriggerWord = rawTriggerWord.split(",").map((t) => t.trim()).filter((token) => {
+    if (!token) return false;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const inlineMatch = new RegExp(`(?:^|[^\\w])${escaped}(?:$|[^\\w])`, "i");
+    return !inlineMatch.test(promptForTriggerCheck);
+  }).join(", ");
   if (graph["30_27"]?.inputs) {
     graph["30_27"].inputs.string_b = resolvedTriggerWord;
   }
@@ -13514,12 +13672,14 @@ function pollComfyPromptCompletion(options) {
   const {
     promptId,
     characterId = null,
+    characterIds,
     maxAttempts = 480,
     intervalMs = 2500,
     onSuccess,
     onError,
     onTimeout
   } = options;
+  const effectiveCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
   let consecutiveMissingFromQueue = 0;
   const tick = (attempt) => {
     if (isPromptCancelled(promptId)) {
@@ -13572,7 +13732,7 @@ function pollComfyPromptCompletion(options) {
                     fullPath,
                     appConfig.comfyuiOutputDir,
                     false,
-                    characterId
+                    effectiveCharacterIds.length > 0 ? effectiveCharacterIds : null
                   );
                   if (resIndex.imageId) {
                     outputImageIds.push(resIndex.imageId);
@@ -14094,6 +14254,7 @@ var init_comfyuiService = __esm({
     init_db();
     init_config();
     init_scannerService();
+    init_characterBatchUtils();
     init_comfyuiLiveMonitor();
     init_liveMonitorState();
     init_workflowCompilerService();
@@ -15749,49 +15910,273 @@ var init_llmClientService = __esm({
   }
 });
 
-// src/server/services/llm/llmPromptUtils.ts
-function sanitizeAgentPrompt(prompt, characterName) {
-  let cleaned = prompt;
-  cleaned = cleaned.replace(/\b[\w.-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "");
-  if (characterName?.trim()) {
-    const rawName = characterName.trim();
-    const escaped = rawName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const leadingNameRegex = new RegExp(`^\\s*${escaped}\\s*(?:[,:;\\-\u2013\u2014]|\\s+)\\s*`, "i");
-    cleaned = cleaned.replace(leadingNameRegex, "");
-    const inlineNameRegex = new RegExp(`\\b${escaped}\\b`, "gi");
-    cleaned = cleaned.replace(inlineNameRegex, "the subject");
-  }
-  cleaned = cleaned.replace(/\s*,\s*,+/g, ",").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").replace(/\s{2,}/g, " ").trim();
-  if (cleaned.length > 0) {
-    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  }
-  return cleaned;
-}
-function normalizeLoraMatchKey(value) {
-  return value.trim().replace(/^@+/, "").replace(/\\/g, "/").split("/").pop().replace(/\.(?:safetensors|ckpt|pt|bin)$/i, "").toLowerCase();
-}
-function clampContextText(text, maxLen) {
+// src/server/services/llm/characterPromptContext.ts
+function clampLlmContextText(text, maxLen) {
   if (!text) return "";
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (!collapsed) return "";
   if (collapsed.length <= maxLen) return collapsed;
   return `${collapsed.slice(0, maxLen - 1).trimEnd()}\u2026`;
 }
+function splitTriggerTokens(raw) {
+  if (!raw) return [];
+  return raw.split(",").map((part) => part.trim()).filter(Boolean);
+}
+function mergeUniqueStrings(target, incoming) {
+  const seen = new Set(target.map((t) => t.toLowerCase()));
+  for (const item of incoming) {
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      target.push(clean);
+    }
+  }
+}
+function escapeRegex2(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function sanitizeAgentPrompt(prompt, characterNames, preserveTokens) {
+  let cleaned = prompt;
+  cleaned = cleaned.replace(/\b[\w.-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "");
+  const rawNames = Array.isArray(characterNames) ? characterNames : characterNames ? [characterNames] : [];
+  const orderedNames = [];
+  const seenNames = /* @__PURE__ */ new Set();
+  for (const raw of rawNames) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (!seenNames.has(lower)) {
+      seenNames.add(lower);
+      orderedNames.push(trimmed);
+    }
+  }
+  const preserveSet = new Set(
+    (preserveTokens || []).flatMap((t) => splitTriggerTokens(t)).map((t) => t.toLowerCase())
+  );
+  if (orderedNames.length === 1) {
+    const singleName = orderedNames[0];
+    if (!preserveSet.has(singleName.toLowerCase())) {
+      const escaped = escapeRegex2(singleName);
+      const leadingNameRegex = new RegExp(`^\\s*${escaped}\\s*(?:[,:;\\-\u2013\u2014]|\\s+)\\s*`, "i");
+      cleaned = cleaned.replace(leadingNameRegex, "");
+      const inlineNameRegex = new RegExp(`\\b${escaped}\\b`, "gi");
+      cleaned = cleaned.replace(inlineNameRegex, "the subject");
+    }
+  } else if (orderedNames.length >= 2) {
+    const indexedNames = orderedNames.map((name, idx) => ({
+      name,
+      slotLabel: idx === 0 ? "the first subject" : idx === 1 ? "the second subject" : "the subject"
+    })).filter((entry) => !preserveSet.has(entry.name.toLowerCase())).sort((a, b) => b.name.length - a.name.length);
+    for (const { name, slotLabel } of indexedNames) {
+      const escaped = escapeRegex2(name);
+      const leadingTagRegex = new RegExp(`^\\s*${escaped}\\s*[:\\-\u2013\u2014]\\s*`, "i");
+      cleaned = cleaned.replace(leadingTagRegex, "");
+      const inlineNameRegex = new RegExp(`\\b${escaped}\\b`, "gi");
+      cleaned = cleaned.replace(inlineNameRegex, slotLabel);
+    }
+  }
+  cleaned = cleaned.replace(/\s*,\s*,+/g, ",").replace(/\s+([.,!?;:])/g, "$1").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").replace(/\s{2,}/g, " ").trim();
+  if (cleaned.length > 0) {
+    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  }
+  return cleaned;
+}
+function resolveLlmCharacterProfiles(params) {
+  const { matchedCharLoras } = params;
+  const profiles = [];
+  const findProfileIndex = (name) => profiles.findIndex((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+  const upsertProfile = (input) => {
+    const cleanName = (input.name || "").trim();
+    if (!cleanName) return;
+    const existingIdx = findProfileIndex(cleanName);
+    if (existingIdx >= 0) {
+      const target = profiles[existingIdx];
+      if (!target.description && input.description?.trim()) {
+        target.description = input.description.trim();
+      }
+      if (!target.physicalDescription && input.physicalDescription?.trim()) {
+        target.physicalDescription = input.physicalDescription.trim();
+      }
+      if (input.appearanceLabel?.trim()) {
+        mergeUniqueStrings(target.appearanceLabels, [input.appearanceLabel.trim()]);
+      }
+      if (input.triggerWord?.trim()) {
+        mergeUniqueStrings(target.triggerWords, splitTriggerTokens(input.triggerWord));
+      }
+      return;
+    }
+    if (profiles.length >= MAX_GENERATION_CHARACTERS) return;
+    profiles.push({
+      name: cleanName,
+      description: (input.description || "").trim(),
+      physicalDescription: (input.physicalDescription || "").trim(),
+      appearanceLabels: input.appearanceLabel?.trim() ? [input.appearanceLabel.trim()] : [],
+      triggerWords: splitTriggerTokens(input.triggerWord)
+    });
+  };
+  if (Array.isArray(params.characters) && params.characters.length > 0) {
+    for (const ch of params.characters) {
+      if (profiles.length >= MAX_GENERATION_CHARACTERS) break;
+      if (!ch || typeof ch.name !== "string" || !ch.name.trim()) continue;
+      upsertProfile(ch);
+    }
+  } else if (params.characterName?.trim() || params.characterDescription?.trim() || params.characterPhysicalDescription?.trim()) {
+    const legacyName = (params.characterName || "").trim();
+    const isGenericPlaceholder = GENERIC_PLACEHOLDER_NAMES.has(legacyName.toLowerCase()) && !params.characterDescription?.trim() && !params.characterPhysicalDescription?.trim();
+    if (!isGenericPlaceholder || matchedCharLoras.length === 0) {
+      upsertProfile({
+        name: legacyName || "Character",
+        description: params.characterDescription,
+        physicalDescription: params.characterPhysicalDescription
+      });
+    }
+  }
+  for (const matched of matchedCharLoras) {
+    if (!matched.characterName?.trim()) continue;
+    const existingIdx = findProfileIndex(matched.characterName);
+    if (existingIdx >= 0) {
+      upsertProfile({
+        name: matched.characterName,
+        description: matched.characterDescription || void 0,
+        physicalDescription: matched.characterPhysicalDescription || void 0,
+        appearanceLabel: matched.appearanceLabel,
+        triggerWord: matched.triggerWord
+      });
+    } else if (profiles.length === 1 && GENERIC_PLACEHOLDER_NAMES.has(profiles[0].name.toLowerCase()) && !profiles[0].description && !profiles[0].physicalDescription) {
+      profiles[0] = {
+        name: matched.characterName.trim(),
+        description: (matched.characterDescription || "").trim(),
+        physicalDescription: (matched.characterPhysicalDescription || "").trim(),
+        appearanceLabels: matched.appearanceLabel?.trim() ? [matched.appearanceLabel.trim()] : [],
+        triggerWords: splitTriggerTokens(matched.triggerWord)
+      };
+    } else if (profiles.length < MAX_GENERATION_CHARACTERS) {
+      upsertProfile({
+        name: matched.characterName,
+        description: matched.characterDescription || void 0,
+        physicalDescription: matched.characterPhysicalDescription || void 0,
+        appearanceLabel: matched.appearanceLabel,
+        triggerWord: matched.triggerWord
+      });
+    }
+  }
+  for (const profile of profiles) {
+    if (GENERIC_PLACEHOLDER_NAMES.has(profile.name.toLowerCase())) continue;
+    if (!profile.description || !profile.physicalDescription || profile.triggerWords.length === 0) {
+      const dbChar = db.prepare(
+        "SELECT id, description, physical_description FROM characters WHERE LOWER(name) = LOWER(?) LIMIT 1"
+      ).get(profile.name);
+      if (dbChar) {
+        if (!profile.description && dbChar.description?.trim()) {
+          profile.description = dbChar.description.trim();
+        }
+        if (!profile.physicalDescription && dbChar.physical_description?.trim()) {
+          profile.physicalDescription = dbChar.physical_description.trim();
+        }
+        if (profile.triggerWords.length === 0) {
+          const loraTriggers = db.prepare(
+            `SELECT cl.trigger_word AS cl_trigger, m.trigger_word AS model_trigger
+               FROM character_loras cl
+               LEFT JOIN models m ON LOWER(m.filename) = LOWER(cl.lora_name) AND m.model_type = 'lora'
+               WHERE cl.character_id = ?`
+          ).all(dbChar.id);
+          for (const row of loraTriggers) {
+            mergeUniqueStrings(profile.triggerWords, splitTriggerTokens(row.cl_trigger));
+            mergeUniqueStrings(profile.triggerWords, splitTriggerTokens(row.model_trigger));
+          }
+        }
+      }
+    }
+  }
+  return profiles;
+}
+function formatLlmCharacterBlock(profiles) {
+  if (profiles.length === 0) return null;
+  if (profiles.length === 1) {
+    const single = profiles[0];
+    const charDesc = clampLlmContextText(single.description, 450);
+    const charPhysical = clampLlmContextText(single.physicalDescription, 500);
+    const isGenericEmpty = GENERIC_PLACEHOLDER_NAMES.has(single.name.toLowerCase()) && !charDesc && !charPhysical && single.appearanceLabels.length === 0;
+    if (isGenericEmpty) return null;
+    const parts = [
+      `Active character LoRA handles their facial identity automatically; treat the Character Profile below as a guiding reference (not text to copy verbatim), always honoring user-requested outfits, hairstyles, makeup, or accessories.`
+    ];
+    if (single.appearanceLabels.length > 0) {
+      parts.push(`Active Character Variant: ${single.appearanceLabels.join(", ")}`);
+    }
+    if (charDesc) {
+      parts.push(`Character Personality & Bio: ${charDesc}`);
+    }
+    if (charPhysical) {
+      parts.push(
+        `Physical Reference Guide (use for accurate pronouns, skin tone, natural hair color, build, and signature marks\u2014weave only helpful cues naturally instead of repeating every anatomical detail verbatim): ${charPhysical}`
+      );
+    }
+    return parts.join("\n");
+  }
+  const [first, second] = profiles;
+  const hasAnyTriggers = first.triggerWords.length > 0 || second.triggerWords.length > 0;
+  const formatSubject = (label, p) => {
+    const lines = [`${label}:`];
+    if (p.triggerWords.length > 0) {
+      lines.push(`  - Trigger Token: ${p.triggerWords.join(", ")}`);
+    }
+    if (p.appearanceLabels.length > 0) {
+      lines.push(`  - Active Variant: ${p.appearanceLabels.join(", ")}`);
+    }
+    const desc = clampLlmContextText(p.description, 320);
+    if (desc) {
+      lines.push(`  - Personality & Bio: ${desc}`);
+    }
+    const physical = clampLlmContextText(p.physicalDescription, 380);
+    if (physical) {
+      lines.push(`  - Physical Reference Guide: ${physical}`);
+    }
+    return lines.join("\n");
+  };
+  const rules = [
+    `DUAL-CHARACTER MODE (2 SUBJECTS IN FRAME):`,
+    `Two character LoRAs are active simultaneously. Compose every scene with BOTH Subject 1 and Subject 2 clearly visible together as two distinct people\u2014never merge their faces, hair, or builds, and never drop or crop out the second subject.`,
+    formatSubject("Subject 1", first),
+    formatSubject("Subject 2", second),
+    `Dual-Character Prompting Rules:`,
+    `- Give Subject 1 and Subject 2 clear spatial separation (e.g., on the left / on the right, foreground / midground), distinct poses, expressions, and contrasting styling or wardrobe cues so the image model never blends their identities.`,
+    `- Include natural physical interaction, shared framing, or eye-line between the two subjects rather than pasting two disconnected poses.`,
+    hasAnyTriggers ? `- Identity Binding: Place each subject's exact Trigger Token listed above directly alongside their own spatial position and physical description (for example, binding Subject 1's trigger token to the left figure and Subject 2's trigger token to the right figure) so each character LoRA activates on the right person.` : `- Keep each subject visually anchored via contrasting physical reference cues (hair color/style, build, skin tone, outfit) without writing personal names or LoRA filenames.`,
+    `- Never write .safetensors filenames or unmapped personal names inside the prompt.`
+  ];
+  return rules.join("\n");
+}
+var GENERIC_PLACEHOLDER_NAMES;
+var init_characterPromptContext = __esm({
+  "src/server/services/llm/characterPromptContext.ts"() {
+    init_db();
+    init_characterBatchUtils();
+    GENERIC_PLACEHOLDER_NAMES = /* @__PURE__ */ new Set(["character", "subject", "none", "unknown"]);
+  }
+});
+
+// src/server/services/llm/llmPromptUtils.ts
+function normalizeLoraMatchKey(value) {
+  return value.trim().replace(/^@+/, "").replace(/\\/g, "/").split("/").pop().replace(/\.(?:safetensors|ckpt|pt|bin)$/i, "").toLowerCase();
+}
 function buildLlmCharacterAndLoraContext(params) {
   const attachedKeys = (params.loraNames || []).map((l) => ({ raw: l, key: normalizeLoraMatchKey(l) })).filter((entry) => Boolean(entry.key));
   const modelRows = attachedKeys.length > 0 ? db.prepare(
-    `SELECT name, filename, lora_category, nickname, llm_description
+    `SELECT name, filename, lora_category, nickname, llm_description, trigger_word
              FROM models
              WHERE model_type = 'lora'`
   ).all() : [];
   const charLoraRows = attachedKeys.length > 0 ? db.prepare(
-    `SELECT cl.lora_name, cl.appearance_label, cl.lora_category, c.name AS character_name, c.description AS character_description, c.physical_description AS character_physical_description
+    `SELECT cl.lora_name, cl.appearance_label, cl.lora_category, cl.trigger_word AS cl_trigger_word,
+                    c.name AS character_name, c.description AS character_description,
+                    c.physical_description AS character_physical_description
              FROM character_loras cl
              JOIN characters c ON c.id = cl.character_id`
   ).all() : [];
-  const appearanceLabels = [];
-  let fallbackDbCharDescription = "";
-  let fallbackDbCharPhysical = "";
+  const matchedCharLoras = [];
   const attachedLines = [];
   const nonCharacterLines = [];
   const seenKeys = /* @__PURE__ */ new Set();
@@ -15805,20 +16190,19 @@ function buildLlmCharacterAndLoraContext(params) {
       (cl) => normalizeLoraMatchKey(cl.lora_name) === key
     );
     if (matchedCharLora) {
-      if (matchedCharLora.appearance_label?.trim()) {
-        appearanceLabels.push(matchedCharLora.appearance_label.trim());
-      }
-      if (!fallbackDbCharDescription && matchedCharLora.character_description?.trim()) {
-        fallbackDbCharDescription = matchedCharLora.character_description.trim();
-      }
-      if (!fallbackDbCharPhysical && matchedCharLora.character_physical_description?.trim()) {
-        fallbackDbCharPhysical = matchedCharLora.character_physical_description.trim();
-      }
+      const combinedTrigger = [matchedCharLora.cl_trigger_word, matchedModel?.trigger_word].map((t) => (t || "").trim()).filter(Boolean).join(", ");
+      matchedCharLoras.push({
+        characterName: matchedCharLora.character_name,
+        characterDescription: matchedCharLora.character_description,
+        characterPhysicalDescription: matchedCharLora.character_physical_description,
+        appearanceLabel: matchedCharLora.appearance_label,
+        triggerWord: combinedTrigger || null
+      });
     }
     const label = (matchedModel?.nickname || "").trim().replace(/^@+/, "") || matchedModel?.name?.trim() || raw.replace(/^.*[\\/]/, "").replace(/\.(?:safetensors|ckpt|pt|bin)$/i, "").trim();
     const rawCategory = matchedModel?.lora_category || matchedCharLora?.lora_category || "unclassified";
     const catTag = rawCategory && rawCategory !== "unclassified" ? ` [${rawCategory}]` : "";
-    const desc = clampContextText(matchedModel?.llm_description, 480);
+    const desc = clampLlmContextText(matchedModel?.llm_description, 480);
     const variantNote = matchedCharLora?.appearance_label?.trim() ? `Variant: ${matchedCharLora.appearance_label.trim()}` : "";
     const detailParts = [variantNote, desc].filter(Boolean);
     const formattedLine = detailParts.length > 0 ? `- ${label}${catTag}: ${detailParts.join(" \u2014 ")}` : `- ${label}${catTag}`;
@@ -15828,43 +16212,19 @@ function buildLlmCharacterAndLoraContext(params) {
       nonCharacterLines.push(formattedLine);
     }
   }
-  let charDesc = clampContextText(params.characterDescription, 450);
-  let charPhysical = clampContextText(params.characterPhysicalDescription, 500);
-  if ((!charDesc || !charPhysical) && (fallbackDbCharDescription || fallbackDbCharPhysical)) {
-    if (!charDesc && fallbackDbCharDescription) {
-      charDesc = clampContextText(fallbackDbCharDescription, 450);
-    }
-    if (!charPhysical && fallbackDbCharPhysical) {
-      charPhysical = clampContextText(fallbackDbCharPhysical, 500);
-    }
-  }
-  if ((!charDesc || !charPhysical) && params.characterName?.trim()) {
-    const dbChar = db.prepare(
-      "SELECT description, physical_description FROM characters WHERE LOWER(name) = LOWER(?) LIMIT 1"
-    ).get(params.characterName.trim());
-    if (!charDesc) charDesc = clampContextText(dbChar?.description, 450);
-    if (!charPhysical) charPhysical = clampContextText(dbChar?.physical_description, 500);
-  }
-  let characterBlock = null;
-  if (params.characterName?.trim() || charDesc || charPhysical) {
-    const parts = [
-      `Active character LoRA handles their facial identity automatically; treat the Character Profile below as a guiding reference (not text to copy verbatim), always honoring user-requested outfits, hairstyles, makeup, or accessories.`
-    ];
-    if (appearanceLabels.length > 0) {
-      parts.push(`Active Character Variant: ${Array.from(new Set(appearanceLabels)).join(", ")}`);
-    }
-    if (charDesc) {
-      parts.push(`Character Personality & Bio: ${charDesc}`);
-    }
-    if (charPhysical) {
-      parts.push(
-        `Physical Reference Guide (use for accurate pronouns, skin tone, natural hair color, build, and signature marks\u2014weave only helpful cues naturally instead of repeating every anatomical detail verbatim): ${charPhysical}`
-      );
-    }
-    characterBlock = parts.join("\n");
-  }
+  const resolvedProfiles = resolveLlmCharacterProfiles({
+    characters: params.characters,
+    characterName: params.characterName,
+    characterDescription: params.characterDescription,
+    characterPhysicalDescription: params.characterPhysicalDescription,
+    matchedCharLoras
+  });
+  const isDualCharacter = resolvedProfiles.length >= 2;
+  const resolvedCharacterNames = resolvedProfiles.map((p) => p.name);
+  const preserveTriggerTokens = isDualCharacter ? Array.from(new Set(resolvedProfiles.flatMap((p) => p.triggerWords))) : [];
+  const characterBlock = formatLlmCharacterBlock(resolvedProfiles);
   const attachedLoraBlock = attachedLines.length > 0 ? [
-    `Attached LoRAs (active in workflow\u2014complement them in the scene without writing @handles or trigger words inside the prompt):`,
+    isDualCharacter ? `Attached LoRAs (active in workflow\u2014complement them in the scene without writing @handles or non-character trigger words inside the prompt):` : `Attached LoRAs (active in workflow\u2014complement them in the scene without writing @handles or trigger words inside the prompt):`,
     ...attachedLines
   ].join("\n") : null;
   const nonCharacterLoraBlock = nonCharacterLines.length > 0 ? [
@@ -15875,7 +16235,10 @@ function buildLlmCharacterAndLoraContext(params) {
     characterBlock,
     attachedLoraBlock,
     nonCharacterLoraBlock,
-    hasNonCharacterLoras: nonCharacterLines.length > 0
+    hasNonCharacterLoras: nonCharacterLines.length > 0,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens
   };
 }
 function extractLoraCheckBlock(llmContent) {
@@ -16011,6 +16374,7 @@ var init_llmPromptUtils = __esm({
   "src/server/services/llm/llmPromptUtils.ts"() {
     init_db();
     init_utils();
+    init_characterPromptContext();
     interpolatePromptTemplate = interpolatePrompt;
     VERIFICATION_STOPWORDS = /* @__PURE__ */ new Set([
       "about",
@@ -16256,12 +16620,18 @@ async function interrogateImageToPrompt(params) {
   const settings = getLmStudioSettings();
   const baseUrl = settings.baseUrl.replace(/\/+$/, "");
   const modelToUse = status.selectedModel || settings.selectedModel || "local-model";
-  const hasCharacter = Boolean(params.characterName?.trim());
+  const effectiveCharacterNames = Array.from(
+    new Set(
+      [...params.characterNames || [], params.characterName || ""].map((n) => n.trim()).filter(Boolean)
+    )
+  );
+  const hasCharacter = effectiveCharacterNames.length > 0;
+  const isDualCharacter = effectiveCharacterNames.length >= 2;
   const cleanUserHint = (params.userHint || "").trim();
   const characterConstraintBlock = hasCharacter ? `
 CHARACTER LORA RULE:
-A character LoRA defines hair color and eye color.
-- DO NOT mention the subject's hair color or eye color.
+${isDualCharacter ? "Two character LoRAs are attached and define hair color and eye color. Clearly describe BOTH subjects\u2019 spatial positions, poses, interactions, facial expressions, and clothing/exposure states." : "A character LoRA defines hair color and eye color."}
+- DO NOT mention the subject${isDualCharacter ? "s\u2019" : "'s"} hair color or eye color.
 - DO keep hairstyle shape/length (without hair color), facial expression, pose, actions, physical interactions with surrounding objects, clothing/colors, AND full nudity or anatomical exposure details (never omit nudity when a character is attached).` : "";
   const userHintBlock = cleanUserHint ? `
 USER FOCUS / CONTEXT HINT:
@@ -16280,7 +16650,7 @@ Rules:
 - Output ONLY the final image generation prompt text with no preamble, no quotes, and no markdown.`;
   const finalizePrompt = (rawText) => {
     const stripped = hasCharacter ? stripCharacterPhysicalTraits(rawText) : rawText;
-    return sanitizeAgentPrompt(stripped, params.characterName);
+    return sanitizeAgentPrompt(stripped, effectiveCharacterNames);
   };
   if (await checkLmStudioVisionSupport(baseUrl, modelToUse)) {
     let exposureCues = null;
@@ -21538,6 +21908,7 @@ var init_helpDocsService = __esm({
       "civitai-integration.md",
       "workflows-and-system.md",
       "keyboard-shortcuts.md",
+      "troubleshooting.md",
       "technical-reference.md"
     ];
     STOP_WORDS = /* @__PURE__ */ new Set([
@@ -21606,7 +21977,8 @@ var init_helpDocsService = __esm({
       ["split", "compare", "loupe", "zoom", "stack", "series", "branch", "iterate", "inspo"],
       ["tagger", "wd14", "onnx", "interrogate", "interrogation", "vision"],
       ["workflow", "workflows", "krea", "node", "mapper", "resolution", "upscale"],
-      ["backup", "backups", "restore", "database", "sqlite", "annotations"]
+      ["backup", "backups", "restore", "database", "sqlite", "annotations"],
+      ["troubleshoot", "troubleshooting", "progress", "percentage", "percentages", "percent", "websocket", "pending", "stuck", "restart"]
     ];
   }
 });
@@ -21967,6 +22339,21 @@ function listGenerationBatches(limit = 20) {
        ORDER BY gb.id DESC
        LIMIT ?`
   ).all(limit);
+  const allCharIds = /* @__PURE__ */ new Set();
+  const batchCharIdsMap = /* @__PURE__ */ new Map();
+  for (const b of batchRows) {
+    const ids = parseBatchCharacterIds(b.character_ids_json, b.character_id);
+    batchCharIdsMap.set(b.id, ids);
+    for (const id of ids) allCharIds.add(id);
+  }
+  const charNameById = /* @__PURE__ */ new Map();
+  if (allCharIds.size > 0) {
+    const idsList = Array.from(allCharIds);
+    const placeholders = idsList.map(() => "?").join(",");
+    for (const row of db.prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`).all(...idsList)) {
+      charNameById.set(row.id, row.name);
+    }
+  }
   const itemStmt = db.prepare(
     `SELECT gi.*, i.id as resolved_image_id
      FROM generation_items gi
@@ -21990,10 +22377,13 @@ function listGenerationBatches(limit = 20) {
       createdAt: it.created_at,
       completedAt: it.completed_at
     }));
+    const resolvedCharIds = batchCharIdsMap.get(b.id) || [];
+    const resolvedNames = resolvedCharIds.map((id) => charNameById.get(id)).filter((name) => Boolean(name));
     return {
       id: b.id,
-      characterId: b.character_id,
-      characterName: b.character_name || null,
+      characterId: resolvedCharIds[0] ?? b.character_id ?? null,
+      ...resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {},
+      characterName: resolvedNames.length > 0 ? resolvedNames.join(" \xB7 ") : b.character_name || null,
       workflowId: b.workflow_id,
       workflowName: b.workflow_name || null,
       themeTitle: b.theme_title || null,
@@ -22008,10 +22398,11 @@ function listGenerationBatches(limit = 20) {
     };
   });
 }
-function trackGenerationItem(itemId, promptId, characterId, fallbackUpscaleMp, baseImageId) {
+function trackGenerationItem(itemId, promptId, characterIds, fallbackUpscaleMp, baseImageId) {
   pollComfyPromptCompletion({
     promptId,
-    characterId,
+    characterId: characterIds[0] ?? null,
+    characterIds,
     onSuccess: async ({ firstImageId, firstOutputSpec }) => {
       if (fallbackUpscaleMp && fallbackUpscaleMp > 3 && firstOutputSpec) {
         try {
@@ -22041,7 +22432,7 @@ function trackGenerationItem(itemId, promptId, characterId, fallbackUpscaleMp, b
                  WHERE id = ?`
               ).run(upData.prompt_id, firstImageId, itemId);
               markPromptSubmitted(upData.prompt_id);
-              trackGenerationItem(itemId, upData.prompt_id, characterId, void 0, firstImageId);
+              trackGenerationItem(itemId, upData.prompt_id, characterIds, void 0, firstImageId);
               return;
             }
           }
@@ -22115,8 +22506,10 @@ async function submitItemToComfyUi(params) {
     checkpointName,
     triggerWord,
     negativePrompt,
-    characterId
+    characterId,
+    characterIds
   } = params;
+  const resolvedCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
   try {
     const apiPayload = compileWorkflowForGeneration({
       workflowId,
@@ -22175,7 +22568,7 @@ async function submitItemToComfyUi(params) {
     trackGenerationItem(
       itemId,
       promptId,
-      characterId ? Number(characterId) : null,
+      resolvedCharacterIds,
       megapixels > 3 && !hasInlineUpscale ? megapixels : void 0
     );
     logger.info(
@@ -22266,12 +22659,16 @@ async function dispatchGenerationBatch(input) {
       ).run(effectiveSeriesId, inspirationImageId, inspSeedSnapshot);
     }
   }
+  const resolvedCharacterIds = normalizeBatchCharacterIds(input.characterIds, input.characterId);
+  const primaryCharacterId = resolvedCharacterIds[0] ?? null;
+  const serializedCharacterIds = resolvedCharacterIds.length > 0 ? JSON.stringify(resolvedCharacterIds) : null;
   const batchInfo = db.prepare(
     `INSERT INTO generation_batches
-        (character_id, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (character_id, character_ids_json, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
-    input.characterId ? Number(input.characterId) : null,
+    primaryCharacterId,
+    serializedCharacterIds,
     workflowId,
     input.themeTitle ? String(input.themeTitle).trim() : null,
     input.mode === "theme_set" ? "theme_set" : "single",
@@ -22334,7 +22731,8 @@ async function dispatchGenerationBatch(input) {
       checkpointName: resolvedCheckpointName,
       triggerWord: input.triggerWord,
       negativePrompt: input.negativePrompt,
-      characterId: input.characterId
+      characterId: primaryCharacterId,
+      characterIds: resolvedCharacterIds
     });
   }
   invalidateComfyQueueCache();
@@ -22368,7 +22766,7 @@ async function dispatchPendingGenerationItem(params) {
     return { cancelled: true };
   }
   const batchRow = db.prepare(
-    `SELECT aspect_ratio, megapixels, width, height, checkpoint_name
+    `SELECT aspect_ratio, megapixels, width, height, checkpoint_name, character_id, character_ids_json
        FROM generation_batches
        WHERE id = ?`
   ).get(batchId);
@@ -22379,6 +22777,10 @@ async function dispatchPendingGenerationItem(params) {
     params.aspectRatio || batchRow.aspect_ratio || void 0
   );
   const resolvedMp = Number(params.megapixels ?? batchRow.megapixels ?? 3);
+  const resolvedCharIds = normalizeBatchCharacterIds(
+    params.characterIds && params.characterIds.length > 0 ? params.characterIds : parseBatchCharacterIds(batchRow.character_ids_json, batchRow.character_id),
+    params.characterId ?? batchRow.character_id
+  );
   await submitItemToComfyUi({
     batchId,
     itemId,
@@ -22394,7 +22796,8 @@ async function dispatchPendingGenerationItem(params) {
     checkpointName: params.checkpointName ?? batchRow.checkpoint_name ?? null,
     triggerWord: params.triggerWord,
     negativePrompt: params.negativePrompt,
-    characterId: params.characterId
+    characterId: resolvedCharIds[0] ?? null,
+    characterIds: resolvedCharIds
   });
   invalidateComfyQueueCache();
   return { cancelled: isBatchCancelled(batchId) };
@@ -22406,6 +22809,7 @@ var init_generationDispatchService = __esm({
     init_logger();
     init_comfyuiLiveMonitor();
     init_comfyuiService();
+    init_characterBatchUtils();
     init_scannerService();
     init_seriesService();
     init_workflowCompilerService();
@@ -24671,23 +25075,23 @@ function parseShotPromptsFromLlm(rawContent) {
     (line) => stripLlmPromptWrapperTags(line).replace(/^\s*(?:\d+[\.\)]\s*|[-*]\s*|Prompt\s*\d+:\s*|Shot\s*\d+:\s*)/i, "").replace(/^["']|["'],?$/g, "").trim()
   ).filter((line) => line.length > 15 && !line.startsWith("[") && !line.startsWith("]"));
 }
-function extractPromptFromBatchShotResponse(llmContent, characterName) {
+function extractPromptFromBatchShotResponse(llmContent, characterNames, preserveTokens) {
   const proposedMatch = llmContent.match(/<proposed_prompt>([\s\S]*?)(?:<\/proposed_prompt>|$)/i);
   if (proposedMatch && proposedMatch[1]) {
     const inside = stripLlmPromptWrapperTags(proposedMatch[1]).replace(/^["']|["']$/g, "").trim();
-    return sanitizeAgentPrompt(inside, characterName);
+    return sanitizeAgentPrompt(inside, characterNames, preserveTokens);
   }
   if (/<shot(?:_\d+)?>/i.test(llmContent)) {
     const shots = parseShotPromptsFromLlm(llmContent);
     if (shots[0]) {
-      return sanitizeAgentPrompt(shots[0], characterName);
+      return sanitizeAgentPrompt(shots[0], characterNames, preserveTokens);
     }
   }
   if (/<(?:lora_check|selected_base|selected_preset|selected_loras|proposed_concept)\b/i.test(llmContent)) {
     return "";
   }
   const fallback = stripLlmPromptWrapperTags(llmContent).replace(/^["']|["']$/g, "").trim();
-  return sanitizeAgentPrompt(fallback, characterName);
+  return sanitizeAgentPrompt(fallback, characterNames, preserveTokens);
 }
 function extractBatchConceptAnchors(theme, recentUserMessages = []) {
   const combinedSource = [theme, ...recentUserMessages].filter(Boolean).join("\n").trim();
@@ -24712,7 +25116,14 @@ function extractBatchConceptAnchors(theme, recentUserMessages = []) {
   };
 }
 function verifyBatchShotQuality(params) {
-  const { shotPrompt, theme, recentUserMessages = [], loraCheck = null, nonCharacterLoraBlock = null } = params;
+  const {
+    shotPrompt,
+    theme,
+    recentUserMessages = [],
+    loraCheck = null,
+    nonCharacterLoraBlock = null,
+    isDualCharacter = false
+  } = params;
   const trimmed = shotPrompt.trim();
   const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
   const wordCount = words.length;
@@ -24723,11 +25134,11 @@ function verifyBatchShotQuality(params) {
     );
   }
   const anchors = extractBatchConceptAnchors(theme, recentUserMessages);
-  if (!anchors.wantsRearView && anchors.matchedRules.length > 0 && /\b(?:back\s+to\s+(?:the\s+)?camera|seen\s+from\s+behind|facing\s+away\s+from\s+(?:the\s+)?camera)\b/i.test(
+  if (!anchors.wantsRearView && anchors.matchedRules.length > 0 && /\b(?:backs?\s+to\s+(?:the\s+)?camera|seen\s+from\s+behind|facing\s+away\s+from\s+(?:the\s+)?camera)\b/i.test(
     trimmed
   )) {
     reasons.push(
-      "Do not turn the subject with her back to the camera or push her far away\u2014keep her facial expression and requested wardrobe/state of undress clearly visible to the viewer."
+      isDualCharacter ? "Do not turn the subjects with their backs to the camera or push them far away\u2014keep both subjects\u2019 facial expressions and requested wardrobe/state of undress clearly visible to the viewer." : "Do not turn the subject with her back to the camera or push her far away\u2014keep her facial expression and requested wardrobe/state of undress clearly visible to the viewer."
     );
   }
   const missedAnchors = [];
@@ -24949,15 +25360,17 @@ function buildOfflineFallbackShots(params) {
     "dramatic side-lit composition with crisp contrast, expressive mood, fine detail",
     "medium seated or crouched composition, environmental storytelling props, atmospheric light"
   ];
+  const subjectPlaceholder = params.isDualCharacter ? "the two subjects" : "the subject";
+  const sanitizeNames = params.characterNames && params.characterNames.length > 0 ? params.characterNames : params.characterName;
   const fallbackPrompts = [];
   for (let i = 0; i < params.count; i++) {
     const variation = shotVariations[i % shotVariations.length];
     const rawPrompt = interpolatePromptTemplate(params.basePromptTemplate, {
-      characterName: "the subject",
+      characterName: subjectPlaceholder,
       loraSummary: "",
       theme: `${params.theme}, ${variation}`
     });
-    fallbackPrompts.push(sanitizeAgentPrompt(rawPrompt, params.characterName));
+    fallbackPrompts.push(sanitizeAgentPrompt(rawPrompt, sanitizeNames, params.preserveTriggerTokens));
   }
   return fallbackPrompts;
 }
@@ -24978,7 +25391,9 @@ function buildShotDirectorSystemPrompt(params) {
     requireLoraCheck,
     lockedLoraCheck,
     cleanedDirective,
-    wantsRearView
+    wantsRearView,
+    isDualCharacter = false,
+    hasDualTriggers = false
   } = params;
   const corePrompt = [
     `You are an expert photography director and text-to-image prompt writer authoring Shot ${shotNumber} of ${totalShots} in a cohesive photo set.`,
@@ -24986,16 +25401,16 @@ function buildShotDirectorSystemPrompt(params) {
     "## Shot Prompt Rules",
     "1. Length & Structure (~80\u2013140 words; zero poetic filler): Write ONE dense, self-contained paragraph inside <proposed_prompt>...</proposed_prompt> following this exact 5-part order:",
     "   1) Medium & Camera Framing/Angle: photographic or artistic medium, lens look, shot distance, and viewing angle.",
-    "   2) Subject Action, Posture & Contact Points: observable body orientation, limb placement, facial expression, and physical contact with surfaces.",
-    "   3) Wardrobe, Styling, Hairstyle & Makeup: exact garments, fabrics, colors, state of undress/partial nudity, footwear, accessories, hairstyle, and makeup.",
+    isDualCharacter ? "   2) Subjects\u2019 Actions, Spatial Placement & Interaction: clearly frame BOTH Subject 1 and Subject 2 with distinct positions (e.g., left/right or foreground/midground), observable postures, limb placement, distinct facial expressions, and physical interaction or eye-line." : "   2) Subject Action, Posture & Contact Points: observable body orientation, limb placement, facial expression, and physical contact with surfaces.",
+    isDualCharacter ? "   3) Wardrobe, Styling, Hairstyle & Makeup (Both Subjects): specify exact garments, fabrics, colors, state of undress/partial nudity, footwear, accessories, hairstyle, and makeup clearly for Subject 1 and Subject 2 so their traits never blur together." : "   3) Wardrobe, Styling, Hairstyle & Makeup: exact garments, fabrics, colors, state of undress/partial nudity, footwear, accessories, hairstyle, and makeup.",
     "   4) Environment & Fixed Spatial Props: specific room or outdoor surfaces plus 3\u20135 fixed props with their spatial positions.",
     "   5) Lighting, Color Palette & Atmosphere: primary light sources, direction, color temperature, and palette.",
     "2. Mandatory Anchor Fidelity & Anti-Sanitization:",
     "   - Every shot MUST explicitly depict ALL user-requested wardrobe or state of undress (e.g. topless, bare chest, specific underwear/lingerie, or exact outfits), facial expression/emotion, and genre/setting atmosphere\u2014never soften, sanitize, generalize, or omit them.",
-    wantsRearView ? "   - Honor the requested rear/behind framing while still keeping requested styling and setting explicit." : "   - Never turn the subject away with her back to the camera or push her into a tiny far-off silhouette if doing so hides requested facial expression or wardrobe/undress. Even in wide establishing shots, keep the subject close enough and angled so her emotion, state of undress/wardrobe, and surroundings are clearly visible.",
+    wantsRearView ? "   - Honor the requested rear/behind framing while still keeping requested styling and setting explicit." : isDualCharacter ? "   - Keep BOTH Subject 1 and Subject 2 clearly visible in frame\u2014never drop or crop out the second subject, and never turn them away with their backs to the camera if doing so hides requested facial expressions or wardrobe/undress." : "   - Never turn the subject away with her back to the camera or push her into a tiny far-off silhouette if doing so hides requested facial expression or wardrobe/undress. Even in wide establishing shots, keep the subject close enough and angled so her emotion, state of undress/wardrobe, and surroundings are clearly visible.",
     "3. Identity & Naming Safety:",
-    "   - Never include character names or model/LoRA filenames (such as .safetensors) inside <proposed_prompt>.",
-    "   - When a Character Profile is attached, match gender/pronouns and key traits (hair color, skin tone, build, signature marks) naturally without copying facial geometry verbatim.",
+    isDualCharacter && hasDualTriggers ? "   - Never include model/LoRA filenames (such as .safetensors) or unmapped personal names inside <proposed_prompt>; DO bind each subject\u2019s exact Trigger Token from DUAL-CHARACTER MODE directly beside their spatial/physical description so each LoRA maps to the right person." : "   - Never include character names or model/LoRA filenames (such as .safetensors) inside <proposed_prompt>.",
+    isDualCharacter ? "   - Keep Subject 1 and Subject 2 visually distinct using each Character Profile\u2019s contrasting traits (hair color, skin tone, build, signature marks) without copying facial geometry verbatim." : "   - When a Character Profile is attached, match gender/pronouns and key traits (hair color, skin tone, build, signature marks) naturally without copying facial geometry verbatim.",
     "4. Krea 2 Visual Translation: Express every action, pose, and emotion through concrete spatial relationships, posture, contact points, and readable camera placement.",
     '5. No Cross-References: Never write meta text such as "same outfit as shot 1" or "Shot 2:"; describe every visual element fresh inside the prompt.'
   ].join("\n");
@@ -25020,6 +25435,9 @@ async function composeBatchShotPrompt(params) {
     recentUserMessages,
     resolvedBaseStyle,
     characterName,
+    characterNames,
+    preserveTriggerTokens,
+    isDualCharacter = false,
     characterBlock,
     attachedLoraBlock,
     nonCharacterLoraBlock,
@@ -25031,6 +25449,7 @@ async function composeBatchShotPrompt(params) {
     modelToUse,
     fallbackPrompt
   } = params;
+  const sanitizeNames = characterNames && characterNames.length > 0 ? characterNames : characterName;
   const requireLoraCheck = hasNonCharacterLoras && shotNumber === 1 && !lockedLoraCheck;
   const anchors = extractBatchConceptAnchors(theme, recentUserMessages);
   const systemPrompt = buildShotDirectorSystemPrompt({
@@ -25042,7 +25461,9 @@ async function composeBatchShotPrompt(params) {
     requireLoraCheck,
     lockedLoraCheck,
     cleanedDirective,
-    wantsRearView: anchors.wantsRearView
+    wantsRearView: anchors.wantsRearView,
+    isDualCharacter,
+    hasDualTriggers: isDualCharacter && Boolean(preserveTriggerTokens?.length)
   });
   const userLines = [
     `Write ONLY Shot ${shotNumber} of ${totalShots} as one dense, standalone ~80\u2013140 word image prompt.`,
@@ -25096,7 +25517,11 @@ async function composeBatchShotPrompt(params) {
     });
     let latestRaw = res.content;
     let loraCheck = extractLoraCheckBlock(latestRaw) || lockedLoraCheck;
-    let shotPrompt = extractPromptFromBatchShotResponse(latestRaw, characterName);
+    let shotPrompt = extractPromptFromBatchShotResponse(
+      latestRaw,
+      sanitizeNames,
+      preserveTriggerTokens
+    );
     if (shotPrompt.length < 15) {
       const formatRetry = await postChatCompletion({
         baseUrl,
@@ -25114,7 +25539,11 @@ async function composeBatchShotPrompt(params) {
         maxTokens: 1e3,
         timeoutMs: 3e4
       });
-      const retryPrompt = extractPromptFromBatchShotResponse(formatRetry.content, characterName);
+      const retryPrompt = extractPromptFromBatchShotResponse(
+        formatRetry.content,
+        sanitizeNames,
+        preserveTriggerTokens
+      );
       if (retryPrompt.length >= 15) {
         latestRaw = formatRetry.content;
         shotPrompt = retryPrompt;
@@ -25127,7 +25556,8 @@ async function composeBatchShotPrompt(params) {
         theme,
         recentUserMessages,
         loraCheck,
-        nonCharacterLoraBlock
+        nonCharacterLoraBlock,
+        isDualCharacter
       });
       if (!quality.passed) {
         logger.info(
@@ -25154,14 +25584,19 @@ async function composeBatchShotPrompt(params) {
           maxTokens: 1150,
           timeoutMs: 35e3
         });
-        const improved = extractPromptFromBatchShotResponse(retryRes.content, characterName);
+        const improved = extractPromptFromBatchShotResponse(
+          retryRes.content,
+          sanitizeNames,
+          preserveTriggerTokens
+        );
         if (improved.length >= 15) {
           const improvedQuality = verifyBatchShotQuality({
             shotPrompt: improved,
             theme,
             recentUserMessages,
             loraCheck,
-            nonCharacterLoraBlock
+            nonCharacterLoraBlock,
+            isDualCharacter
           });
           if (improvedQuality.passed || improvedQuality.wordCount > quality.wordCount) {
             shotPrompt = improved;
@@ -25183,21 +25618,31 @@ async function composeBatchShotPrompt(params) {
 function prepareBatchContext(params) {
   const settings = getLmStudioSettings();
   const count = Math.max(1, Math.min(20, Number(params.count) || 4));
-  const resolvedBaseStyle = params.basePromptTemplate && params.basePromptTemplate.trim() !== "{theme}" ? interpolatePromptTemplate(params.basePromptTemplate, {
-    characterName: "the subject",
-    loraSummary: "",
-    theme: params.theme,
-    count
-  }) : "";
-  const { characterBlock, attachedLoraBlock, nonCharacterLoraBlock, hasNonCharacterLoras } = buildLlmCharacterAndLoraContext({
+  const {
+    characterBlock,
+    attachedLoraBlock,
+    nonCharacterLoraBlock,
+    hasNonCharacterLoras,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens
+  } = buildLlmCharacterAndLoraContext({
+    characters: params.characters,
     characterName: params.characterName,
     characterDescription: params.characterDescription,
     characterPhysicalDescription: params.characterPhysicalDescription,
     loraNames: params.loraNames
   });
+  const subjectPlaceholder = isDualCharacter ? "the two subjects" : "the subject";
+  const resolvedBaseStyle = params.basePromptTemplate && params.basePromptTemplate.trim() !== "{theme}" ? interpolatePromptTemplate(params.basePromptTemplate, {
+    characterName: subjectPlaceholder,
+    loraSummary: "",
+    theme: params.theme,
+    count
+  }) : "";
   const expansionDirectiveRaw = params.expansionDirective?.trim() || settings.batchExpansionPrompt || DEFAULT_BATCH_EXPANSION_PROMPT;
   const interpolatedDirective = interpolatePromptTemplate(expansionDirectiveRaw, {
-    characterName: "the subject",
+    characterName: subjectPlaceholder,
     loraSummary: "",
     theme: params.theme,
     count,
@@ -25209,6 +25654,9 @@ function prepareBatchContext(params) {
     theme: params.theme,
     basePromptTemplate: params.basePromptTemplate,
     characterName: params.characterName,
+    characterNames: resolvedCharacterNames,
+    preserveTriggerTokens,
+    isDualCharacter,
     count
   });
   return {
@@ -25219,6 +25667,9 @@ function prepareBatchContext(params) {
     attachedLoraBlock,
     nonCharacterLoraBlock,
     hasNonCharacterLoras,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens,
     cleanedDirective,
     recentUserMessages,
     fallbackShots
@@ -25237,7 +25688,9 @@ async function generatePhotoSetPromptsWithAgent(params) {
     requireLoraCheck: ctx.hasNonCharacterLoras,
     lockedLoraCheck: null,
     cleanedDirective: ctx.cleanedDirective,
-    wantsRearView: extractBatchConceptAnchors(params.theme, ctx.recentUserMessages).wantsRearView
+    wantsRearView: extractBatchConceptAnchors(params.theme, ctx.recentUserMessages).wantsRearView,
+    isDualCharacter: ctx.isDualCharacter,
+    hasDualTriggers: ctx.isDualCharacter && ctx.preserveTriggerTokens.length > 0
   });
   if (!status.online) {
     return {
@@ -25262,6 +25715,9 @@ async function generatePhotoSetPromptsWithAgent(params) {
       recentUserMessages: ctx.recentUserMessages,
       resolvedBaseStyle: ctx.resolvedBaseStyle,
       characterName: params.characterName,
+      characterNames: ctx.resolvedCharacterNames,
+      preserveTriggerTokens: ctx.preserveTriggerTokens,
+      isDualCharacter: ctx.isDualCharacter,
       characterBlock: ctx.characterBlock,
       attachedLoraBlock: ctx.attachedLoraBlock,
       nonCharacterLoraBlock: ctx.nonCharacterLoraBlock,
@@ -25324,6 +25780,9 @@ async function runProgressiveAgentBatchShots(params) {
           recentUserMessages: ctx.recentUserMessages,
           resolvedBaseStyle: ctx.resolvedBaseStyle,
           characterName: batchParams.characterName,
+          characterNames: ctx.resolvedCharacterNames,
+          preserveTriggerTokens: ctx.preserveTriggerTokens,
+          isDualCharacter: ctx.isDualCharacter,
           characterBlock: ctx.characterBlock,
           attachedLoraBlock: ctx.attachedLoraBlock,
           nonCharacterLoraBlock: ctx.nonCharacterLoraBlock,
@@ -25357,7 +25816,8 @@ async function runProgressiveAgentBatchShots(params) {
         checkpointName: batchParams.checkpointName,
         triggerWord: batchParams.triggerWord,
         negativePrompt: batchParams.negativePrompt ?? "",
-        characterId: batchParams.characterId ?? null
+        characterId: batchParams.characterId ?? null,
+        characterIds: batchParams.characterIds
       });
       if (cancelled) break;
     } catch (err) {
@@ -25380,6 +25840,7 @@ async function executeProgressiveAgentBatch(params) {
   const totalCount = Math.max(1, Math.min(20, Number(params.count) || 1));
   const loraNames = (params.loras || []).map((l) => l.loraName);
   const ctx = prepareBatchContext({
+    characters: params.characters,
     characterName: params.characterName,
     characterDescription: params.characterDescription,
     characterPhysicalDescription: params.characterPhysicalDescription,
@@ -25404,6 +25865,9 @@ async function executeProgressiveAgentBatch(params) {
       recentUserMessages: ctx.recentUserMessages,
       resolvedBaseStyle: ctx.resolvedBaseStyle,
       characterName: params.characterName,
+      characterNames: ctx.resolvedCharacterNames,
+      preserveTriggerTokens: ctx.preserveTriggerTokens,
+      isDualCharacter: ctx.isDualCharacter,
       characterBlock: ctx.characterBlock,
       attachedLoraBlock: ctx.attachedLoraBlock,
       nonCharacterLoraBlock: ctx.nonCharacterLoraBlock,
@@ -25421,6 +25885,7 @@ async function executeProgressiveAgentBatch(params) {
   }
   const { batch, batches, pendingSlots } = await dispatchGenerationBatch({
     characterId: params.characterId ?? null,
+    characterIds: params.characterIds,
     workflowId: params.workflowId,
     mode: totalCount > 1 ? "theme_set" : "single",
     themeTitle: params.theme.trim().slice(0, 80),
@@ -25506,7 +25971,14 @@ function loadAgentCatalog() {
   return { candidateRows, presetRows, presetItemsMap };
 }
 function parseAgentConversationResponse(params) {
-  const { withoutThink, availableCandidates, presetRows, targetBatchCount, characterName } = params;
+  const {
+    withoutThink,
+    availableCandidates,
+    presetRows,
+    targetBatchCount,
+    characterNames,
+    preserveTokens
+  } = params;
   const selectedLoras = [];
   const loraTagMatch = withoutThink.match(/<selected_loras>([\s\S]*?)(?:<\/selected_loras>|$)/i);
   if (loraTagMatch && loraTagMatch[1]?.trim() && availableCandidates.length > 0) {
@@ -25575,14 +26047,16 @@ function parseAgentConversationResponse(params) {
     proposalKind = "concept";
     proposedPrompt = sanitizeAgentPrompt(
       conceptMatch[1].replace(/^["']|["']$/g, "").trim(),
-      characterName
+      characterNames,
+      preserveTokens
     );
     replyText = cleanedContent.replace(/<proposed_concept>[\s\S]*?(?:<\/proposed_concept>|$)/gi, "").replace(/<proposed_prompt>[\s\S]*?(?:<\/proposed_prompt>|$)/gi, "").trim();
   } else if (promptMatch && promptMatch[1]?.trim()) {
     proposalKind = targetBatchCount > 1 ? "concept" : "prompt";
     proposedPrompt = sanitizeAgentPrompt(
       promptMatch[1].replace(/^["']|["']$/g, "").trim(),
-      characterName
+      characterNames,
+      preserveTokens
     );
     replyText = cleanedContent.replace(/<proposed_prompt>[\s\S]*?(?:<\/proposed_prompt>|$)/gi, "").trim();
   } else {
@@ -25590,7 +26064,8 @@ function parseAgentConversationResponse(params) {
     if (fenceMatch && fenceMatch[1]?.trim()) {
       proposedPrompt = sanitizeAgentPrompt(
         fenceMatch[1].replace(/^["']|["']$/g, "").trim(),
-        characterName
+        characterNames,
+        preserveTokens
       );
       replyText = cleanedContent.replace(fenceMatch[0], "").trim();
     }
@@ -25633,7 +26108,14 @@ async function converseQuickGenPrompt(params) {
     const isAlreadyAttached = attachedKeys.has(fileKey) || attachedKeys.has(nameKey) || Boolean(nickKey && attachedKeys.has(nickKey));
     return !isExcluded && !isAlreadyAttached;
   });
-  const { characterBlock, attachedLoraBlock } = buildLlmCharacterAndLoraContext({
+  const {
+    characterBlock,
+    attachedLoraBlock,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens
+  } = buildLlmCharacterAndLoraContext({
+    characters: params.characters,
     characterName: params.characterName,
     characterDescription: params.characterDescription,
     characterPhysicalDescription: params.characterPhysicalDescription,
@@ -25700,6 +26182,11 @@ async function converseQuickGenPrompt(params) {
       `ACTIVE MODE: SINGLE SHOT. Wrap each ready-to-generate prompt in <proposed_prompt>...</proposed_prompt> tags.`
     );
   }
+  if (isDualCharacter) {
+    contextNotes.push(
+      targetBatchCount > 1 ? `ACTIVE SUBJECT MODE: TWO CHARACTERS (DUO). Design the <proposed_concept> explicitly around BOTH Subject 1 and Subject 2 appearing together across all ${targetBatchCount} shots\u2014specifying distinct wardrobe/styling, contrasting visual cues, and how the two subjects interact so neither character is dropped.` : `ACTIVE SUBJECT MODE: TWO CHARACTERS (DUO). Every <proposed_prompt> MUST clearly frame BOTH Subject 1 and Subject 2 together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, wardrobe, and natural interaction between them. If Trigger Tokens are listed in DUAL-CHARACTER MODE, bind each subject's exact Trigger Token directly beside their description so each LoRA maps to the right person.`
+    );
+  }
   contextNotes.push(
     [
       `LORA CONCEPT SELF-CHECK & TAG ORDER (whenever you emit a <proposed_prompt> or <proposed_concept> and any non-character LoRA is already attached OR newly selected via <selected_loras>):`,
@@ -25753,17 +26240,20 @@ ${contextNotes.join("\n\n")}`.trim();
       maxTokens: 1650,
       timeoutMs: 9e4
     });
+    const sanitizeNames = resolvedCharacterNames.length > 0 ? resolvedCharacterNames : params.characterName ? [params.characterName] : void 0;
     const parsed = parseAgentConversationResponse({
       withoutThink: res.content,
       availableCandidates,
       presetRows,
       targetBatchCount,
-      characterName: params.characterName
+      characterNames: sanitizeNames,
+      preserveTokens: preserveTriggerTokens
     });
     const combinedLoraNames = Array.from(
       /* @__PURE__ */ new Set([...params.loraNames || [], ...parsed.selectedLoras])
     );
     const { nonCharacterLoraBlock, hasNonCharacterLoras } = buildLlmCharacterAndLoraContext({
+      characters: params.characters,
       characterName: params.characterName,
       loraNames: combinedLoraNames
     });
@@ -25803,7 +26293,8 @@ ${contextNotes.join("\n\n")}`.trim();
           availableCandidates,
           presetRows,
           targetBatchCount,
-          characterName: params.characterName
+          characterNames: sanitizeNames,
+          preserveTokens: preserveTriggerTokens
         });
         if (retryParsed.proposedPrompt && retryParsed.proposedPrompt.length >= 15) {
           parsed.proposedPrompt = retryParsed.proposedPrompt;
@@ -25825,7 +26316,7 @@ ${contextNotes.join("\n\n")}`.trim();
     }
     logger.info(
       "LocalLLM",
-      `Conversation turn completed (${res.modelUsed}) | proposalKind=${parsed.proposalKind} | hasProposal=${Boolean(
+      `Conversation turn completed (${res.modelUsed}) | proposalKind=${parsed.proposalKind} | duo=${isDualCharacter} | hasProposal=${Boolean(
         parsed.proposedPrompt
       )} | selectedLoras=${parsed.selectedLoras.length > 0 ? parsed.selectedLoras.join(", ") : "none"} | selectedPreset=${parsed.selectedPreset ? parsed.selectedPreset.name : "none"}`
     );
@@ -25861,6 +26352,24 @@ __export(generationRoutes_exports, {
   generationRouter: () => generationRouter
 });
 import { Router as Router10 } from "express";
+function parseLlmCharactersInput(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return void 0;
+  const result = [];
+  for (const item of raw) {
+    if (result.length >= MAX_GENERATION_CHARACTERS) break;
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!name) continue;
+    result.push({
+      name,
+      description: typeof rec.description === "string" ? rec.description : void 0,
+      physicalDescription: typeof rec.physicalDescription === "string" ? rec.physicalDescription : void 0,
+      triggerWord: typeof rec.triggerWord === "string" ? rec.triggerWord : void 0
+    });
+  }
+  return result.length > 0 ? result : void 0;
+}
 function mapTemplateRow(row) {
   return {
     id: row.id,
@@ -25884,6 +26393,7 @@ var init_generationRoutes = __esm({
     init_civitaiImageShareService();
     init_generationDispatchService();
     init_randomRollService();
+    init_characterBatchUtils();
     init_httpError();
     generationRouter = Router10();
     generationRouter.get("/templates", (_req, res) => {
@@ -25991,6 +26501,7 @@ var init_generationRoutes = __esm({
     generationRouter.post("/lmstudio/generate-prompts", async (req, res) => {
       try {
         const {
+          characters,
           characterName,
           characterDescription,
           characterPhysicalDescription,
@@ -26008,6 +26519,7 @@ var init_generationRoutes = __esm({
           return res.status(400).json({ error: "Please enter a photo set concept or theme." });
         }
         const result = await generatePhotoSetPromptsWithAgent({
+          characters: parseLlmCharactersInput(characters),
           characterName: characterName || "Character",
           characterDescription: characterDescription || "",
           characterPhysicalDescription: characterPhysicalDescription || "",
@@ -26038,6 +26550,8 @@ var init_generationRoutes = __esm({
         const { batch, batches, totalCount, usedLmStudio, progressiveTask } = await executeProgressiveAgentBatch({
           workflowId: Number(body.workflowId),
           characterId: body.characterId ?? null,
+          characterIds: Array.isArray(body.characterIds) ? body.characterIds : void 0,
+          characters: parseLlmCharactersInput(body.characters),
           characterName: body.characterName || "Character",
           characterDescription: body.characterDescription || "",
           characterPhysicalDescription: body.characterPhysicalDescription || "",
@@ -26071,6 +26585,7 @@ var init_generationRoutes = __esm({
       try {
         const {
           messages,
+          characters,
           characterName,
           characterDescription,
           characterPhysicalDescription,
@@ -26084,6 +26599,7 @@ var init_generationRoutes = __esm({
         }
         const result = await converseQuickGenPrompt({
           messages,
+          characters: parseLlmCharactersInput(characters),
           characterName: characterName ? String(characterName) : void 0,
           characterDescription: characterDescription ? String(characterDescription) : void 0,
           characterPhysicalDescription: characterPhysicalDescription ? String(characterPhysicalDescription) : void 0,
@@ -26099,13 +26615,15 @@ var init_generationRoutes = __esm({
     });
     generationRouter.post("/interrogate-image", async (req, res) => {
       try {
-        const { imageBase64DataUrl, characterName, userHint } = req.body || {};
+        const { imageBase64DataUrl, characterName, characterNames, userHint } = req.body || {};
         if (!imageBase64DataUrl || typeof imageBase64DataUrl !== "string") {
           return res.status(400).json({ error: "Please provide an image to interrogate." });
         }
+        const parsedCharNames = Array.isArray(characterNames) ? characterNames.map((n) => typeof n === "string" ? n.trim() : "").filter(Boolean).slice(0, MAX_GENERATION_CHARACTERS) : void 0;
         const result = await interrogateImageToPrompt({
           imageBase64DataUrl,
           characterName: characterName ? String(characterName) : void 0,
+          characterNames: parsedCharNames,
           userHint: userHint ? String(userHint).trim() : void 0
         });
         res.json(result);
@@ -26140,6 +26658,7 @@ var init_generationRoutes = __esm({
         }
         const result = await dispatchGenerationBatch({
           characterId: body.characterId,
+          characterIds: Array.isArray(body.characterIds) ? body.characterIds : void 0,
           workflowId: Number(body.workflowId),
           mode: body.mode || "single",
           themeTitle: body.themeTitle,

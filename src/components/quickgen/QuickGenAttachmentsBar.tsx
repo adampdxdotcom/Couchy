@@ -26,8 +26,8 @@ import {
 } from './quickGenUtils.ts';
 
 interface QuickGenAttachmentsBarProps {
-  attachedCharacter: CharacterProfile | null;
-  characterStrength?: number;
+  attachedCharacters: CharacterProfile[];
+  characterStrengths?: Record<number, number>;
   attachedPreset?: LoraPreset | null;
   attachedCheckpoint?: string | null;
   attachedLoras: GenerationLoraSelection[];
@@ -38,20 +38,20 @@ interface QuickGenAttachmentsBarProps {
   stackSourceLabel?: string | null;
   inspirationImage?: QuickGenInspirationImage | null;
   hasFallbackInspiration?: boolean;
-  onRemoveCharacter: () => void;
+  onRemoveCharacter: (characterId: number) => void;
   onRemovePreset?: () => void;
   onRemoveCheckpoint?: () => void;
   onRemoveStackTarget?: () => void;
   onRemoveInspiration?: () => void;
   onRemoveLora: (loraName: string) => void;
   onUpdateLoraStrength?: (loraName: string, nextStrength: number) => void;
-  onUpdateCharacterStrength?: (nextStrength: number) => void;
+  onUpdateCharacterStrength?: (characterId: number, nextStrength: number) => void;
 }
 
 const MIN_STRENGTH = -10.0;
 const MAX_STRENGTH = 10.0;
 const STEP_STRENGTH = 0.05;
-const CHARACTER_EDIT_KEY = '__character__';
+const CHARACTER_EDIT_PREFIX = '__character__:';
 
 function clampStrength(value: number): number {
   return Math.max(MIN_STRENGTH, Math.min(MAX_STRENGTH, Math.round(value * 100) / 100));
@@ -67,8 +67,8 @@ function formatStrengthDigits(value: number): string {
  * with inline strength editing and individual removal buttons.
  */
 export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
-  attachedCharacter,
-  characterStrength = 1.0,
+  attachedCharacters,
+  characterStrengths = {},
   attachedPreset = null,
   attachedCheckpoint,
   attachedLoras,
@@ -96,9 +96,7 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
   const editInputRef = useRef<HTMLInputElement | null>(null);
 
   const attachedCharLoraKeys = new Set(
-    attachedCharacter
-      ? attachedCharacter.loras.map((l) => normalizeLoraKey(l.loraName))
-      : []
+    attachedCharacters.flatMap((ch) => ch.loras.map((l) => normalizeLoraKey(l.loraName)))
   );
   const visibleLoras = attachedLoras.filter(
     (l) => l.showPill !== false && !attachedCharLoraKeys.has(normalizeLoraKey(l.loraName))
@@ -125,21 +123,28 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
       otherLoraItems.push({ lora, category });
     }
   }
-  const activeCharLoras = attachedCharacter
-    ? attachedCharacter.loras.filter(
-        (l) => !removedLoraKeys?.has(normalizeLoraKey(l.loraName))
-      )
-    : [];
-  const hasActiveCharLora = activeCharLoras.length > 0;
-  const primaryCharLoraKey = activeCharLoras[0]
-    ? normalizeLoraKey(activeCharLoras[0].loraName)
-    : null;
-  const matchedCharAttached = primaryCharLoraKey
-    ? attachedLoras.find((al) => normalizeLoraKey(al.loraName) === primaryCharLoraKey)
-    : undefined;
-  const resolvedCharacterStrength = matchedCharAttached
-    ? matchedCharAttached.modelStrength
-    : characterStrength;
+
+  const resolvedAttachedCharacters = attachedCharacters.map((char) => {
+    const activeCharLoras = char.loras.filter(
+      (l) => !removedLoraKeys?.has(normalizeLoraKey(l.loraName))
+    );
+    const hasActiveCharLora = activeCharLoras.length > 0;
+    const primaryCharLoraKey = activeCharLoras[0]
+      ? normalizeLoraKey(activeCharLoras[0].loraName)
+      : null;
+    const matchedCharAttached = primaryCharLoraKey
+      ? attachedLoras.find((al) => normalizeLoraKey(al.loraName) === primaryCharLoraKey)
+      : undefined;
+    const resolvedStrength = matchedCharAttached
+      ? matchedCharAttached.modelStrength
+      : characterStrengths[char.id] ?? 1.0;
+    return {
+      char,
+      editKey: `${CHARACTER_EDIT_PREFIX}${char.id}`,
+      hasActiveCharLora,
+      resolvedStrength,
+    };
+  });
 
   // Auto-focus and select digits when entering inline edit mode
   useEffect(() => {
@@ -151,8 +156,11 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
   // Clear edit state if the active character or LoRA pill is removed externally
   useEffect(() => {
     if (!editingKey) return;
-    if (editingKey === CHARACTER_EDIT_KEY) {
-      if (!attachedCharacter || !hasActiveCharLora) {
+    if (editingKey.startsWith(CHARACTER_EDIT_PREFIX)) {
+      const stillValid = resolvedAttachedCharacters.some(
+        (entry) => entry.editKey === editingKey && entry.hasActiveCharLora
+      );
+      if (!stillValid) {
         setEditingKey(null);
       }
       return;
@@ -160,10 +168,10 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
     if (!visibleLoras.some((l) => l.loraName === editingKey)) {
       setEditingKey(null);
     }
-  }, [editingKey, attachedCharacter, hasActiveCharLora, visibleLoras]);
+  }, [editingKey, attachedCharacters, removedLoraKeys, visibleLoras]);
 
   if (
-    !attachedCharacter &&
+    attachedCharacters.length === 0 &&
     !attachedPreset &&
     !attachedCheckpoint &&
     visibleLoras.length === 0 &&
@@ -349,42 +357,45 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
         </div>
       )}
 
-      {attachedCharacter && (
+      {resolvedAttachedCharacters.map(({ char, editKey, hasActiveCharLora, resolvedStrength }) => (
         <div
+          key={char.id}
           className={`inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border text-xs shadow-sm ${charStyle.pill}`}
         >
           <div className="w-5 h-5 rounded-full bg-zinc-800 overflow-hidden flex items-center justify-center shrink-0">
             <CharacterPortraitImage
-              src={attachedCharacter.portraitThumbnailUrl}
-              alt={attachedCharacter.name}
-              crop={attachedCharacter.portraitCrop}
+              src={char.portraitThumbnailUrl}
+              alt={char.name}
+              crop={char.portraitCrop}
               iconClassName={`w-3 h-3 ${charStyle.icon}`}
             />
           </div>
-          <span className="font-medium">{attachedCharacter.name}</span>
-          {attachedCharacter.loras[0]?.triggerWord && (
+          <span className="font-medium">{char.name}</span>
+          {char.loras[0]?.triggerWord && (
             <span className={`text-[11px] font-mono ${charStyle.textAccent}`}>
-              ({attachedCharacter.loras[0].triggerWord})
+              ({char.loras[0].triggerWord})
             </span>
           )}
           {hasActiveCharLora &&
             renderStrengthControl(
-              CHARACTER_EDIT_KEY,
-              resolvedCharacterStrength,
-              attachedCharacter.name,
+              editKey,
+              resolvedStrength,
+              char.name,
               charStyle,
               onUpdateCharacterStrength
+                ? (nextStrength) => onUpdateCharacterStrength(char.id, nextStrength)
+                : undefined
             )}
           <button
             type="button"
-            onClick={onRemoveCharacter}
+            onClick={() => onRemoveCharacter(char.id)}
             className={`${charStyle.removeButton} cursor-pointer ml-0.5`}
-            title="Remove character"
+            title={`Remove ${char.name}`}
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
-      )}
+      ))}
 
       {/* Additional Character LoRAs (Friends + character-categorized LoRAs grouped next to main character) */}
       {characterLoraItems.map(({ lora, category }) => {

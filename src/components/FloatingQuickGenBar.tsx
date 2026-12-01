@@ -108,13 +108,14 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     presets,
     prompt: submitState.prompt,
     setPrompt: submitState.setPrompt,
-    attachedCharacter: submitState.attachedCharacter,
-    setAttachedCharacter: submitState.setAttachedCharacter,
-    setCharacterLoraStrength: submitState.setCharacterLoraStrength,
+    attachedCharacters: submitState.attachedCharacters,
+    setAttachedCharacters: submitState.setAttachedCharacters,
+    setCharacterLoraStrengths: submitState.setCharacterLoraStrengths,
     setAttachedCheckpoint: submitState.setAttachedCheckpoint,
     setAttachedLoras: submitState.setAttachedLoras,
     setRemovedLoraKeys: submitState.setRemovedLoraKeys,
     onApplyPreset: submitState.applyPreset,
+    onPushToast,
     setShowSettingsMenu: submitState.setShowSettingsMenu,
     pillTypeSettings,
     inputRef,
@@ -129,7 +130,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     if (!wasMobileRef.current && isMobile) {
       const hasDraft =
         submitState.prompt.trim().length > 0 ||
-        Boolean(submitState.attachedCharacter) ||
+        submitState.attachedCharacters.length > 0 ||
         Boolean(submitState.attachedPreset) ||
         Boolean(submitState.attachedCheckpoint) ||
         submitState.attachedLoras.length > 0 ||
@@ -516,8 +517,8 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
 
           <div className="shrink-0">
             <QuickGenAttachmentsBar
-              attachedCharacter={submitState.attachedCharacter}
-              characterStrength={submitState.characterLoraStrength}
+              attachedCharacters={submitState.attachedCharacters}
+              characterStrengths={submitState.characterLoraStrengths}
               attachedPreset={submitState.attachedPreset}
               attachedCheckpoint={submitState.attachedCheckpoint}
               attachedLoras={submitState.attachedLoras}
@@ -627,7 +628,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
               }`}
             />
             {(submitState.prompt.length > 0 ||
-              Boolean(submitState.attachedCharacter) ||
+              submitState.attachedCharacters.length > 0 ||
               Boolean(submitState.attachedPreset) ||
               Boolean(submitState.attachedCheckpoint) ||
               Boolean(submitState.stackSourceLabel) ||

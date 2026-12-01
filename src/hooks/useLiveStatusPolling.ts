@@ -134,9 +134,15 @@ export function useLiveStatusPolling({
           lastSeenErrorIdRef.current = status.lastError.id;
           const rec = status.lastError.recovery;
           if (rec && rec.chatMessages && rec.chatMessages.length > 0) {
-            const matchedChar = rec.characterId
-              ? charactersRef.current.find((c) => c.id === rec.characterId) || null
-              : null;
+            const recoveryCharIds =
+              rec.characterIds && rec.characterIds.length > 0
+                ? rec.characterIds
+                : rec.characterId
+                ? [rec.characterId]
+                : [];
+            const matchedChars = recoveryCharIds
+              .map((cid) => charactersRef.current.find((c) => c.id === cid))
+              .filter((c): c is CharacterProfile => Boolean(c));
             let sourceImg = rec.branchFromImageId
               ? visibleImagesRef.current.find((img) => img.id === rec.branchFromImageId) || null
               : null;
@@ -154,7 +160,8 @@ export function useLiveStatusPolling({
 
             setQuickGenPrefill({
               prompt: '',
-              character: matchedChar,
+              character: matchedChars[0] ?? null,
+              characters: matchedChars,
               checkpointName: sourceImg?.checkpointName || null,
               loras: sourceImg?.loras || [],
               excludedLoras: latestExcludedMsg?.excludedLoras || [],

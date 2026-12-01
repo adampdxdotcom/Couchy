@@ -73,8 +73,8 @@ export function useQuickGenSubmit({
   const [megapixels, setMegapixels] = useState<number>(3.0);
   const [steps, setSteps] = useState<number>(10);
   const [batchCount, setBatchCount] = useState<number>(1);
-  const [attachedCharacter, setAttachedCharacter] = useState<CharacterProfile | null>(null);
-  const [characterLoraStrength, setCharacterLoraStrength] = useState<number>(1.0);
+  const [attachedCharacters, setAttachedCharacters] = useState<CharacterProfile[]>([]);
+  const [characterLoraStrengths, setCharacterLoraStrengths] = useState<Record<number, number>>({});
   const [attachedPreset, setAttachedPreset] = useState<LoraPreset | null>(null);
   const [attachedCheckpoint, setAttachedCheckpoint] = useState<string | null>(null);
   const [attachedLoras, setAttachedLoras] = useState<GenerationLoraSelection[]>([]);
@@ -142,7 +142,7 @@ export function useQuickGenSubmit({
 
   const isQuickGenEmpty =
     prompt.trim().length === 0 &&
-    !attachedCharacter &&
+    attachedCharacters.length === 0 &&
     !attachedPreset &&
     !attachedCheckpoint &&
     attachedLoras.length === 0 &&
@@ -163,8 +163,8 @@ export function useQuickGenSubmit({
     setInspirationImage(null);
     setFallbackInspirationImage(null);
     setAgentEnabled(false);
-    setAttachedCharacter(null);
-    setCharacterLoraStrength(1.0);
+    setAttachedCharacters([]);
+    setCharacterLoraStrengths({});
     setAttachedPreset(null);
     setAttachedCheckpoint(null);
     setAttachedLoras([]);
@@ -210,10 +210,10 @@ export function useQuickGenSubmit({
     setMegapixels,
     setBatchCount,
     setIsMinimized,
-    attachedCharacter,
-    setAttachedCharacter,
-    characterLoraStrength,
-    setCharacterLoraStrength,
+    attachedCharacters,
+    setAttachedCharacters,
+    characterLoraStrengths,
+    setCharacterLoraStrengths,
     attachedPreset,
     setAttachedPreset,
     attachedCheckpoint,
@@ -229,7 +229,7 @@ export function useQuickGenSubmit({
     lmStudioOnline,
     isQuickGenEmpty,
     prompt,
-    attachedCharacter,
+    attachedCharacters,
     attachedLoras,
     onPushToast,
     focusInputAtEnd,
@@ -238,8 +238,8 @@ export function useQuickGenSubmit({
     setIsMinimized,
     setUploadedInspiration,
     setAspectRatio,
-    setAttachedCharacter,
-    setCharacterLoraStrength,
+    setAttachedCharacters,
+    setCharacterLoraStrengths,
     setAttachedCheckpoint,
     setAttachedLoras,
     setRemovedLoraKeys,
@@ -247,17 +247,19 @@ export function useQuickGenSubmit({
 
   const resetAfterRandomRoll = () => {
     setBatchCount(1);
-    const charToClear = attachedCharacter;
-    setAttachedCharacter(null);
-    setCharacterLoraStrength(1.0);
-    if (!charToClear) return;
+    const charsToClear = attachedCharacters;
+    setAttachedCharacters([]);
+    setCharacterLoraStrengths({});
+    if (charsToClear.length === 0) return;
 
-    const charKeys = new Set(charToClear.loras.map((cl) => normalizeLoraKey(cl.loraName)));
+    const charKeys = new Set(
+      charsToClear.flatMap((c) => c.loras.map((cl) => normalizeLoraKey(cl.loraName)))
+    );
     setAttachedLoras((prev) =>
       prev.filter(
         (al) =>
           !charKeys.has(normalizeLoraKey(al.loraName)) &&
-          !isCharacterLora(al.loraName, charToClear, loras)
+          !isCharacterLora(al.loraName, charsToClear, loras)
       )
     );
   };
@@ -270,7 +272,7 @@ export function useQuickGenSubmit({
     setAgentEnabled,
     chatMessages,
     setChatMessages,
-    attachedCharacter,
+    attachedCharacters,
     attachedPreset,
     attachedCheckpoint,
     setAttachedLoras,
@@ -338,10 +340,10 @@ export function useQuickGenSubmit({
     setSteps,
     batchCount,
     setBatchCount,
-    attachedCharacter,
-    setAttachedCharacter,
-    characterLoraStrength,
-    setCharacterLoraStrength,
+    attachedCharacters,
+    setAttachedCharacters,
+    characterLoraStrengths,
+    setCharacterLoraStrengths,
     attachedPreset,
     setAttachedPreset,
     attachedCheckpoint,

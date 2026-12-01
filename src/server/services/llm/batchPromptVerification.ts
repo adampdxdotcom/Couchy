@@ -85,20 +85,21 @@ export function parseShotPromptsFromLlm(rawContent: string): string[] {
  */
 export function extractPromptFromBatchShotResponse(
   llmContent: string,
-  characterName?: string
+  characterNames?: string | string[],
+  preserveTokens?: string[]
 ): string {
   const proposedMatch = llmContent.match(/<proposed_prompt>([\s\S]*?)(?:<\/proposed_prompt>|$)/i);
   if (proposedMatch && proposedMatch[1]) {
     const inside = stripLlmPromptWrapperTags(proposedMatch[1])
       .replace(/^["']|["']$/g, '')
       .trim();
-    return sanitizeAgentPrompt(inside, characterName);
+    return sanitizeAgentPrompt(inside, characterNames, preserveTokens);
   }
 
   if (/<shot(?:_\d+)?>/i.test(llmContent)) {
     const shots = parseShotPromptsFromLlm(llmContent);
     if (shots[0]) {
-      return sanitizeAgentPrompt(shots[0], characterName);
+      return sanitizeAgentPrompt(shots[0], characterNames, preserveTokens);
     }
   }
 
@@ -109,7 +110,7 @@ export function extractPromptFromBatchShotResponse(
   const fallback = stripLlmPromptWrapperTags(llmContent)
     .replace(/^["']|["']$/g, '')
     .trim();
-  return sanitizeAgentPrompt(fallback, characterName);
+  return sanitizeAgentPrompt(fallback, characterNames, preserveTokens);
 }
 
 interface SemanticAnchorRule {
@@ -233,14 +234,21 @@ export function verifyBatchShotQuality(params: {
   recentUserMessages?: string[];
   loraCheck?: string | null;
   nonCharacterLoraBlock?: string | null;
+  isDualCharacter?: boolean;
 }): {
   passed: boolean;
   reasons: string[];
   wordCount: number;
   expectedLoraKeywords: string[];
 } {
-  const { shotPrompt, theme, recentUserMessages = [], loraCheck = null, nonCharacterLoraBlock = null } =
-    params;
+  const {
+    shotPrompt,
+    theme,
+    recentUserMessages = [],
+    loraCheck = null,
+    nonCharacterLoraBlock = null,
+    isDualCharacter = false,
+  } = params;
   const trimmed = shotPrompt.trim();
   const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
   const wordCount = words.length;
@@ -257,12 +265,14 @@ export function verifyBatchShotQuality(params: {
   if (
     !anchors.wantsRearView &&
     anchors.matchedRules.length > 0 &&
-    /\b(?:back\s+to\s+(?:the\s+)?camera|seen\s+from\s+behind|facing\s+away\s+from\s+(?:the\s+)?camera)\b/i.test(
+    /\b(?:backs?\s+to\s+(?:the\s+)?camera|seen\s+from\s+behind|facing\s+away\s+from\s+(?:the\s+)?camera)\b/i.test(
       trimmed
     )
   ) {
     reasons.push(
-      'Do not turn the subject with her back to the camera or push her far away—keep her facial expression and requested wardrobe/state of undress clearly visible to the viewer.'
+      isDualCharacter
+        ? 'Do not turn the subjects with their backs to the camera or push them far away—keep both subjects’ facial expressions and requested wardrobe/state of undress clearly visible to the viewer.'
+        : 'Do not turn the subject with her back to the camera or push her far away—keep her facial expression and requested wardrobe/state of undress clearly visible to the viewer.'
     );
   }
 

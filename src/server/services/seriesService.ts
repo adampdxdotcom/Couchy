@@ -1,4 +1,5 @@
 import { db } from '../db.ts';
+import { parseBatchCharacterIds } from './characterBatchUtils.ts';
 import {
   buildUpdatedSeriesChatSnapshot,
   type InspectorSeriesAttachOptions,
@@ -430,6 +431,7 @@ export function attachGenerationItemOutputToSeries(itemId: number, imageId: numb
 export function preserveFailedGenerationConversation(itemId: number): {
   prompt: string;
   characterId: number | null;
+  characterIds?: number[];
   aspectRatio: string;
   megapixels: number;
   seriesId: number | null;
@@ -443,6 +445,7 @@ export function preserveFailedGenerationConversation(itemId: number): {
       `SELECT
          gi.prompt,
          gb.character_id,
+         gb.character_ids_json,
          gb.aspect_ratio,
          gb.megapixels,
          gb.series_id,
@@ -456,6 +459,7 @@ export function preserveFailedGenerationConversation(itemId: number): {
     | {
         prompt: string;
         character_id: number | null;
+        character_ids_json: string | null;
         aspect_ratio: string | null;
         megapixels: number | null;
         series_id: number | null;
@@ -533,9 +537,11 @@ export function preserveFailedGenerationConversation(itemId: number): {
     }
   }
 
+  const resolvedCharacterIds = parseBatchCharacterIds(row.character_ids_json, row.character_id);
   return {
     prompt: row.prompt || '',
-    characterId: row.character_id ? Number(row.character_id) : null,
+    characterId: resolvedCharacterIds[0] ?? null,
+    ...(resolvedCharacterIds.length > 0 ? { characterIds: resolvedCharacterIds } : {}),
     aspectRatio: row.aspect_ratio || '2:3 (Portrait Photo)',
     megapixels: Number(row.megapixels || 3.0),
     seriesId: resolvedSeriesId,

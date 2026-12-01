@@ -51,6 +51,7 @@ function archiveUploadedPromptImage1Mp(imageBuffer: Buffer, mimeHeader: string):
 export async function interrogateImageToPrompt(params: {
   imageBase64DataUrl: string;
   characterName?: string;
+  characterNames?: string[];
   userHint?: string;
 }): Promise<{
   prompt: string;
@@ -78,13 +79,25 @@ export async function interrogateImageToPrompt(params: {
   const settings = getLmStudioSettings();
   const baseUrl = settings.baseUrl.replace(/\/+$/, '');
   const modelToUse = status.selectedModel || settings.selectedModel || 'local-model';
-  const hasCharacter = Boolean(params.characterName?.trim());
+  const effectiveCharacterNames = Array.from(
+    new Set(
+      [...(params.characterNames || []), params.characterName || '']
+        .map((n) => n.trim())
+        .filter(Boolean)
+    )
+  );
+  const hasCharacter = effectiveCharacterNames.length > 0;
+  const isDualCharacter = effectiveCharacterNames.length >= 2;
   const cleanUserHint = (params.userHint || '').trim();
 
   const characterConstraintBlock = hasCharacter
     ? `\nCHARACTER LORA RULE:
-A character LoRA defines hair color and eye color.
-- DO NOT mention the subject's hair color or eye color.
+${
+  isDualCharacter
+    ? 'Two character LoRAs are attached and define hair color and eye color. Clearly describe BOTH subjects’ spatial positions, poses, interactions, facial expressions, and clothing/exposure states.'
+    : 'A character LoRA defines hair color and eye color.'
+}
+- DO NOT mention the subject${isDualCharacter ? 's’' : "'s"} hair color or eye color.
 - DO keep hairstyle shape/length (without hair color), facial expression, pose, actions, physical interactions with surrounding objects, clothing/colors, AND full nudity or anatomical exposure details (never omit nudity when a character is attached).`
     : '';
 
@@ -112,7 +125,7 @@ Rules:
 
   const finalizePrompt = (rawText: string): string => {
     const stripped = hasCharacter ? stripCharacterPhysicalTraits(rawText) : rawText;
-    return sanitizeAgentPrompt(stripped, params.characterName);
+    return sanitizeAgentPrompt(stripped, effectiveCharacterNames);
   };
 
   // Path 1: Vision LLM directly (+ WD14 exposure check)

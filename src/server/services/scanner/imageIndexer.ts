@@ -6,6 +6,7 @@ import { appConfig } from '../../config.ts';
 import { logger } from '../../logger.ts';
 import { parseImageMetadata } from '../pngMetadataParser.ts';
 import { runAssistedCharacterIdentificationForImage } from '../characterService.ts';
+import { normalizeBatchCharacterIds, parseBatchCharacterIds } from '../characterBatchUtils.ts';
 import { pathExistsAsync } from '../fsWalkService.ts';
 import { attachGenerationItemOutputToSeries } from '../seriesService.ts';
 import { invalidateStorageUsageStatsCache } from '../storageStatsService.ts';
@@ -36,8 +37,9 @@ export async function indexSingleImageFile(
   fullPath: string,
   rootDir: string,
   forceMetadataRebuild = false,
-  characterId?: number | null
+  characterIdOrIds?: number | number[] | null
 ): Promise<IndexSingleResult> {
+  const requestedCharacterIds = normalizeBatchCharacterIds(characterIdOrIds);
   try {
     const stat = await fs.promises.stat(fullPath);
     if (!stat.isFile()) return { outcome: 'unchanged', imageId: null, contentHash: null };
@@ -86,20 +88,22 @@ export async function indexSingleImageFile(
         }
       }
 
-      if (characterId) {
+      if (requestedCharacterIds.length > 0) {
         const meta = db
           .prepare('SELECT positive_prompt FROM image_metadata WHERE image_id = ?')
           .get(existingByPath.id) as { positive_prompt: string | null } | undefined;
         const loras = db
           .prepare('SELECT lora_name AS loraName FROM image_loras WHERE image_id = ?')
           .all(existingByPath.id) as { loraName: string }[];
-        confirmImageCharacterLink({
-          imageId: existingByPath.id,
-          contentHash: existingByPath.content_hash,
-          characterId,
-          positivePrompt: meta?.positive_prompt ?? null,
-          loras,
-        });
+        for (const cid of requestedCharacterIds) {
+          confirmImageCharacterLink({
+            imageId: existingByPath.id,
+            contentHash: existingByPath.content_hash,
+            characterId: cid,
+            positivePrompt: meta?.positive_prompt ?? null,
+            loras,
+          });
+        }
       }
 
       return { outcome: 'unchanged', imageId: existingByPath.id, contentHash: existingByPath.content_hash };
@@ -274,12 +278,12 @@ export async function indexSingleImageFile(
       }
 
       // Auto-link any matching generation_item by seed so ghost cards hand off immediately when fsWatcher indexes the file
-      let effectiveCharacterId = characterId || null;
+      let effectiveCharacterIds = [...requestedCharacterIds];
       let matchedGenItemId: number | null = null;
       if (parsed.seed) {
         const matchedGenItem = db
           .prepare(
-            `SELECT gi.id, gb.character_id
+            `SELECT gi.id, gb.character_id, gb.character_ids_json
              FROM generation_items gi
              JOIN generation_batches gb ON gb.id = gi.batch_id
              WHERE gi.output_image_id IS NULL
@@ -288,7 +292,9 @@ export async function indexSingleImageFile(
              ORDER BY gi.id DESC
              LIMIT 1`
           )
-          .get(String(parsed.seed)) as { id: number; character_id: number | null } | undefined;
+          .get(String(parsed.seed)) as
+          | { id: number; character_id: number | null; character_ids_json: string | null }
+          | undefined;
 
         if (matchedGenItem) {
           matchedGenItemId = matchedGenItem.id;
@@ -297,18 +303,25 @@ export async function indexSingleImageFile(
              SET status = 'completed', output_image_id = ?, completed_at = COALESCE(completed_at, datetime('now'))
              WHERE id = ?`
           ).run(imageId, matchedGenItem.id);
-          if (!effectiveCharacterId && matchedGenItem.character_id) {
-            effectiveCharacterId = matchedGenItem.character_id;
+          const batchCharIds = parseBatchCharacterIds(
+            matchedGenItem.character_ids_json,
+            matchedGenItem.character_id
+          );
+          if (batchCharIds.length > 0) {
+            effectiveCharacterIds = normalizeBatchCharacterIds([
+              ...effectiveCharacterIds,
+              ...batchCharIds,
+            ]);
           }
         }
       }
 
-      // Directly link character with appearance if requested or matched via generation batch
-      if (effectiveCharacterId) {
+      // Directly link all attached characters with appearance if requested or matched via generation batch
+      for (const cid of effectiveCharacterIds) {
         confirmImageCharacterLink({
           imageId,
           contentHash,
-          characterId: effectiveCharacterId,
+          characterId: cid,
           positivePrompt: parsed.positivePrompt,
           loras: parsed.loras,
         });

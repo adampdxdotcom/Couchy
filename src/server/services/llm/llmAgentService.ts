@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { logger } from '../../logger.ts';
+import type { LlmCharacterContextInput } from '../../../shared/types.ts';
 import {
   checkLmStudioStatus,
   getLmStudioSettings,
@@ -89,7 +90,8 @@ function parseAgentConversationResponse(params: {
   availableCandidates: CandidateLoraRow[];
   presetRows: CandidatePresetRow[];
   targetBatchCount: number;
-  characterName?: string;
+  characterNames?: string | string[];
+  preserveTokens?: string[];
 }): {
   reply: string;
   proposedPrompt: string | null;
@@ -98,7 +100,14 @@ function parseAgentConversationResponse(params: {
   selectedPreset: { id: number; name: string; nickname: string } | null;
   loraCheck: string | null;
 } {
-  const { withoutThink, availableCandidates, presetRows, targetBatchCount, characterName } = params;
+  const {
+    withoutThink,
+    availableCandidates,
+    presetRows,
+    targetBatchCount,
+    characterNames,
+    preserveTokens,
+  } = params;
 
   const selectedLoras: string[] = [];
   const loraTagMatch = withoutThink.match(/<selected_loras>([\s\S]*?)(?:<\/selected_loras>|$)/i);
@@ -186,7 +195,8 @@ function parseAgentConversationResponse(params: {
     proposalKind = 'concept';
     proposedPrompt = sanitizeAgentPrompt(
       conceptMatch[1].replace(/^["']|["']$/g, '').trim(),
-      characterName
+      characterNames,
+      preserveTokens
     );
     replyText = cleanedContent
       .replace(/<proposed_concept>[\s\S]*?(?:<\/proposed_concept>|$)/gi, '')
@@ -196,7 +206,8 @@ function parseAgentConversationResponse(params: {
     proposalKind = targetBatchCount > 1 ? 'concept' : 'prompt';
     proposedPrompt = sanitizeAgentPrompt(
       promptMatch[1].replace(/^["']|["']$/g, '').trim(),
-      characterName
+      characterNames,
+      preserveTokens
     );
     replyText = cleanedContent
       .replace(/<proposed_prompt>[\s\S]*?(?:<\/proposed_prompt>|$)/gi, '')
@@ -206,7 +217,8 @@ function parseAgentConversationResponse(params: {
     if (fenceMatch && fenceMatch[1]?.trim()) {
       proposedPrompt = sanitizeAgentPrompt(
         fenceMatch[1].replace(/^["']|["']$/g, '').trim(),
-        characterName
+        characterNames,
+        preserveTokens
       );
       replyText = cleanedContent.replace(fenceMatch[0], '').trim();
     }
@@ -242,6 +254,7 @@ export async function converseQuickGenPrompt(params: {
     proposedPrompt?: string | null;
     proposalKind?: 'prompt' | 'concept';
   }>;
+  characters?: LlmCharacterContextInput[];
   characterName?: string;
   characterDescription?: string;
   characterPhysicalDescription?: string;
@@ -290,7 +303,14 @@ export async function converseQuickGenPrompt(params: {
     return !isExcluded && !isAlreadyAttached;
   });
 
-  const { characterBlock, attachedLoraBlock } = buildLlmCharacterAndLoraContext({
+  const {
+    characterBlock,
+    attachedLoraBlock,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens,
+  } = buildLlmCharacterAndLoraContext({
+    characters: params.characters,
     characterName: params.characterName,
     characterDescription: params.characterDescription,
     characterPhysicalDescription: params.characterPhysicalDescription,
@@ -368,6 +388,14 @@ export async function converseQuickGenPrompt(params: {
     );
   }
 
+  if (isDualCharacter) {
+    contextNotes.push(
+      targetBatchCount > 1
+        ? `ACTIVE SUBJECT MODE: TWO CHARACTERS (DUO). Design the <proposed_concept> explicitly around BOTH Subject 1 and Subject 2 appearing together across all ${targetBatchCount} shots—specifying distinct wardrobe/styling, contrasting visual cues, and how the two subjects interact so neither character is dropped.`
+        : `ACTIVE SUBJECT MODE: TWO CHARACTERS (DUO). Every <proposed_prompt> MUST clearly frame BOTH Subject 1 and Subject 2 together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, wardrobe, and natural interaction between them. If Trigger Tokens are listed in DUAL-CHARACTER MODE, bind each subject's exact Trigger Token directly beside their description so each LoRA maps to the right person.`
+    );
+  }
+
   contextNotes.push(
     [
       `LORA CONCEPT SELF-CHECK & TAG ORDER (whenever you emit a <proposed_prompt> or <proposed_concept> and any non-character LoRA is already attached OR newly selected via <selected_loras>):`,
@@ -433,12 +461,20 @@ export async function converseQuickGenPrompt(params: {
       timeoutMs: 90_000,
     });
 
+    const sanitizeNames =
+      resolvedCharacterNames.length > 0
+        ? resolvedCharacterNames
+        : params.characterName
+          ? [params.characterName]
+          : undefined;
+
     const parsed = parseAgentConversationResponse({
       withoutThink: res.content,
       availableCandidates,
       presetRows,
       targetBatchCount,
-      characterName: params.characterName,
+      characterNames: sanitizeNames,
+      preserveTokens: preserveTriggerTokens,
     });
 
     // Combine already-attached LoRAs + any newly selected LoRAs from this turn for post-generation verification
@@ -446,6 +482,7 @@ export async function converseQuickGenPrompt(params: {
       new Set([...(params.loraNames || []), ...parsed.selectedLoras])
     );
     const { nonCharacterLoraBlock, hasNonCharacterLoras } = buildLlmCharacterAndLoraContext({
+      characters: params.characters,
       characterName: params.characterName,
       loraNames: combinedLoraNames,
     });
@@ -489,7 +526,8 @@ export async function converseQuickGenPrompt(params: {
           availableCandidates,
           presetRows,
           targetBatchCount,
-          characterName: params.characterName,
+          characterNames: sanitizeNames,
+          preserveTokens: preserveTriggerTokens,
         });
 
         if (retryParsed.proposedPrompt && retryParsed.proposedPrompt.length >= 15) {
@@ -513,7 +551,7 @@ export async function converseQuickGenPrompt(params: {
 
     logger.info(
       'LocalLLM',
-      `Conversation turn completed (${res.modelUsed}) | proposalKind=${parsed.proposalKind} | hasProposal=${Boolean(
+      `Conversation turn completed (${res.modelUsed}) | proposalKind=${parsed.proposalKind} | duo=${isDualCharacter} | hasProposal=${Boolean(
         parsed.proposedPrompt
       )} | selectedLoras=${parsed.selectedLoras.length > 0 ? parsed.selectedLoras.join(', ') : 'none'} | selectedPreset=${parsed.selectedPreset ? parsed.selectedPreset.name : 'none'}`
     );

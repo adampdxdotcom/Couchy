@@ -21,9 +21,11 @@ import {
 import { executeRandomRoll } from '../services/randomRollService.ts';
 import {
   type GenerationLoraSelection,
+  type LlmCharacterContextInput,
   type PromptTemplate,
   type QuickGenChatMessage,
 } from '../../shared/types.ts';
+import { MAX_GENERATION_CHARACTERS } from '../services/characterBatchUtils.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 
 interface PromptTemplateDbRow {
@@ -38,6 +40,27 @@ interface PromptTemplateDbRow {
 }
 
 export const generationRouter = Router();
+
+/** Validates and normalizes up to 2 character profiles for Local LLM routes. */
+function parseLlmCharactersInput(raw: unknown): LlmCharacterContextInput[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: LlmCharacterContextInput[] = [];
+  for (const item of raw) {
+    if (result.length >= MAX_GENERATION_CHARACTERS) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!name) continue;
+    result.push({
+      name,
+      description: typeof rec.description === 'string' ? rec.description : undefined,
+      physicalDescription:
+        typeof rec.physicalDescription === 'string' ? rec.physicalDescription : undefined,
+      triggerWord: typeof rec.triggerWord === 'string' ? rec.triggerWord : undefined,
+    });
+  }
+  return result.length > 0 ? result : undefined;
+}
 
 function mapTemplateRow(row: PromptTemplateDbRow): PromptTemplate {
   return {
@@ -207,6 +230,7 @@ generationRouter.delete('/lmstudio/templates/:id', (req, res) => {
 generationRouter.post('/lmstudio/generate-prompts', async (req, res) => {
   try {
     const {
+      characters,
       characterName,
       characterDescription,
       characterPhysicalDescription,
@@ -226,6 +250,7 @@ generationRouter.post('/lmstudio/generate-prompts', async (req, res) => {
     }
 
     const result = await generatePhotoSetPromptsWithAgent({
+      characters: parseLlmCharactersInput(characters),
       characterName: characterName || 'Character',
       characterDescription: characterDescription || '',
       characterPhysicalDescription: characterPhysicalDescription || '',
@@ -257,6 +282,8 @@ generationRouter.post('/lmstudio/submit-agent-batch', async (req, res) => {
   try {
     const body = (req.body || {}) as {
       characterId?: number | null;
+      characterIds?: number[];
+      characters?: LlmCharacterContextInput[];
       characterName?: string;
       characterDescription?: string;
       characterPhysicalDescription?: string;
@@ -289,6 +316,8 @@ generationRouter.post('/lmstudio/submit-agent-batch', async (req, res) => {
       await executeProgressiveAgentBatch({
         workflowId: Number(body.workflowId),
         characterId: body.characterId ?? null,
+        characterIds: Array.isArray(body.characterIds) ? body.characterIds : undefined,
+        characters: parseLlmCharactersInput(body.characters),
         characterName: body.characterName || 'Character',
         characterDescription: body.characterDescription || '',
         characterPhysicalDescription: body.characterPhysicalDescription || '',
@@ -330,6 +359,7 @@ generationRouter.post('/lmstudio/chat', async (req, res) => {
   try {
     const {
       messages,
+      characters,
       characterName,
       characterDescription,
       characterPhysicalDescription,
@@ -343,6 +373,7 @@ generationRouter.post('/lmstudio/chat', async (req, res) => {
     }
     const result = await converseQuickGenPrompt({
       messages,
+      characters: parseLlmCharactersInput(characters),
       characterName: characterName ? String(characterName) : undefined,
       characterDescription: characterDescription ? String(characterDescription) : undefined,
       characterPhysicalDescription: characterPhysicalDescription
@@ -365,13 +396,20 @@ generationRouter.post('/lmstudio/chat', async (req, res) => {
  */
 generationRouter.post('/interrogate-image', async (req, res) => {
   try {
-    const { imageBase64DataUrl, characterName, userHint } = req.body || {};
+    const { imageBase64DataUrl, characterName, characterNames, userHint } = req.body || {};
     if (!imageBase64DataUrl || typeof imageBase64DataUrl !== 'string') {
       return res.status(400).json({ error: 'Please provide an image to interrogate.' });
     }
+    const parsedCharNames = Array.isArray(characterNames)
+      ? characterNames
+          .map((n) => (typeof n === 'string' ? n.trim() : ''))
+          .filter(Boolean)
+          .slice(0, MAX_GENERATION_CHARACTERS)
+      : undefined;
     const result = await interrogateImageToPrompt({
       imageBase64DataUrl,
       characterName: characterName ? String(characterName) : undefined,
+      characterNames: parsedCharNames,
       userHint: userHint ? String(userHint).trim() : undefined,
     });
     res.json(result);
@@ -414,6 +452,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
   try {
     const body = (req.body || {}) as {
       characterId?: number | null;
+      characterIds?: number[];
       workflowId?: number;
       mode?: 'single' | 'theme_set';
       themeTitle?: string;
@@ -445,6 +484,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
 
     const result = await dispatchGenerationBatch({
       characterId: body.characterId,
+      characterIds: Array.isArray(body.characterIds) ? body.characterIds : undefined,
       workflowId: Number(body.workflowId),
       mode: body.mode || 'single',
       themeTitle: body.themeTitle,
