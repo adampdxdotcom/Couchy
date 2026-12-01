@@ -491,7 +491,7 @@ export function useQuickGenAgentAndBatch({
     await dispatchBatchToComfy(proposedPromptText, batchCount > 1, onAfterReset, undefined, messageId);
   };
 
-  /** Runs Random Roll (honoring any attached character and batchCount) and dispatches immediately. */
+  /** Runs Random Roll (honoring up to 2 attached characters and batchCount) and dispatches immediately. */
   const handleRandomRoll = async () => {
     if (isRollingRandom || isSubmitting || isChatting) return;
     setIsRollingRandom(true);
@@ -500,6 +500,7 @@ export function useQuickGenAgentAndBatch({
       const requestedCount = Math.max(1, Math.min(8, Math.round(batchCount || 1)));
       const res = await api.triggerRandomRoll({
         ...(pinnedCharacterId ? { characterId: pinnedCharacterId } : {}),
+        ...(attachedCharacterIds.length > 0 ? { characterIds: attachedCharacterIds } : {}),
         ...(requestedCount > 1 ? { count: requestedCount } : {}),
       });
       const submittedCount = res.batch.items.filter((i) => i.status === 'submitted').length;
@@ -529,7 +530,7 @@ export function useQuickGenAgentAndBatch({
         );
       }
 
-      if (pinnedCharacterId || requestedCount > 1) {
+      if (attachedCharacterIds.length > 0 || requestedCount > 1) {
         onResetAfterRandomRoll?.();
       }
       await onRefreshAll();

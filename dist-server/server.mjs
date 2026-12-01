@@ -22821,7 +22821,7 @@ var init_generationDispatchService = __esm({
 function getBaseModelHandle(candidate) {
   return (candidate.nickname || "").trim().replace(/^@+/, "") || candidate.name.trim() || candidate.filename.replace(/\.(?:safetensors|ckpt|pt|bin|gguf|sft)$/i, "").trim();
 }
-function buildOfflineRandomPrompt(characterName, tags, shotIndex = 0) {
+function buildOfflineRandomPrompt(characterNames, tags, shotIndex = 0, isDualCharacter = false, preserveTokens) {
   const framings = [
     "medium three-quarter portrait, candid natural posture, 85mm lens, shallow depth of field",
     "intimate close-up portrait, sharp catchlights in eyes, soft rim light, film grain",
@@ -22843,9 +22843,11 @@ function buildOfflineRandomPrompt(characterName, tags, shotIndex = 0) {
   const framing = framings[idx % framings.length];
   const lighting = lightings[idx % lightings.length];
   const sceneCue = tags.length > 0 ? tags.join(", ") : "relaxed outdoor lifestyle scene";
+  const subjectPhrase = isDualCharacter ? "the two subjects together" : "the subject";
   return sanitizeAgentPrompt(
-    `the subject in a spontaneous scene featuring ${sceneCue}, ${framing}, ${lighting}`,
-    characterName
+    `${subjectPhrase} in a spontaneous scene featuring ${sceneCue}, ${framing}, ${lighting}`,
+    characterNames,
+    preserveTokens
   );
 }
 function resolveSelectedBaseCandidate(llmContent, candidates) {
@@ -22864,17 +22866,17 @@ function resolveSelectedBaseCandidate(llmContent, candidates) {
     return handleKey === targetKey || nameKey === targetKey || fileKey === targetKey || Boolean(nickKey) && nickKey === targetKey;
   }) || null;
 }
-function extractPromptFromRandomRollResponse(llmContent, characterName) {
+function extractPromptFromRandomRollResponse(llmContent, characterNames, preserveTokens) {
   const match = llmContent.match(/<proposed_prompt>([\s\S]*?)(?:<\/proposed_prompt>|$)/i);
   if (match && match[1]) {
     const insideTag = match[1].replace(/<\/?(?:lora_check|selected_base|proposed_concept|proposed_prompt)>/gi, "").replace(/^["']|["']$/g, "").trim();
-    return sanitizeAgentPrompt(insideTag, characterName);
+    return sanitizeAgentPrompt(insideTag, characterNames, preserveTokens);
   }
   if (/<(?:lora_check|selected_base|proposed_concept|shot_\d+)\b/i.test(llmContent)) {
     return "";
   }
   const raw = llmContent.replace(/^["']|["']$/g, "").trim();
-  return sanitizeAgentPrompt(raw, characterName);
+  return sanitizeAgentPrompt(raw, characterNames, preserveTokens);
 }
 function getCheckpointCooldownTier(filename, recentCheckpointKeys2) {
   const key = normalizeLoraMatchKey(filename);
@@ -22937,11 +22939,31 @@ async function composeRandomRollPrompt(params) {
   const totalShots = Math.max(1, params.totalShots || 1);
   const resolvedFallbackCkpt = params.lockedCheckpoint || params.fallbackCheckpoint;
   const requireLoraCheck = params.hasStyleLoras && shotNumber === 1;
+  const {
+    characterBlock,
+    attachedLoraBlock,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens
+  } = buildLlmCharacterAndLoraContext({
+    characters: params.characters,
+    characterName: params.characterName,
+    characterDescription: params.characterDescription,
+    characterPhysicalDescription: params.characterPhysicalDescription,
+    loraNames: params.loraNames
+  });
+  const sanitizeNames = resolvedCharacterNames.length > 0 ? resolvedCharacterNames : params.characterName;
   try {
     const status = await checkLmStudioStatus();
     if (!status.online) {
       return {
-        prompt: buildOfflineRandomPrompt(params.characterName, params.tags, shotNumber - 1),
+        prompt: buildOfflineRandomPrompt(
+          sanitizeNames,
+          params.tags,
+          shotNumber - 1,
+          isDualCharacter,
+          preserveTriggerTokens
+        ),
         checkpointName: resolvedFallbackCkpt,
         usedLmStudio: false,
         loraCheck: params.lockedLoraCheck || null
@@ -22950,12 +22972,6 @@ async function composeRandomRollPrompt(params) {
     const settings = getLmStudioSettings();
     const baseUrl = settings.baseUrl.replace(/\/+$/, "");
     const modelToUse = status.selectedModel || settings.selectedModel || "local-model";
-    const { characterBlock, attachedLoraBlock } = buildLlmCharacterAndLoraContext({
-      characterName: params.characterName,
-      characterDescription: params.characterDescription,
-      characterPhysicalDescription: params.characterPhysicalDescription,
-      loraNames: params.loraNames
-    });
     const {
       block: baseModelBlock,
       shouldSelectBase,
@@ -22980,10 +22996,12 @@ async function composeRandomRollPrompt(params) {
       `- Multi-Shot Single-Frame Rule (Shot ${shotNumber} of ${totalShots}): Even though this is part of a ${totalShots}-shot set, ignore any Batch Concept or <proposed_concept> mode\u2014write ONLY ONE standalone prompt for Shot ${shotNumber} inside <proposed_prompt>...</proposed_prompt>.`,
       "- Set Variety: Keep the same overall world/concept and LoRA style, but choose a distinctly different camera framing, pose, gesture, lighting angle, or action from prior shots."
     ].join("\n") : null;
+    const duoDirective = isDualCharacter ? preserveTriggerTokens.length > 0 ? "- Dual-Character Duo Framing: Frame BOTH Subject 1 and Subject 2 clearly together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, outfits, and natural interaction\u2014never drop the second subject. Bind each subject\u2019s exact Trigger Token from DUAL-CHARACTER MODE directly beside their spatial/physical description." : "- Dual-Character Duo Framing: Frame BOTH Subject 1 and Subject 2 clearly together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, contrasting outfits/physical cues, and natural interaction\u2014never drop the second subject." : null;
     const randomRollRules = [
       "RANDOM ROLL RULES:",
-      "- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include character names, base model names, or model/LoRA filenames inside <proposed_prompt>.",
+      isDualCharacter && preserveTriggerTokens.length > 0 ? "- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include base model names, model/LoRA filenames, or unmapped personal names inside <proposed_prompt> (use only each subject\u2019s listed Trigger Token if provided above)." : "- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include character names, base model names, or model/LoRA filenames inside <proposed_prompt>.",
       "- Strict Identity Fidelity: Follow the Character Profile strictly for sex/gender pronouns and permanent physical traits. NEVER invent, guess, or insert a race, ethnicity, nationality, skin tone, hair color, eye color, or biological sex not explicitly supported by the Character Profile; leave unspecified identity traits unstated so the active character LoRA supplies them.",
+      duoDirective,
       loraDirective,
       baseDirective,
       multiShotDirective
@@ -23000,7 +23018,8 @@ async function composeRandomRollPrompt(params) {
       `Already written shots in this ${totalShots}-shot set (DO NOT repeat these framings, poses, or actions):`,
       ...params.previousPrompts.map((p, i) => `Shot ${i + 1}: ${p}`)
     ].join("\n") : null;
-    const leadLine = totalShots > 1 ? params.hasStyleLoras ? `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt built directly around the attached non-character LoRA(s).` : `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt with fresh framing and action.` : params.hasStyleLoras ? "Create a single fresh, spontaneous scene prompt for the subject built directly around the attached non-character LoRA(s)." : "Create a single fresh, spontaneous scene prompt for the subject.";
+    const subjectLabel = isDualCharacter ? "the two subjects" : "the subject";
+    const leadLine = totalShots > 1 ? params.hasStyleLoras ? `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt featuring ${subjectLabel} built directly around the attached non-character LoRA(s).` : `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt featuring ${subjectLabel} with fresh framing and action.` : params.hasStyleLoras ? `Create a single fresh, spontaneous scene prompt for ${subjectLabel} built directly around the attached non-character LoRA(s).` : `Create a single fresh, spontaneous scene prompt for ${subjectLabel}.`;
     const userInstruction = [leadLine, attachedLoraBlock || "", priorBlock || "", tagHint, responseFormatHint].filter(Boolean).join("\n\n");
     const res = await postChatCompletion({
       baseUrl,
@@ -23016,7 +23035,11 @@ async function composeRandomRollPrompt(params) {
     let latestContent = res.content;
     let chosenBase = shouldSelectBase ? resolveSelectedBaseCandidate(latestContent, params.baseCandidates) : lockedCandidate;
     let loraCheck = extractLoraCheckFromRandomRollResponse(latestContent) || params.lockedLoraCheck || null;
-    let sanitized = extractPromptFromRandomRollResponse(latestContent, params.characterName);
+    let sanitized = extractPromptFromRandomRollResponse(
+      latestContent,
+      sanitizeNames,
+      preserveTriggerTokens
+    );
     if (sanitized.length < 15) {
       const formatRetryRes = await postChatCompletion({
         baseUrl,
@@ -23036,7 +23059,8 @@ async function composeRandomRollPrompt(params) {
       });
       const formatRetrySanitized = extractPromptFromRandomRollResponse(
         formatRetryRes.content,
-        params.characterName
+        sanitizeNames,
+        preserveTriggerTokens
       );
       if (formatRetrySanitized.length >= 15) {
         latestContent = formatRetryRes.content;
@@ -23068,7 +23092,8 @@ async function composeRandomRollPrompt(params) {
         });
         const retrySanitized = extractPromptFromRandomRollResponse(
           retryRes.content,
-          params.characterName
+          sanitizeNames,
+          preserveTriggerTokens
         );
         if (retrySanitized.length >= 15) {
           sanitized = retrySanitized;
@@ -23088,7 +23113,13 @@ async function composeRandomRollPrompt(params) {
   } catch {
   }
   return {
-    prompt: buildOfflineRandomPrompt(params.characterName, params.tags, shotNumber - 1),
+    prompt: buildOfflineRandomPrompt(
+      sanitizeNames,
+      params.tags,
+      shotNumber - 1,
+      isDualCharacter,
+      preserveTriggerTokens
+    ),
     checkpointName: resolvedFallbackCkpt,
     usedLmStudio: false,
     loraCheck: params.lockedLoraCheck || null
@@ -23104,8 +23135,10 @@ var init_randomRollPromptService = __esm({
 });
 
 // src/server/services/randomRollService.ts
-function recordRecentRoll(charId, styleLoras, checkpointName) {
-  recentCharacterIds.unshift(charId);
+function recordRecentRoll(charIds, styleLoras, checkpointName) {
+  for (const cid of charIds) {
+    recentCharacterIds.unshift(cid);
+  }
   if (recentCharacterIds.length > 4) recentCharacterIds.length = 4;
   for (const l of styleLoras) {
     const key = normalizeLoraMatchKey(l);
@@ -23427,6 +23460,7 @@ async function runProgressiveRandomRollShots(params) {
     try {
       touchBatchPendingItems(params.batchId);
       const { prompt } = await composeRandomRollPrompt({
+        characters: params.characters,
         characterName: params.characterName,
         characterDescription: params.characterDescription,
         characterPhysicalDescription: params.characterPhysicalDescription,
@@ -23457,7 +23491,8 @@ async function runProgressiveRandomRollShots(params) {
         negativePrompt: "",
         loras: params.loras,
         checkpointName: params.lockedCheckpoint,
-        characterId: params.characterId
+        characterId: params.characterId,
+        characterIds: params.characterIds
       });
       if (cancelled) break;
     } catch (err) {
@@ -23488,8 +23523,12 @@ async function executeRandomRoll(options) {
     Math.min(8, Math.round(Number(options?.count ?? 1)) || 1)
   );
   const wfDefaults = getWorkflowDefaults(defaultWf.id);
-  const { character, charLora } = selectRolledCharacter(options?.characterId);
-  const charBaseGroup = normalizeBaseModelGroup(charLora?.base_model);
+  const pinnedIds = normalizeBatchCharacterIds(options?.characterIds, options?.characterId);
+  const rolledEntries = pinnedIds.length > 0 ? pinnedIds.map((cid) => selectRolledCharacter(cid)) : [selectRolledCharacter()];
+  const primaryCharacter = rolledEntries[0].character;
+  const rolledCharacterIds = rolledEntries.map((e) => e.character.id);
+  const combinedCharacterName = rolledEntries.map((e) => e.character.name).join(" \xB7 ");
+  const charBaseGroup = rolledEntries.map((e) => normalizeBaseModelGroup(e.charLora?.base_model)).find(Boolean) || "";
   const styleLoras = selectRolledStyleLoras(charBaseGroup);
   const effectiveBaseGroup = charBaseGroup || styleLoras.map((sl) => normalizeBaseModelGroup(sl.baseModel)).find(Boolean) || "";
   const tags = selectRolledTags(5);
@@ -23500,15 +23539,23 @@ async function executeRandomRoll(options) {
     wfDefaults.defaultCheckpoint ?? null
   );
   const loras = [];
-  if (charLora) {
+  const seenLoraKeys = /* @__PURE__ */ new Set();
+  for (const entry of rolledEntries) {
+    if (!entry.charLora) continue;
+    const key = normalizeLoraMatchKey(entry.charLora.lora_name);
+    if (!key || seenLoraKeys.has(key) || loras.length >= 5) continue;
+    seenLoraKeys.add(key);
     loras.push({
-      loraName: charLora.lora_name,
-      modelStrength: Number(charLora.default_model_strength ?? 1),
-      clipStrength: Number(charLora.default_clip_strength ?? 1),
-      triggerWord: charLora.trigger_word || ""
+      loraName: entry.charLora.lora_name,
+      modelStrength: Number(entry.charLora.default_model_strength ?? 1),
+      clipStrength: Number(entry.charLora.default_clip_strength ?? 1),
+      triggerWord: entry.charLora.trigger_word || ""
     });
   }
   for (const sl of styleLoras) {
+    const key = normalizeLoraMatchKey(sl.filename);
+    if (!key || seenLoraKeys.has(key) || loras.length >= 5) continue;
+    seenLoraKeys.add(key);
     loras.push({
       loraName: sl.filename,
       modelStrength: sl.modelStrength,
@@ -23518,13 +23565,23 @@ async function executeRandomRoll(options) {
   }
   const triggerWord = Array.from(
     new Set(
-      [charLora?.trigger_word, ...styleLoras.map((sl) => sl.triggerWord)].flatMap((t) => (t || "").split(",")).map((t) => t.trim()).filter(Boolean)
+      [
+        ...rolledEntries.map((e) => e.charLora?.trigger_word),
+        ...styleLoras.map((sl) => sl.triggerWord)
+      ].flatMap((t) => (t || "").split(",")).map((t) => t.trim()).filter(Boolean)
     )
   ).join(", ");
+  const llmCharacters = rolledEntries.map((e) => ({
+    name: e.character.name,
+    description: e.character.description || void 0,
+    physicalDescription: e.character.physical_description || void 0,
+    triggerWord: e.charLora?.trigger_word || void 0
+  }));
   const { prompt, checkpointName, usedLmStudio, loraCheck } = await composeRandomRollPrompt({
-    characterName: character.name,
-    characterDescription: character.description || "",
-    characterPhysicalDescription: character.physical_description || "",
+    characters: llmCharacters,
+    characterName: primaryCharacter.name,
+    characterDescription: primaryCharacter.description || "",
+    characterPhysicalDescription: primaryCharacter.physical_description || "",
     loraNames: loras.map((l) => l.loraName),
     hasStyleLoras: styleLoras.length > 0,
     tags,
@@ -23535,12 +23592,13 @@ async function executeRandomRoll(options) {
     totalShots: totalCount
   });
   recordRecentRoll(
-    character.id,
+    rolledCharacterIds,
     styleLoras.map((l) => l.filename),
     checkpointName
   );
   const { batch, batches, pendingSlots } = await dispatchGenerationBatch({
-    characterId: character.id,
+    characterId: primaryCharacter.id,
+    characterIds: rolledCharacterIds,
     workflowId: defaultWf.id,
     mode: totalCount > 1 ? "theme_set" : "single",
     themeTitle: totalCount > 1 ? "Random Roll Set" : "Random Roll",
@@ -23558,10 +23616,12 @@ async function executeRandomRoll(options) {
     pendingSlots,
     totalCount,
     initialPrompt: prompt,
-    characterId: character.id,
-    characterName: character.name,
-    characterDescription: character.description || "",
-    characterPhysicalDescription: character.physical_description || "",
+    characterId: primaryCharacter.id,
+    characterIds: rolledCharacterIds,
+    characters: llmCharacters,
+    characterName: primaryCharacter.name,
+    characterDescription: primaryCharacter.description || "",
+    characterPhysicalDescription: primaryCharacter.physical_description || "",
     loras,
     hasStyleLoras: styleLoras.length > 0,
     tags,
@@ -23572,8 +23632,9 @@ async function executeRandomRoll(options) {
     lockedLoraCheck: loraCheck
   }) : void 0;
   const rollSummary = {
-    characterId: character.id,
-    characterName: character.name,
+    characterId: primaryCharacter.id,
+    characterIds: rolledCharacterIds,
+    characterName: combinedCharacterName,
     checkpointName,
     loraNames: loras.map((l) => l.loraName),
     tags,
@@ -23584,7 +23645,7 @@ async function executeRandomRoll(options) {
   };
   logger.info(
     "ComfyUI",
-    `Random Roll queued batch #${batch.id} (${totalCount} shot${totalCount === 1 ? "" : "s"}): char=${character.name} ckpt=${checkpointName || "default"} loras=${loras.length} ar=${aspectRatio} llm=${usedLmStudio}`
+    `Random Roll queued batch #${batch.id} (${totalCount} shot${totalCount === 1 ? "" : "s"}): char=${combinedCharacterName} ckpt=${checkpointName || "default"} loras=${loras.length} ar=${aspectRatio} llm=${usedLmStudio}`
   );
   return progressiveTask ? { batch, batches, rollSummary, progressiveTask } : { batch, batches, rollSummary };
 }
@@ -23594,6 +23655,7 @@ var init_randomRollService = __esm({
     init_db();
     init_logger();
     init_utils();
+    init_characterBatchUtils();
     init_comfyuiLiveMonitor();
     init_generationDispatchService();
     init_llmPromptUtils();
@@ -26687,10 +26749,12 @@ var init_generationRoutes = __esm({
       try {
         const rawCharId = req.body?.characterId;
         const characterId = rawCharId !== void 0 && rawCharId !== null && Number.isFinite(Number(rawCharId)) && Number(rawCharId) > 0 ? Number(rawCharId) : null;
+        const rawCharIds = Array.isArray(req.body?.characterIds) ? req.body.characterIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0).slice(0, MAX_GENERATION_CHARACTERS) : void 0;
         const rawCount = req.body?.count;
         const count = rawCount !== void 0 && rawCount !== null && Number.isFinite(Number(rawCount)) ? Math.max(1, Math.min(8, Math.round(Number(rawCount)))) : 1;
         const { batch, batches, rollSummary, progressiveTask } = await executeRandomRoll({
           characterId,
+          characterIds: rawCharIds,
           count
         });
         if (progressiveTask) {

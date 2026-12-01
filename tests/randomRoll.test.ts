@@ -269,4 +269,47 @@ describe('randomRollService', () => {
     assert.equal(cancelledItems[1].status, 'cancelled');
     assert.equal(cancelledItems[1].prompt, '');
   });
+
+  it('supports pinned 2-character Random Roll while keeping unpinned rolls single-character', async () => {
+    const secondCharId = Number(
+      ctx.db
+        .prepare(`INSERT INTO characters (name, description, physical_description) VALUES (?, ?, ?)`)
+        .run('SecondValidChar', 'duo partner', 'petite brunette woman').lastInsertRowid
+    );
+    const secondLoraId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO models (name, filename, model_type, lora_category, base_model, trigger_word, is_installed, mention_enabled)
+           VALUES ('CharSecond', 'char_second.safetensors', 'lora', 'character', 'Krea2', 'second_trig', 1, 1)`
+        )
+        .run().lastInsertRowid
+    );
+    ctx.db
+      .prepare(
+        `INSERT INTO character_loras (character_id, model_id, lora_name, trigger_word) VALUES (?, ?, ?, 'second_trig')`
+      )
+      .run(secondCharId, secondLoraId, 'char_second.safetensors');
+
+    const validRow = ctx.db
+      .prepare(`SELECT id FROM characters WHERE name = 'ValidChar'`)
+      .get() as { id: number };
+
+    // Pinned 2-character roll stacks both character LoRAs, saves both characterIds, and frames two subjects
+    const duoRoll = await rr.executeRandomRoll({
+      characterIds: [validRow.id, secondCharId],
+      count: 2,
+    });
+    assert.deepEqual(duoRoll.rollSummary.characterIds, [validRow.id, secondCharId]);
+    assert.equal(duoRoll.rollSummary.characterName, 'ValidChar · SecondValidChar');
+    assert.ok(duoRoll.rollSummary.loraNames.includes('char_valid.safetensors'));
+    assert.ok(duoRoll.rollSummary.loraNames.includes('char_second.safetensors'));
+    assert.deepEqual(duoRoll.batch.characterIds, [validRow.id, secondCharId]);
+    assert.ok(duoRoll.rollSummary.prompt.toLowerCase().includes('two subjects'));
+
+    await duoRoll.progressiveTask;
+
+    // Unpinned roll remains strictly single-character
+    const unpinnedRoll = await rr.executeRandomRoll({ count: 1 });
+    assert.equal(unpinnedRoll.rollSummary.characterIds.length, 1);
+  });
 });

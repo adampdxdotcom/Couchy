@@ -34,7 +34,14 @@ The **Quick Gen Box** is a collapsible bottom bar accessible from **Gallery**, *
 - **Iterative Stack Mode (`x1`)**: Produces a **Proposed Prompt** card with structured scene phrasing that locks earlier details across follow-up turns.
 - **Multi-Shot Set Mode (`x2`–`x8`)**: Given one theme, the **Agent** generates a **Set Concept** card outlining medium, wardrobe plan, lighting, and shot progression. Choose **`Preview Shots (xN)`** to inspect, hand-edit, or **Re-expand** individual shots before submitting, or **`Expand & Submit (xN)`** to queue the **Multi-Shot Set** directly. Batch count resets to `x1` after submission or when reopening from an image or stack.
 
+## Multi-Character Support (Up to 2 Characters)
+
+- **Stacking Two Characters**: Attach up to **2 characters** at once via `@Character` (or **New Image** / **Reuse Prompt**). Each character renders as its own blue pill badge with an independent LoRA strength slider, sharing the system's 5-LoRA workflow limit alongside any addon LoRAs or presets.
+- **Automatic Dual-Character Agent Mode**: No manual toggle is needed—whenever 2 characters (or 2 character LoRAs) are attached, the **Agent** (`x1` single shots, `x2`–`x8` Multi-Shot Sets, and image interrogation) automatically switches into dual-character mode in the background. It sends both character profiles separately, frames both subjects distinctly with spatial anchors and natural interaction, and binds each character's trigger word directly beside their description to reduce face-blending.
+- **Inline Trigger Deduplication**: When a prompt already includes a character's trigger word inline, Couchy omits it from ComfyUI's trailing trigger input so it isn't appended twice unanchored.
+- **Pinned 2-Character Random Roll**: Clicking **Random Roll** with 2 characters attached in the **Quick Gen Box** rolls a duo scene featuring both pinned characters (using Dual-Character Mode automatically), while unpinned Random Rolls remain single-character.
+
 ## Settings & One-Click Reuse
 
-- Click the settings pill (e.g., `2:3 · 3MP · x1`) to choose aspect ratio (`1:1`, `9:16`, `16:9`, `3:4`, `4:3`, `2:3`, `3:2`), resolution (`0.5–10.0 MP`; targets above `3.0 MP` automatically trigger `4x` ESRGAN upscaling), **Steps** (`4–12`, defaulting to the active workflow's `KSampler` step count and shown on the settings pill only when changed), and batch count (`x1`–`x8`). Uses the attached character's preferred workflow or falls back to the system default.
-- Click **Reuse Prompt** on any gallery card or inside the Inspector to restore its prompt, aspect ratio, character, and LoRAs directly into the **Quick Gen Box**.
+- Click the settings pill (e.g., `2:3 · 3MP · x1`) to choose aspect ratio (`1:1`, `9:16`, `16:9`, `3:4`, `4:3`, `2:3`, `3:2`), resolution (`0.5–10.0 MP`; targets above `3.0 MP` automatically trigger `4x` ESRGAN upscaling), **Steps** (`4–12`, defaulting to the active workflow's `KSampler` step count and shown on the settings pill only when changed), and batch count (`x1`–`x8`). Uses the primary attached character's preferred workflow or falls back to the system default.
+- Click **Reuse Prompt** on any gallery card or inside the Inspector to restore its prompt, aspect ratio, attached character(s) (up to 2 with their individual strengths), and LoRAs directly into the **Quick Gen Box**.

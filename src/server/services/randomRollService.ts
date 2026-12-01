@@ -3,8 +3,10 @@ import { logger } from '../logger.ts';
 import {
   type GenerationBatchRecord,
   type GenerationLoraSelection,
+  type LlmCharacterContextInput,
 } from '../../shared/types.ts';
 import { resolveClosestAspectRatio } from '../../shared/utils.ts';
+import { normalizeBatchCharacterIds } from './characterBatchUtils.ts';
 import { isBatchCancelled } from './comfyuiLiveMonitor.ts';
 import {
   dispatchGenerationBatch,
@@ -39,6 +41,7 @@ export interface WeightedCandidate<T> {
 
 export interface RandomRollSummary {
   characterId: number;
+  characterIds: number[];
   characterName: string;
   checkpointName: string | null;
   loraNames: string[];
@@ -54,11 +57,13 @@ const recentLoraKeys: string[] = [];
 const recentCheckpointKeys: string[] = [];
 
 function recordRecentRoll(
-  charId: number,
+  charIds: number[],
   styleLoras: string[],
   checkpointName?: string | null
 ): void {
-  recentCharacterIds.unshift(charId);
+  for (const cid of charIds) {
+    recentCharacterIds.unshift(cid);
+  }
   if (recentCharacterIds.length > 4) recentCharacterIds.length = 4;
   for (const l of styleLoras) {
     const key = normalizeLoraMatchKey(l);
@@ -524,6 +529,8 @@ async function runProgressiveRandomRollShots(params: {
   totalCount: number;
   initialPrompt: string;
   characterId: number;
+  characterIds: number[];
+  characters: LlmCharacterContextInput[];
   characterName: string;
   characterDescription: string;
   characterPhysicalDescription: string;
@@ -547,6 +554,7 @@ async function runProgressiveRandomRollShots(params: {
       touchBatchPendingItems(params.batchId);
 
       const { prompt } = await composeRandomRollPrompt({
+        characters: params.characters,
         characterName: params.characterName,
         characterDescription: params.characterDescription,
         characterPhysicalDescription: params.characterPhysicalDescription,
@@ -580,6 +588,7 @@ async function runProgressiveRandomRollShots(params: {
         loras: params.loras,
         checkpointName: params.lockedCheckpoint,
         characterId: params.characterId,
+        characterIds: params.characterIds,
       });
 
       if (cancelled) break;
@@ -601,13 +610,13 @@ async function runProgressiveRandomRollShots(params: {
 }
 
 /**
- * Picks a popularity-weighted character (or uses the user's pinned characterId when provided),
+ * Picks a popularity-weighted character (or uses up to 2 pinned characterIds when provided),
  * compatible style LoRAs, tags, and aspect ratio, then authors Shot 1 and dispatches immediately.
- * When `count > 1`, Shots 2..N are generated sequentially by the agent in the background and
- * appended to the same batch and multi-shot series as each prompt completes.
+ * Unpinned rolls always select 1 character; pinned 2-character rolls automatically engage Duo Mode.
  */
 export async function executeRandomRoll(options?: {
   characterId?: number | null;
+  characterIds?: number[];
   count?: number | null;
 }): Promise<{
   batch: GenerationBatchRecord;
@@ -629,8 +638,18 @@ export async function executeRandomRoll(options?: {
     Math.min(8, Math.round(Number(options?.count ?? 1)) || 1)
   );
   const wfDefaults = getWorkflowDefaults(defaultWf.id);
-  const { character, charLora } = selectRolledCharacter(options?.characterId);
-  const charBaseGroup = normalizeBaseModelGroup(charLora?.base_model);
+  const pinnedIds = normalizeBatchCharacterIds(options?.characterIds, options?.characterId);
+  const rolledEntries =
+    pinnedIds.length > 0
+      ? pinnedIds.map((cid) => selectRolledCharacter(cid))
+      : [selectRolledCharacter()];
+
+  const primaryCharacter = rolledEntries[0].character;
+  const rolledCharacterIds = rolledEntries.map((e) => e.character.id);
+  const combinedCharacterName = rolledEntries.map((e) => e.character.name).join(' · ');
+
+  const charBaseGroup =
+    rolledEntries.map((e) => normalizeBaseModelGroup(e.charLora?.base_model)).find(Boolean) || '';
   const styleLoras = selectRolledStyleLoras(charBaseGroup);
   const effectiveBaseGroup =
     charBaseGroup ||
@@ -645,16 +664,25 @@ export async function executeRandomRoll(options?: {
     wfDefaults.defaultCheckpoint ?? null
   );
 
+  // Stack pinned character LoRAs first (deduped), then compatible style LoRAs up to the 5-LoRA cap
   const loras: GenerationLoraSelection[] = [];
-  if (charLora) {
+  const seenLoraKeys = new Set<string>();
+  for (const entry of rolledEntries) {
+    if (!entry.charLora) continue;
+    const key = normalizeLoraMatchKey(entry.charLora.lora_name);
+    if (!key || seenLoraKeys.has(key) || loras.length >= 5) continue;
+    seenLoraKeys.add(key);
     loras.push({
-      loraName: charLora.lora_name,
-      modelStrength: Number(charLora.default_model_strength ?? 1.0),
-      clipStrength: Number(charLora.default_clip_strength ?? 1.0),
-      triggerWord: charLora.trigger_word || '',
+      loraName: entry.charLora.lora_name,
+      modelStrength: Number(entry.charLora.default_model_strength ?? 1.0),
+      clipStrength: Number(entry.charLora.default_clip_strength ?? 1.0),
+      triggerWord: entry.charLora.trigger_word || '',
     });
   }
   for (const sl of styleLoras) {
+    const key = normalizeLoraMatchKey(sl.filename);
+    if (!key || seenLoraKeys.has(key) || loras.length >= 5) continue;
+    seenLoraKeys.add(key);
     loras.push({
       loraName: sl.filename,
       modelStrength: sl.modelStrength,
@@ -665,17 +693,28 @@ export async function executeRandomRoll(options?: {
 
   const triggerWord = Array.from(
     new Set(
-      [charLora?.trigger_word, ...styleLoras.map((sl) => sl.triggerWord)]
+      [
+        ...rolledEntries.map((e) => e.charLora?.trigger_word),
+        ...styleLoras.map((sl) => sl.triggerWord),
+      ]
         .flatMap((t) => (t || '').split(','))
         .map((t) => t.trim())
         .filter(Boolean)
     )
   ).join(', ');
 
+  const llmCharacters: LlmCharacterContextInput[] = rolledEntries.map((e) => ({
+    name: e.character.name,
+    description: e.character.description || undefined,
+    physicalDescription: e.character.physical_description || undefined,
+    triggerWord: e.charLora?.trigger_word || undefined,
+  }));
+
   const { prompt, checkpointName, usedLmStudio, loraCheck } = await composeRandomRollPrompt({
-    characterName: character.name,
-    characterDescription: character.description || '',
-    characterPhysicalDescription: character.physical_description || '',
+    characters: llmCharacters,
+    characterName: primaryCharacter.name,
+    characterDescription: primaryCharacter.description || '',
+    characterPhysicalDescription: primaryCharacter.physical_description || '',
     loraNames: loras.map((l) => l.loraName),
     hasStyleLoras: styleLoras.length > 0,
     tags,
@@ -687,14 +726,15 @@ export async function executeRandomRoll(options?: {
   });
 
   recordRecentRoll(
-    character.id,
+    rolledCharacterIds,
     styleLoras.map((l) => l.filename),
     checkpointName
   );
 
   // Omit megapixels and steps so dispatch uses the default workflow's native resolution & steps
   const { batch, batches, pendingSlots } = await dispatchGenerationBatch({
-    characterId: character.id,
+    characterId: primaryCharacter.id,
+    characterIds: rolledCharacterIds,
     workflowId: defaultWf.id,
     mode: totalCount > 1 ? 'theme_set' : 'single',
     themeTitle: totalCount > 1 ? 'Random Roll Set' : 'Random Roll',
@@ -715,10 +755,12 @@ export async function executeRandomRoll(options?: {
           pendingSlots,
           totalCount,
           initialPrompt: prompt,
-          characterId: character.id,
-          characterName: character.name,
-          characterDescription: character.description || '',
-          characterPhysicalDescription: character.physical_description || '',
+          characterId: primaryCharacter.id,
+          characterIds: rolledCharacterIds,
+          characters: llmCharacters,
+          characterName: primaryCharacter.name,
+          characterDescription: primaryCharacter.description || '',
+          characterPhysicalDescription: primaryCharacter.physical_description || '',
           loras,
           hasStyleLoras: styleLoras.length > 0,
           tags,
@@ -731,8 +773,9 @@ export async function executeRandomRoll(options?: {
       : undefined;
 
   const rollSummary: RandomRollSummary = {
-    characterId: character.id,
-    characterName: character.name,
+    characterId: primaryCharacter.id,
+    characterIds: rolledCharacterIds,
+    characterName: combinedCharacterName,
     checkpointName,
     loraNames: loras.map((l) => l.loraName),
     tags,
@@ -744,7 +787,7 @@ export async function executeRandomRoll(options?: {
 
   logger.info(
     'ComfyUI',
-    `Random Roll queued batch #${batch.id} (${totalCount} shot${totalCount === 1 ? '' : 's'}): char=${character.name} ckpt=${checkpointName || 'default'} loras=${loras.length} ar=${aspectRatio} llm=${usedLmStudio}`
+    `Random Roll queued batch #${batch.id} (${totalCount} shot${totalCount === 1 ? '' : 's'}): char=${combinedCharacterName} ckpt=${checkpointName || 'default'} loras=${loras.length} ar=${aspectRatio} llm=${usedLmStudio}`
   );
 
   return progressiveTask

@@ -1,3 +1,4 @@
+import type { LlmCharacterContextInput } from '../../shared/types.ts';
 import {
   checkLmStudioStatus,
   getLmStudioSettings,
@@ -34,9 +35,11 @@ export function getBaseModelHandle(candidate: BaseModelCandidate): string {
  * across shot indices so multi-image rolls still produce distinct shots when LLM is offline.
  */
 export function buildOfflineRandomPrompt(
-  characterName: string,
+  characterNames: string | string[],
   tags: string[],
-  shotIndex = 0
+  shotIndex = 0,
+  isDualCharacter = false,
+  preserveTokens?: string[]
 ): string {
   const framings = [
     'medium three-quarter portrait, candid natural posture, 85mm lens, shallow depth of field',
@@ -59,9 +62,11 @@ export function buildOfflineRandomPrompt(
   const framing = framings[idx % framings.length];
   const lighting = lightings[idx % lightings.length];
   const sceneCue = tags.length > 0 ? tags.join(', ') : 'relaxed outdoor lifestyle scene';
+  const subjectPhrase = isDualCharacter ? 'the two subjects together' : 'the subject';
   return sanitizeAgentPrompt(
-    `the subject in a spontaneous scene featuring ${sceneCue}, ${framing}, ${lighting}`,
-    characterName
+    `${subjectPhrase} in a spontaneous scene featuring ${sceneCue}, ${framing}, ${lighting}`,
+    characterNames,
+    preserveTokens
   );
 }
 
@@ -98,7 +103,8 @@ export { verifyPromptReflectsLoraCheck };
 
 export function extractPromptFromRandomRollResponse(
   llmContent: string,
-  characterName: string
+  characterNames: string | string[],
+  preserveTokens?: string[]
 ): string {
   // Prefer explicit <proposed_prompt> content so <lora_check>/<selected_base> never leak through
   const match = llmContent.match(/<proposed_prompt>([\s\S]*?)(?:<\/proposed_prompt>|$)/i);
@@ -107,7 +113,7 @@ export function extractPromptFromRandomRollResponse(
       .replace(/<\/?(?:lora_check|selected_base|proposed_concept|proposed_prompt)>/gi, '')
       .replace(/^["']|["']$/g, '')
       .trim();
-    return sanitizeAgentPrompt(insideTag, characterName);
+    return sanitizeAgentPrompt(insideTag, characterNames, preserveTokens);
   }
 
   // If scratchpad/concept tags were emitted without <proposed_prompt>, never return raw scratchpad text
@@ -116,7 +122,7 @@ export function extractPromptFromRandomRollResponse(
   }
 
   const raw = llmContent.replace(/^["']|["']$/g, '').trim();
-  return sanitizeAgentPrompt(raw, characterName);
+  return sanitizeAgentPrompt(raw, characterNames, preserveTokens);
 }
 
 function getCheckpointCooldownTier(filename: string, recentCheckpointKeys: string[]): 0 | 1 | 2 {
@@ -197,6 +203,7 @@ function buildBaseContext(
  * or locking onto Shot 1's checkpoint and avoiding prior shot repetition for Shots 2..N).
  */
 export async function composeRandomRollPrompt(params: {
+  characters?: LlmCharacterContextInput[];
   characterName: string;
   characterDescription: string;
   characterPhysicalDescription: string;
@@ -221,12 +228,33 @@ export async function composeRandomRollPrompt(params: {
   const totalShots = Math.max(1, params.totalShots || 1);
   const resolvedFallbackCkpt = params.lockedCheckpoint || params.fallbackCheckpoint;
   const requireLoraCheck = params.hasStyleLoras && shotNumber === 1;
+  const {
+    characterBlock,
+    attachedLoraBlock,
+    isDualCharacter,
+    resolvedCharacterNames,
+    preserveTriggerTokens,
+  } = buildLlmCharacterAndLoraContext({
+    characters: params.characters,
+    characterName: params.characterName,
+    characterDescription: params.characterDescription,
+    characterPhysicalDescription: params.characterPhysicalDescription,
+    loraNames: params.loraNames,
+  });
+  const sanitizeNames =
+    resolvedCharacterNames.length > 0 ? resolvedCharacterNames : params.characterName;
 
   try {
     const status = await checkLmStudioStatus();
     if (!status.online) {
       return {
-        prompt: buildOfflineRandomPrompt(params.characterName, params.tags, shotNumber - 1),
+        prompt: buildOfflineRandomPrompt(
+          sanitizeNames,
+          params.tags,
+          shotNumber - 1,
+          isDualCharacter,
+          preserveTriggerTokens
+        ),
         checkpointName: resolvedFallbackCkpt,
         usedLmStudio: false,
         loraCheck: params.lockedLoraCheck || null,
@@ -236,13 +264,6 @@ export async function composeRandomRollPrompt(params: {
     const settings = getLmStudioSettings();
     const baseUrl = settings.baseUrl.replace(/\/+$/, '');
     const modelToUse = status.selectedModel || settings.selectedModel || 'local-model';
-
-    const { characterBlock, attachedLoraBlock } = buildLlmCharacterAndLoraContext({
-      characterName: params.characterName,
-      characterDescription: params.characterDescription,
-      characterPhysicalDescription: params.characterPhysicalDescription,
-      loraNames: params.loraNames,
-    });
 
     const {
       block: baseModelBlock,
@@ -291,10 +312,19 @@ export async function composeRandomRollPrompt(params: {
           ].join('\n')
         : null;
 
+    const duoDirective = isDualCharacter
+      ? preserveTriggerTokens.length > 0
+        ? '- Dual-Character Duo Framing: Frame BOTH Subject 1 and Subject 2 clearly together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, outfits, and natural interaction—never drop the second subject. Bind each subject’s exact Trigger Token from DUAL-CHARACTER MODE directly beside their spatial/physical description.'
+        : '- Dual-Character Duo Framing: Frame BOTH Subject 1 and Subject 2 clearly together with distinct spatial positions (e.g., left/right or foreground/midground), distinct poses, expressions, contrasting outfits/physical cues, and natural interaction—never drop the second subject.'
+      : null;
+
     const randomRollRules = [
       'RANDOM ROLL RULES:',
-      '- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include character names, base model names, or model/LoRA filenames inside <proposed_prompt>.',
+      isDualCharacter && preserveTriggerTokens.length > 0
+        ? '- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include base model names, model/LoRA filenames, or unmapped personal names inside <proposed_prompt> (use only each subject’s listed Trigger Token if provided above).'
+        : '- Output ONE original, ready-to-generate prompt wrapped inside <proposed_prompt>...</proposed_prompt>. Never include character names, base model names, or model/LoRA filenames inside <proposed_prompt>.',
       '- Strict Identity Fidelity: Follow the Character Profile strictly for sex/gender pronouns and permanent physical traits. NEVER invent, guess, or insert a race, ethnicity, nationality, skin tone, hair color, eye color, or biological sex not explicitly supported by the Character Profile; leave unspecified identity traits unstated so the active character LoRA supplies them.',
+      duoDirective,
       loraDirective,
       baseDirective,
       multiShotDirective,
@@ -328,14 +358,15 @@ export async function composeRandomRollPrompt(params: {
           ].join('\n')
         : null;
 
+    const subjectLabel = isDualCharacter ? 'the two subjects' : 'the subject';
     const leadLine =
       totalShots > 1
         ? params.hasStyleLoras
-          ? `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt built directly around the attached non-character LoRA(s).`
-          : `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt with fresh framing and action.`
+          ? `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt featuring ${subjectLabel} built directly around the attached non-character LoRA(s).`
+          : `Write ONLY Shot ${shotNumber} of ${totalShots} as one standalone image prompt featuring ${subjectLabel} with fresh framing and action.`
         : params.hasStyleLoras
-          ? 'Create a single fresh, spontaneous scene prompt for the subject built directly around the attached non-character LoRA(s).'
-          : 'Create a single fresh, spontaneous scene prompt for the subject.';
+          ? `Create a single fresh, spontaneous scene prompt for ${subjectLabel} built directly around the attached non-character LoRA(s).`
+          : `Create a single fresh, spontaneous scene prompt for ${subjectLabel}.`;
 
     const userInstruction = [leadLine, attachedLoraBlock || '', priorBlock || '', tagHint, responseFormatHint]
       .filter(Boolean)
@@ -360,7 +391,11 @@ export async function composeRandomRollPrompt(params: {
 
     let loraCheck =
       extractLoraCheckFromRandomRollResponse(latestContent) || params.lockedLoraCheck || null;
-    let sanitized = extractPromptFromRandomRollResponse(latestContent, params.characterName);
+    let sanitized = extractPromptFromRandomRollResponse(
+      latestContent,
+      sanitizeNames,
+      preserveTriggerTokens
+    );
 
     // Retry once if the model returned scratchpad/meta tags without a valid <proposed_prompt>
     if (sanitized.length < 15) {
@@ -383,7 +418,8 @@ export async function composeRandomRollPrompt(params: {
 
       const formatRetrySanitized = extractPromptFromRandomRollResponse(
         formatRetryRes.content,
-        params.characterName
+        sanitizeNames,
+        preserveTriggerTokens
       );
       if (formatRetrySanitized.length >= 15) {
         latestContent = formatRetryRes.content;
@@ -425,7 +461,8 @@ export async function composeRandomRollPrompt(params: {
 
         const retrySanitized = extractPromptFromRandomRollResponse(
           retryRes.content,
-          params.characterName
+          sanitizeNames,
+          preserveTriggerTokens
         );
         if (retrySanitized.length >= 15) {
           sanitized = retrySanitized;
@@ -453,7 +490,13 @@ export async function composeRandomRollPrompt(params: {
   }
 
   return {
-    prompt: buildOfflineRandomPrompt(params.characterName, params.tags, shotNumber - 1),
+    prompt: buildOfflineRandomPrompt(
+      sanitizeNames,
+      params.tags,
+      shotNumber - 1,
+      isDualCharacter,
+      preserveTriggerTokens
+    ),
     checkpointName: resolvedFallbackCkpt,
     usedLmStudio: false,
     loraCheck: params.lockedLoraCheck || null,

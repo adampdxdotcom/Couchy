@@ -513,7 +513,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
 
 /**
  * POST /api/generation/random-roll
- * Rolls weighted-random character (or uses pinned characterId), compatible base model,
+ * Rolls weighted-random character (or uses up to 2 pinned characterIds), compatible base model,
  * optional style LoRAs, popular tags, and aspect ratio, then dispatches immediately
  * (with progressive multi-shot generation when count > 1).
  */
@@ -527,6 +527,12 @@ generationRouter.post('/random-roll', async (req, res) => {
       Number(rawCharId) > 0
         ? Number(rawCharId)
         : null;
+    const rawCharIds = Array.isArray(req.body?.characterIds)
+      ? req.body.characterIds
+          .map((id: unknown) => Number(id))
+          .filter((id: number) => Number.isFinite(id) && id > 0)
+          .slice(0, MAX_GENERATION_CHARACTERS)
+      : undefined;
     const rawCount = req.body?.count;
     const count =
       rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))
@@ -534,6 +540,7 @@ generationRouter.post('/random-roll', async (req, res) => {
         : 1;
     const { batch, batches, rollSummary, progressiveTask } = await executeRandomRoll({
       characterId,
+      characterIds: rawCharIds,
       count,
     });
     if (progressiveTask) {

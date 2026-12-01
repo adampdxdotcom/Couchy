@@ -920,15 +920,23 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  triggerRandomRoll: (payload?: { characterId?: number | null; count?: number }) => {
-    const bodyPayload: { characterId?: number; count?: number } = {};
+  triggerRandomRoll: (payload?: {
+    characterId?: number | null;
+    characterIds?: number[];
+    count?: number;
+  }) => {
+    const bodyPayload: { characterId?: number; characterIds?: number[]; count?: number } = {};
     if (payload?.characterId) bodyPayload.characterId = payload.characterId;
+    if (payload?.characterIds && payload.characterIds.length > 0) {
+      bodyPayload.characterIds = payload.characterIds;
+    }
     if (payload?.count && payload.count > 1) bodyPayload.count = payload.count;
     return requestJson<{
       batch: GenerationBatchRecord;
       batches: GenerationBatchRecord[];
       rollSummary: {
         characterId: number;
+        characterIds?: number[];
         characterName: string;
         checkpointName: string | null;
         loraNames: string[];

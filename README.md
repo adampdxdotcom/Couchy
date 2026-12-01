@@ -30,7 +30,7 @@ Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read 
 | Chapter | Covers |
 |---|---|
 | [Workspace Overview & Navigation](./docs/getting-started.md) | Core design principles, 6 workspaces, Status Pill & Message Center |
-| [Quick Gen Box & Agent](./docs/quick-gen-and-agent.md) | `@Mention` pills, Face Scan, 1MP interrogation, Civitai URL import, Agent `x1` & `x2–x8` sets |
+| [Quick Gen Box & Agent](./docs/quick-gen-and-agent.md) | `@Mention` pills, multi-character (up to 2) & automatic duo mode, Face Scan, 1MP interrogation, Civitai URL import, Agent `x1` & `x2–x8` sets |
 | [Gallery, Inspector & Series Stacks](./docs/gallery-and-inspector.md) | Filters, bulk curation, Iterative Stacks vs. Multi-Shot Sets, chronological arrow nav, Loupe & Split Compare |
 | [Characters & Generation Studio](./docs/characters-and-studio.md) | Character roster, portrait framing, portrait analysis, Assisted Identification & batch studio |
 | [LoRAs, Models, Presets & Downloader](./docs/loras-models-and-downloader.md) | LoRA & Base Model explorers, LoRA Presets, metadata enrichment, Civitai/HF downloader & Early Access |
