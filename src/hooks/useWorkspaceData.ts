@@ -392,22 +392,29 @@ export function useWorkspaceData(activeTab: WorkspaceTab = 'gallery') {
     }
   }, [galleryPageSize]);
 
-  const refreshWorkspaceData = useCallback(async () => {
-    setRefreshVersion((v) => v + 1);
-    const currentFilters = filtersRef.current;
-    const galleryPromise = infiniteScrollRef.current
-      ? fetchGallerySlice(currentFilters, {
-          page: 1,
-          pageSize: Math.max(galleryPageSize, loadedInfinitePagesRef.current * galleryPageSize),
-          silent: true,
-        })
-      : fetchGallerySlice(currentFilters, {
-          page: galleryPageRef.current,
-          pageSize: galleryPageSize,
-          silent: true,
-        });
-    await Promise.allSettled([galleryPromise, loadMetadataAndEntities()]);
-  }, [fetchGallerySlice, loadMetadataAndEntities, galleryPageSize]);
+  const refreshWorkspaceData = useCallback(
+    async (options?: { skipGalleryFetch?: boolean }) => {
+      setRefreshVersion((v) => v + 1);
+      if (options?.skipGalleryFetch === true) {
+        await loadMetadataAndEntities();
+        return;
+      }
+      const currentFilters = filtersRef.current;
+      const galleryPromise = infiniteScrollRef.current
+        ? fetchGallerySlice(currentFilters, {
+            page: 1,
+            pageSize: Math.max(galleryPageSize, loadedInfinitePagesRef.current * galleryPageSize),
+            silent: true,
+          })
+        : fetchGallerySlice(currentFilters, {
+            page: galleryPageRef.current,
+            pageSize: galleryPageSize,
+            silent: true,
+          });
+      await Promise.allSettled([galleryPromise, loadMetadataAndEntities()]);
+    },
+    [fetchGallerySlice, loadMetadataAndEntities, galleryPageSize]
+  );
 
   const totalGalleryPages = Math.max(1, Math.ceil(totalImages / galleryPageSize));
   const currentGalleryPage = Math.min(Math.max(1, galleryPage), totalGalleryPages);

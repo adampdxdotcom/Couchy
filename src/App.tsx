@@ -106,10 +106,13 @@ export default function App() {
   });
 
   // Combined refresh updates live ComfyUI queue status alongside workspace entities
-  const refreshAll = useCallback(async () => {
-    livePolling.refreshComfyStatus();
-    await workspace.refreshWorkspaceData();
-  }, [livePolling.refreshComfyStatus, workspace.refreshWorkspaceData]);
+  const refreshAll = useCallback(
+    async (options?: { skipGalleryFetch?: boolean }) => {
+      livePolling.refreshComfyStatus();
+      await workspace.refreshWorkspaceData(options);
+    },
+    [livePolling.refreshComfyStatus, workspace.refreshWorkspaceData]
+  );
 
   const civitaiNotifications = useCivitaiNotifications({
     refreshVersion: workspace.refreshVersion,
@@ -133,6 +136,12 @@ export default function App() {
         civitaiShareMode: 'unseen_activity',
       });
       setActiveTab('gallery');
+    },
+    onClearGalleryUnseenFilter: () => {
+      if (workspace.filters.civitaiShareMode !== 'unseen_activity') return false;
+      workspace.setGalleryPage(1);
+      workspace.setFilters({ ...INITIAL_FILTERS });
+      return true;
     },
   });
 

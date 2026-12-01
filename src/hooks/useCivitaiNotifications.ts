@@ -10,9 +10,10 @@ interface UseCivitaiNotificationsParams {
   refreshVersion: number;
   notificationsEnabled: boolean;
   pushToast: (text: string, type?: AppToastMessage['type']) => void;
-  onRefreshAll: () => Promise<void>;
+  onRefreshAll: (options?: { skipGalleryFetch?: boolean }) => Promise<void>;
   onOpenImage: (imageId: number) => void;
   onFilterGalleryUnseen: () => void;
+  onClearGalleryUnseenFilter?: () => boolean;
 }
 
 /**
@@ -27,6 +28,7 @@ export function useCivitaiNotifications({
   onRefreshAll,
   onOpenImage,
   onFilterGalleryUnseen,
+  onClearGalleryUnseenFilter,
 }: UseCivitaiNotificationsParams) {
   const [unseenItems, setUnseenItems] = useState<CivitaiUnseenActivityItem[]>([]);
   const baselineReadyRef = useRef(false);
@@ -113,11 +115,13 @@ export function useCivitaiNotifications({
       await api.markAllCivitaiShareSeen();
       setUnseenItems([]);
       prevCountsRef.current = new Map();
-      await onRefreshAll();
+      // Clear the unseen-activity filter so the gallery returns to showing all images
+      const clearedUnseenFilter = onClearGalleryUnseenFilter?.() ?? false;
+      await onRefreshAll({ skipGalleryFetch: clearedUnseenFilter });
     } catch (err: any) {
       pushToast(err?.message || 'Failed to mark Civitai activity as seen', 'error');
     }
-  }, [onRefreshAll, pushToast]);
+  }, [onClearGalleryUnseenFilter, onRefreshAll, pushToast]);
 
   return {
     civitaiAlert,
