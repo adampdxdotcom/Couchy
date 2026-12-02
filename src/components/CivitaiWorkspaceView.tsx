@@ -18,6 +18,7 @@ import { api } from '../api/client.ts';
 import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
 import { CivitaiEligibleCharactersGallery } from './system/CivitaiEligibleCharactersGallery.tsx';
+import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
 
 interface CivitaiWorkspaceViewProps {
   characters: CharacterProfile[];
@@ -449,6 +450,12 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           ) : null}
         </div>
       </section>
+
+      {/* Unified Civitai Model & Version Uploader + Drafts & Scheduled Releases */}
+      <CivitaiModelUploaderSection
+        characters={characters}
+        onRefreshWorkspaceProfile={() => void loadProfile(true)}
+      />
 
       {/* CivitAI-Eligible Characters Portrait Gallery */}
       <CivitaiEligibleCharactersGallery

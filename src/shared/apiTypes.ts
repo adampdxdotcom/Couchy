@@ -553,3 +553,5 @@ export interface CivitaiUserProfileResponse {
   };
   eligibleCharacterStats: CivitaiEligibleCharacterCardStats[];
 }
+
+export * from './civitaiUploadTypes.ts';

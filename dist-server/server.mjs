@@ -24396,6 +24396,9 @@ function setAppSetting2(key, value) {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
   ).run(key, value);
 }
+function clearCivitaiUserProfileCache() {
+  cachedProfile = null;
+}
 function toSafeHttpUrl(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -27135,12 +27138,1248 @@ var init_presetsRoutes = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiTrpcClient.ts
+import fs35 from "fs";
+function assertSafePresignedUploadUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new CivitaiTrpcError("Civitai returned an invalid presigned upload URL.", 502);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new CivitaiTrpcError("Presigned upload URL must use HTTPS.", 502);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host.endsWith(".local") || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) {
+    throw new CivitaiTrpcError("Refused presigned upload URL pointing to a private host.", 502);
+  }
+  return parsed.toString();
+}
+function extractTrpcErrorMessage(raw, fallback) {
+  const errObj = raw?.error?.json ?? raw?.error ?? raw;
+  const rawMsg = typeof errObj?.message === "string" ? errObj.message.trim() : "";
+  if (!rawMsg) return fallback;
+  if (rawMsg.startsWith("[") && rawMsg.endsWith("]")) {
+    try {
+      const issues = JSON.parse(rawMsg);
+      if (Array.isArray(issues) && issues.length > 0) {
+        const summary = issues.slice(0, 3).map((i) => {
+          const field = Array.isArray(i?.path) && i.path.length > 0 ? `${i.path.join(".")}: ` : "";
+          return `${field}${i?.message || "Invalid value"}`;
+        }).join("; ");
+        if (summary) return summary;
+      }
+    } catch {
+    }
+  }
+  return rawMsg;
+}
+function unwrapTrpcResult(raw) {
+  const data = raw?.result?.data;
+  if (data && typeof data === "object" && "json" in data) {
+    return data.json;
+  }
+  return data;
+}
+var CIVITAI_BASE_URL, DEFAULT_CHUNK_SIZE, CivitaiTrpcError, CivitaiTrpcClient;
+var init_civitaiTrpcClient = __esm({
+  "src/server/services/civitai/civitaiTrpcClient.ts"() {
+    init_civitaiHttpClient();
+    CIVITAI_BASE_URL = "https://civitai.com";
+    DEFAULT_CHUNK_SIZE = 25 * 1024 * 1024;
+    CivitaiTrpcError = class extends Error {
+      constructor(message, status = 500) {
+        super(message);
+        this.name = "CivitaiTrpcError";
+        this.status = status;
+      }
+    };
+    CivitaiTrpcClient = class {
+      constructor(apiKey, deps) {
+        const cleanKey = (apiKey || "").trim();
+        if (!cleanKey) {
+          throw new CivitaiTrpcError("CIVITAI_API_KEY is not configured.", 400);
+        }
+        this.apiKey = cleanKey;
+        this.fetchFn = deps?.fetchFn ?? fetch;
+        this.timeoutMs = deps?.timeoutMs ?? 2e4;
+      }
+      buildHeaders(extra) {
+        return {
+          ...getCivitaiHeaders(),
+          Authorization: `Bearer ${this.apiKey}`,
+          Accept: "application/json",
+          ...extra || {}
+        };
+      }
+      async query(procedure, input = {}, superjsonMeta) {
+        const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
+        const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}?input=${encodeURIComponent(
+          JSON.stringify(envelope)
+        )}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+        try {
+          const res = await this.fetchFn(url, {
+            method: "GET",
+            headers: this.buildHeaders(),
+            signal: controller.signal
+          });
+          const parsed = await res.json().catch(() => null);
+          if (!res.ok || parsed?.error) {
+            throw new CivitaiTrpcError(
+              extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
+              res.status
+            );
+          }
+          return unwrapTrpcResult(parsed);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      async mutate(procedure, input, superjsonMeta) {
+        const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
+        const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+        try {
+          const res = await this.fetchFn(url, {
+            method: "POST",
+            headers: this.buildHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify(envelope),
+            signal: controller.signal
+          });
+          const parsed = await res.json().catch(() => null);
+          if (!res.ok || parsed?.error) {
+            throw new CivitaiTrpcError(
+              extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
+              res.status
+            );
+          }
+          return unwrapTrpcResult(parsed);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      /**
+       * Streams a local model file to Civitai via `/api/upload` presigned multipart PUTs
+       * and finalizes via `/api/upload/complete`, aborting cleanly on any part error.
+       */
+      async uploadModelFileMultipart(params) {
+        const { filePath, filename, fileSize, onProgress } = params;
+        if (!Number.isFinite(fileSize) || fileSize <= 0) {
+          throw new CivitaiTrpcError("Model file is empty or unreadable.", 400);
+        }
+        const startRes = await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload`, {
+          method: "POST",
+          headers: this.buildHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            filename: encodeURIComponent(filename),
+            type: "model",
+            size: fileSize,
+            mimeType: "application/octet-stream"
+          })
+        });
+        const session = await startRes.json().catch(() => null);
+        if (!startRes.ok || !session || session.error || !Array.isArray(session.urls) || !session.bucket || !session.key) {
+          throw new CivitaiTrpcError(
+            session?.error || `Failed to start Civitai model file upload (HTTP ${startRes.status}).`,
+            startRes.status
+          );
+        }
+        const { bucket, key, uploadId, backend } = session;
+        const chunkSize = typeof session.chunkSize === "number" && session.chunkSize > 0 ? session.chunkSize : DEFAULT_CHUNK_SIZE;
+        const sortedParts = [...session.urls].sort((a, b) => a.partNumber - b.partNumber);
+        const completedParts = [];
+        const fh = await fs35.promises.open(filePath, "r");
+        let bytesUploaded = 0;
+        try {
+          for (const part of sortedParts) {
+            const partUrl = assertSafePresignedUploadUrl(part.url);
+            const offset = (part.partNumber - 1) * chunkSize;
+            if (offset >= fileSize) break;
+            const length = Math.min(chunkSize, fileSize - offset);
+            const buffer = Buffer.allocUnsafe(length);
+            const { bytesRead } = await fh.read(buffer, 0, length, offset);
+            const slice = bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+            let etag = null;
+            let lastErr = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                const putRes = await this.fetchFn(partUrl, {
+                  method: "PUT",
+                  body: slice
+                });
+                if (!putRes.ok) {
+                  throw new Error(`Part ${part.partNumber} failed (HTTP ${putRes.status})`);
+                }
+                etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
+                if (!etag) {
+                  throw new Error(`Part ${part.partNumber} did not return an ETag header`);
+                }
+                break;
+              } catch (err) {
+                lastErr = err instanceof Error ? err : new Error(String(err));
+                if (attempt < 3) {
+                  await new Promise((r) => setTimeout(r, attempt * 400));
+                }
+              }
+            }
+            if (!etag) {
+              throw new CivitaiTrpcError(
+                lastErr?.message || `Failed to upload file chunk #${part.partNumber}.`,
+                502
+              );
+            }
+            completedParts.push({ ETag: etag, PartNumber: part.partNumber });
+            bytesUploaded += bytesRead;
+            onProgress?.(bytesUploaded, fileSize);
+          }
+        } catch (err) {
+          if (uploadId) {
+            await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload/abort`, {
+              method: "POST",
+              headers: this.buildHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ bucket, key, uploadId, backend })
+            }).catch(() => {
+            });
+          }
+          throw err;
+        } finally {
+          await fh.close();
+        }
+        const completeRes = await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload/complete`, {
+          method: "POST",
+          headers: this.buildHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            bucket,
+            key,
+            uploadId,
+            parts: completedParts,
+            backend
+          })
+        });
+        const completePayload = await completeRes.json().catch(() => null);
+        if (!completeRes.ok) {
+          const msg = completePayload && typeof completePayload === "object" && completePayload.error || `Failed to finalize Civitai file upload (HTTP ${completeRes.status}).`;
+          throw new CivitaiTrpcError(String(msg), completeRes.status);
+        }
+        const resolvedUrl = typeof completePayload === "string" ? completePayload : typeof completePayload?.Location === "string" ? completePayload.Location : typeof completePayload?.url === "string" ? completePayload.url : null;
+        if (!resolvedUrl) {
+          throw new CivitaiTrpcError("Civitai upload completion did not return a file URL.", 502);
+        }
+        return {
+          url: resolvedUrl,
+          bucket,
+          key,
+          backend,
+          sizeKB: Math.max(1, Math.round(fileSize / 1024))
+        };
+      }
+    };
+  }
+});
+
+// src/server/services/civitai/civitaiModelDraftsService.ts
+import fs36 from "fs";
+import path35 from "path";
+function resolveConfinedLocalModelPath(filePath, downloadFilePath, explicitRoots) {
+  const rawRoots = explicitRoots ?? [
+    appConfig.comfyuiModelsDir,
+    appConfig.localModelsDir,
+    appConfig.downloadsDir
+  ];
+  const allowedRoots = rawRoots.map((r) => typeof r === "string" && r.trim() ? path35.resolve(r.trim()) : "").filter(Boolean);
+  const candidates = [filePath, downloadFilePath].map((p) => typeof p === "string" && p.trim() ? path35.resolve(p.trim()) : "").filter(Boolean);
+  for (const candidate of candidates) {
+    const insideAllowedRoot = allowedRoots.some(
+      (root) => candidate === root || candidate.startsWith(root + path35.sep)
+    );
+    if (!insideAllowedRoot) continue;
+    try {
+      const stat = fs36.statSync(candidate);
+      if (stat.isFile() && stat.size > 0) {
+        return { resolvedPath: candidate, fileSize: stat.size };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function splitTriggerWords(raw) {
+  if (!raw || typeof raw !== "string") return [];
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const part of raw.split(/[\n,]+/)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+function toIsoOrNull(val) {
+  if (!val) return null;
+  const d = val instanceof Date ? val : new Date(String(val));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+async function listCivitaiDraftAndScheduledModels(deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    return { hasCivitaiKey: false, items: [] };
+  }
+  const client = new CivitaiTrpcClient(apiKey, deps);
+  const raw = await client.query("model.getMyDraftModels", {
+    page: 1,
+    limit: 50
+  });
+  const rows = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw) ? raw : [];
+  const items = [];
+  for (const row of rows) {
+    const id = Number(row?.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const rawVersions = Array.isArray(row?.modelVersions) ? row.modelVersions : [];
+    const versions = rawVersions.map((v) => {
+      const vid = Number(v?.id);
+      if (!Number.isInteger(vid) || vid <= 0) return null;
+      const filesCount = typeof v?._count?.files === "number" ? v._count.files : Array.isArray(v?.files) ? v.files.length : 0;
+      return {
+        id: vid,
+        name: typeof v?.name === "string" && v.name.trim() ? v.name.trim() : `v${vid}`,
+        baseModel: typeof v?.baseModel === "string" && v.baseModel.trim() ? v.baseModel.trim() : null,
+        status: typeof v?.status === "string" && v.status.trim() ? v.status.trim() : "Draft",
+        publishedAt: toIsoOrNull(v?.publishedAt),
+        fileCount: filesCount,
+        hasFiles: filesCount > 0 || Boolean(v?.hasFiles)
+      };
+    }).filter((v) => v !== null);
+    items.push({
+      id,
+      name: typeof row?.name === "string" && row.name.trim() ? row.name.trim() : `Model #${id}`,
+      type: typeof row?.type === "string" && row.type.trim() ? row.type.trim() : "LORA",
+      status: typeof row?.status === "string" && row.status.trim() ? row.status.trim() : "Draft",
+      nsfw: Boolean(row?.nsfw),
+      createdAt: toIsoOrNull(row?.createdAt),
+      updatedAt: toIsoOrNull(row?.updatedAt),
+      publishedAt: toIsoOrNull(row?.publishedAt),
+      url: `https://civitai.com/models/${id}`,
+      wizardUrl: `https://civitai.com/models/${id}/wizard`,
+      versions
+    });
+  }
+  return { hasCivitaiKey: true, items };
+}
+async function getCivitaiModelUploadContext(deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  const hasCivitaiKey = Boolean(apiKey);
+  const loraRows = db.prepare(
+    `SELECT
+         m.id, m.name, m.nickname, m.filename, m.lora_category, m.file_path,
+         m.download_file_path, m.file_size, m.base_model, m.trigger_word,
+         m.recommended_weight, m.default_model_strength, m.civitai_id,
+         m.civitai_version_id, m.civitai_url, COALESCE(m.is_own_civitai_upload, 0) AS is_own_civitai_upload
+       FROM models m
+       WHERE LOWER(COALESCE(m.model_type, '')) = 'lora'
+         AND COALESCE(m.is_hidden, 0) = 0
+       ORDER BY COALESCE(m.is_own_civitai_upload, 0) ASC, LOWER(COALESCE(m.nickname, m.name)) ASC`
+  ).all();
+  const charLinks = db.prepare(
+    `SELECT
+         cl.model_id, cl.lora_name, cl.trigger_word AS link_trigger_word,
+         c.id AS character_id, c.name AS character_name,
+         c.portrait_image_id, COALESCE(c.allow_civitai_share, 0) AS allow_civitai_share,
+         c.description AS character_description
+       FROM character_loras cl
+       JOIN characters c ON c.id = cl.character_id
+       ORDER BY COALESCE(c.allow_civitai_share, 0) DESC, cl.id ASC`
+  ).all();
+  const linkByModelId = /* @__PURE__ */ new Map();
+  const linkByFilename = /* @__PURE__ */ new Map();
+  for (const link of charLinks) {
+    if (link.model_id && !linkByModelId.has(link.model_id)) {
+      linkByModelId.set(link.model_id, link);
+    }
+    const baseKey = path35.basename(link.lora_name || "").toLowerCase();
+    if (baseKey && !linkByFilename.has(baseKey)) {
+      linkByFilename.set(baseKey, link);
+    }
+  }
+  const localLoras = loraRows.map((row) => {
+    const fileInfo = resolveConfinedLocalModelPath(
+      row.file_path,
+      row.download_file_path,
+      deps?.allowedModelRoots
+    );
+    const charLink = linkByModelId.get(row.id) ?? linkByFilename.get(path35.basename(row.filename || "").toLowerCase()) ?? null;
+    const triggerWords = Array.from(
+      /* @__PURE__ */ new Set([
+        ...splitTriggerWords(row.trigger_word),
+        ...splitTriggerWords(charLink?.link_trigger_word)
+      ])
+    );
+    return {
+      modelId: row.id,
+      name: row.name,
+      nickname: row.nickname || null,
+      filename: row.filename,
+      loraCategory: row.lora_category || null,
+      fileSize: fileInfo?.fileSize ?? (row.file_size ? Number(row.file_size) : null),
+      hasLocalFile: Boolean(fileInfo),
+      baseModel: row.base_model || null,
+      triggerWords,
+      recommendedWeight: row.recommended_weight !== null && row.recommended_weight !== void 0 ? Number(row.recommended_weight) : row.default_model_strength !== null && row.default_model_strength !== void 0 ? Number(row.default_model_strength) : null,
+      civitaiId: row.civitai_id || null,
+      civitaiVersionId: row.civitai_version_id || null,
+      civitaiUrl: row.civitai_url || null,
+      isOwnCivitaiUpload: Boolean(row.is_own_civitai_upload),
+      linkedCharacter: charLink ? {
+        id: charLink.character_id,
+        name: charLink.character_name,
+        portraitImageId: charLink.portrait_image_id ?? null,
+        allowCivitaiShare: Boolean(charLink.allow_civitai_share),
+        description: charLink.character_description || null
+      } : null
+    };
+  });
+  let existingModels = [];
+  if (hasCivitaiKey) {
+    try {
+      if (deps?.listExistingModelsFn) {
+        existingModels = await deps.listExistingModelsFn();
+      } else {
+        const res = await listMyCivitaiUploads({ deps: { apiKey, fetchFn: deps?.fetchFn } });
+        existingModels = res.items;
+      }
+    } catch {
+      existingModels = [];
+    }
+  }
+  return {
+    hasCivitaiKey,
+    localLoras,
+    existingModels,
+    baseModels: [...CIVITAI_UPLOAD_BASE_MODELS],
+    attestationRequiredBaseModels: [...CIVITAI_ATTESTATION_BASE_MODELS],
+    commercialUseOptions: [...CIVITAI_COMMERCIAL_USE_OPTIONS]
+  };
+}
+async function publishOrRescheduleCivitaiModel(req, deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    throw new Error("CIVITAI_API_KEY is not configured.");
+  }
+  const modelId = Number(req.modelId);
+  if (!Number.isInteger(modelId) || modelId <= 0) {
+    throw new Error("Valid Civitai modelId is required.");
+  }
+  let scheduledDateIso = null;
+  if (req.action === "schedule") {
+    const parsed = req.scheduledAt ? new Date(req.scheduledAt) : null;
+    if (!parsed || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+      throw new Error("scheduledAt must be a valid future date/time.");
+    }
+    scheduledDateIso = parsed.toISOString();
+  }
+  const client = new CivitaiTrpcClient(apiKey, deps);
+  const superjsonMeta = scheduledDateIso ? { values: { publishedAt: ["Date"] } } : void 0;
+  if (req.targetType === "version") {
+    const versionId = Number(req.versionId);
+    if (!Number.isInteger(versionId) || versionId <= 0) {
+      throw new Error("Valid Civitai versionId is required when publishing a version.");
+    }
+    await client.mutate(
+      "modelVersion.publish",
+      scheduledDateIso ? { id: versionId, publishedAt: scheduledDateIso } : { id: versionId },
+      superjsonMeta
+    );
+    clearCivitaiUserProfileCache();
+    return {
+      status: scheduledDateIso ? "Scheduled" : "Published",
+      publishedAt: scheduledDateIso ?? (/* @__PURE__ */ new Date()).toISOString(),
+      url: `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`
+    };
+  }
+  const versionIds = Array.isArray(req.versionIds) ? req.versionIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : void 0;
+  await client.mutate(
+    "model.publish",
+    {
+      id: modelId,
+      ...versionIds && versionIds.length > 0 ? { versionIds } : {},
+      ...scheduledDateIso ? { publishedAt: scheduledDateIso } : {}
+    },
+    superjsonMeta
+  );
+  clearCivitaiUserProfileCache();
+  return {
+    status: scheduledDateIso ? "Scheduled" : "Published",
+    publishedAt: scheduledDateIso ?? (/* @__PURE__ */ new Date()).toISOString(),
+    url: `https://civitai.com/models/${modelId}`
+  };
+}
+var CIVITAI_UPLOAD_BASE_MODELS, CIVITAI_ATTESTATION_BASE_MODELS, CIVITAI_COMMERCIAL_USE_OPTIONS;
+var init_civitaiModelDraftsService = __esm({
+  "src/server/services/civitai/civitaiModelDraftsService.ts"() {
+    init_db();
+    init_config();
+    init_civitaiTrpcClient();
+    init_civitaiCreatorModelsService();
+    init_civitaiUserProfileService();
+    CIVITAI_UPLOAD_BASE_MODELS = [
+      "Krea 2",
+      "Flux.1 D",
+      "Flux.1 S",
+      "Flux.1 Krea",
+      "SDXL 1.0",
+      "Pony",
+      "Illustrious",
+      "NoobAI",
+      "SD 1.5",
+      "Qwen",
+      "Wan Video 2.1 T2V",
+      "MiniMax H3",
+      "Other"
+    ];
+    CIVITAI_ATTESTATION_BASE_MODELS = ["MiniMax H3"];
+    CIVITAI_COMMERCIAL_USE_OPTIONS = [
+      "Image",
+      "RentCivit",
+      "Rent",
+      "Sell",
+      "None"
+    ];
+  }
+});
+
+// src/server/services/civitai/civitaiModelUploadService.ts
+import crypto11 from "crypto";
+import path36 from "path";
+function buildInitialSteps(request) {
+  const finalizeLabel = request.publishMode === "schedule" ? "Schedule release & link locally" : request.publishMode === "publish" ? "Publish release & link locally" : "Save draft & link locally";
+  return [
+    {
+      key: "model",
+      label: request.mode === "new_version" ? "Select Civitai model" : "Create Civitai model",
+      status: "pending",
+      detail: null
+    },
+    {
+      key: "version",
+      label: "Create model version",
+      status: "pending",
+      detail: null
+    },
+    {
+      key: "file",
+      label: "Upload model weights (.safetensors)",
+      status: "pending",
+      detail: null
+    },
+    {
+      key: "images",
+      label: request.sampleImageIds.length > 0 ? `Upload sample images (${request.sampleImageIds.length})` : "Sample images (none selected)",
+      status: "pending",
+      detail: null
+    },
+    {
+      key: "finalize",
+      label: finalizeLabel,
+      status: "pending",
+      detail: null
+    }
+  ];
+}
+function cloneJobSnapshot(job) {
+  return {
+    ...job,
+    steps: job.steps.map((s) => ({ ...s })),
+    result: job.result ? { ...job.result } : null
+  };
+}
+function recalculateStepProgress(job) {
+  let completed = 0;
+  let activeIndex = job.steps.length;
+  for (let i = 0; i < job.steps.length; i++) {
+    const st = job.steps[i].status;
+    if (st === "completed" || st === "skipped") {
+      completed += 1;
+    } else if (activeIndex === job.steps.length) {
+      activeIndex = i + 1;
+    }
+  }
+  job.completedSteps = completed;
+  job.currentStepIndex = Math.min(job.totalSteps, activeIndex);
+  job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+}
+function setStepStatus(job, key, status, detail) {
+  const step = job.steps.find((s) => s.key === key);
+  if (step) {
+    step.status = status;
+    step.detail = detail;
+  }
+  recalculateStepProgress(job);
+}
+function normalizeStringList(items, maxCount = 30) {
+  if (!Array.isArray(items)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const clean = [];
+  for (const raw of items) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      clean.push(trimmed);
+      if (clean.length >= maxCount) break;
+    }
+  }
+  return clean;
+}
+function validateAndNormalizeRequest(raw, deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    throw new CivitaiModelUploadValidationError("CIVITAI_API_KEY is not configured.");
+  }
+  const mode = raw.mode === "new_version" ? "new_version" : "new_model";
+  const localModelId = Number(raw.localModelId);
+  if (!Number.isInteger(localModelId) || localModelId <= 0) {
+    throw new CivitaiModelUploadValidationError("Select a valid local LoRA to upload.");
+  }
+  const modelRow = db.prepare(
+    `SELECT id, name, filename, file_path, download_file_path
+       FROM models WHERE id = ?`
+  ).get(localModelId);
+  if (!modelRow) {
+    throw new CivitaiModelUploadValidationError(`Local model #${localModelId} was not found.`);
+  }
+  const confined = resolveConfinedLocalModelPath(
+    modelRow.file_path,
+    modelRow.download_file_path,
+    deps?.allowedModelRoots
+  );
+  if (!confined) {
+    throw new CivitaiModelUploadValidationError(
+      `Local file for "${modelRow.filename}" could not be found inside configured model folders.`
+    );
+  }
+  const existingCivitaiModelId = raw.existingCivitaiModelId !== void 0 && raw.existingCivitaiModelId !== null ? Number(raw.existingCivitaiModelId) : null;
+  if (mode === "new_version" && (!existingCivitaiModelId || !Number.isInteger(existingCivitaiModelId) || existingCivitaiModelId <= 0)) {
+    throw new CivitaiModelUploadValidationError(
+      "Select an existing Civitai model when uploading a new version."
+    );
+  }
+  const modelName = String(raw.modelName ?? "").trim();
+  if (mode === "new_model" && !modelName) {
+    throw new CivitaiModelUploadValidationError("Model name is required.");
+  }
+  const versionName = String(raw.versionName ?? "").trim();
+  if (!versionName) {
+    throw new CivitaiModelUploadValidationError("Version name is required (e.g. v1.0).");
+  }
+  const baseModel = String(raw.baseModel ?? "").trim();
+  if (!baseModel) {
+    throw new CivitaiModelUploadValidationError("Base model is required.");
+  }
+  const confirmBaseModelAttestation = Boolean(raw.confirmBaseModelAttestation);
+  if (CIVITAI_ATTESTATION_BASE_MODELS.includes(baseModel) && !confirmBaseModelAttestation) {
+    throw new CivitaiModelUploadValidationError(
+      `Models built on ${baseModel} require confirming training and sharing rights.`
+    );
+  }
+  const publishMode = raw.publishMode === "schedule" || raw.publishMode === "publish" ? raw.publishMode : "draft";
+  let scheduledAt = null;
+  if (publishMode === "schedule") {
+    const parsedDate = raw.scheduledAt ? new Date(raw.scheduledAt) : null;
+    if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.getTime() <= Date.now()) {
+      throw new CivitaiModelUploadValidationError(
+        "Scheduled release date/time must be in the future."
+      );
+    }
+    scheduledAt = parsedDate.toISOString();
+  }
+  const rawImageIds = Array.isArray(raw.sampleImageIds) ? raw.sampleImageIds : [];
+  const sampleImageIds = [];
+  const seenImg = /* @__PURE__ */ new Set();
+  for (const idVal of rawImageIds) {
+    const id = Number(idVal);
+    if (Number.isInteger(id) && id > 0 && !seenImg.has(id)) {
+      seenImg.add(id);
+      sampleImageIds.push(id);
+    }
+  }
+  if (sampleImageIds.length > CIVITAI_MAX_POST_IMAGES) {
+    throw new CivitaiModelUploadValidationError(
+      `Civitai posts support at most ${CIVITAI_MAX_POST_IMAGES} sample images (${sampleImageIds.length} selected).`
+    );
+  }
+  const modelType = raw.modelType === "LoCon" || raw.modelType === "DoRA" ? raw.modelType : "LORA";
+  const commercialUseRaw = Array.isArray(raw.allowCommercialUse) ? raw.allowCommercialUse.filter(
+    (v) => ALLOWED_COMMERCIAL_SET.has(String(v))
+  ) : ["Image", "RentCivit"];
+  const allowCommercialUse = commercialUseRaw.length > 0 ? commercialUseRaw : ["None"];
+  const parsedSteps = raw.steps !== void 0 && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0 ? Math.round(Number(raw.steps)) : null;
+  const parsedClipSkip = raw.clipSkip !== void 0 && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip)) ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip)))) : null;
+  return {
+    normalized: {
+      mode,
+      localModelId,
+      existingCivitaiModelId,
+      modelName: modelName || modelRow.name,
+      modelType,
+      modelDescription: raw.modelDescription?.trim() || null,
+      tags: normalizeStringList(raw.tags, 20),
+      nsfw: Boolean(raw.nsfw),
+      poi: Boolean(raw.poi),
+      minor: Boolean(raw.minor),
+      sfwOnly: Boolean(raw.sfwOnly),
+      allowNoCredit: raw.allowNoCredit !== void 0 ? Boolean(raw.allowNoCredit) : true,
+      allowCommercialUse,
+      allowDerivatives: raw.allowDerivatives !== void 0 ? Boolean(raw.allowDerivatives) : true,
+      allowDifferentLicense: raw.allowDifferentLicense !== void 0 ? Boolean(raw.allowDifferentLicense) : true,
+      versionName,
+      baseModel,
+      versionDescription: raw.versionDescription?.trim() || null,
+      trainedWords: normalizeStringList(raw.trainedWords, 30),
+      steps: parsedSteps,
+      clipSkip: parsedClipSkip,
+      confirmBaseModelAttestation,
+      sampleImageIds,
+      samplePostTitle: raw.samplePostTitle?.trim() || null,
+      samplePostDetail: raw.samplePostDetail?.trim() || null,
+      sampleImageUploadMode: raw.sampleImageUploadMode === "jpeg_exif" ? "jpeg_exif" : "original_png",
+      publishMode,
+      scheduledAt
+    },
+    localModelName: modelRow.name,
+    localFile: {
+      resolvedPath: confined.resolvedPath,
+      filename: path36.basename(modelRow.filename || confined.resolvedPath),
+      fileSize: confined.fileSize
+    }
+  };
+}
+async function waitForPostImagesScan(params) {
+  const { trpc, postId, job, pollIntervalMs, maxAttempts } = params;
+  job.scanStatus = "pending";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const postEdit = await trpc.query("post.getEdit", { id: postId }).catch(() => null);
+    const images = Array.isArray(postEdit?.images) ? postEdit.images : [];
+    if (images.length > 0) {
+      const blocked = images.filter(
+        (img) => String(img?.ingestion || "").toLowerCase() === "blocked"
+      );
+      if (blocked.length > 0) {
+        job.scanStatus = "blocked";
+        const reason = blocked[0]?.blockedFor ? ` (${blocked[0].blockedFor})` : "";
+        throw new Error(
+          `Civitai blocked ${blocked.length} sample image(s) during scanning${reason}. Review or replace them in the Civitai draft before publishing.`
+        );
+      }
+      const pending = images.filter((img) => {
+        const state = String(img?.ingestion || "").toLowerCase();
+        return state === "pending" || state === "rescan" || !state;
+      });
+      const scannedCount = images.length - pending.length;
+      setStepStatus(
+        job,
+        "images",
+        "running",
+        `Scanning sample images on Civitai (${scannedCount}/${images.length} scanned)`
+      );
+      if (pending.length === 0) {
+        job.scanStatus = "scanned";
+        return "scanned";
+      }
+    }
+    if (attempt < maxAttempts && pollIntervalMs > 0) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+  }
+  job.scanStatus = "timeout";
+  return "timeout";
+}
+async function executeUploadPipeline(state) {
+  const { job, request, localFile, deps } = state;
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  job.status = "running";
+  job.error = null;
+  job.canRetry = false;
+  job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  let activeStep = "model";
+  try {
+    activeStep = "model";
+    if (request.mode === "new_version") {
+      job.createdModelId = request.existingCivitaiModelId;
+      setStepStatus(job, "model", "completed", `Using existing model #${job.createdModelId}`);
+    } else if (job.createdModelId) {
+      setStepStatus(job, "model", "completed", `Reusing draft model #${job.createdModelId}`);
+    } else {
+      setStepStatus(job, "model", "running", `Creating draft model "${request.modelName}"`);
+      const modelRes = await trpc.mutate("model.upsert", {
+        name: request.modelName,
+        description: request.modelDescription ?? "",
+        type: request.modelType,
+        uploadType: "Created",
+        status: "Draft",
+        tagsOnModels: request.tags.map((name) => ({ name })),
+        nsfw: request.nsfw,
+        poi: request.poi,
+        minor: request.minor,
+        sfwOnly: request.sfwOnly,
+        allowNoCredit: request.allowNoCredit,
+        allowCommercialUse: request.allowCommercialUse,
+        allowDerivatives: request.allowDerivatives,
+        allowDifferentLicense: request.allowDifferentLicense
+      });
+      const createdId = Number(modelRes?.id);
+      if (!Number.isInteger(createdId) || createdId <= 0) {
+        throw new Error("Civitai model.upsert did not return a valid model ID.");
+      }
+      job.createdModelId = createdId;
+      setStepStatus(job, "model", "completed", `Created draft model #${createdId}`);
+    }
+    activeStep = "version";
+    if (job.createdVersionId) {
+      setStepStatus(job, "version", "completed", `Reusing version #${job.createdVersionId}`);
+    } else {
+      setStepStatus(
+        job,
+        "version",
+        "running",
+        `Creating version "${request.versionName}" (${request.baseModel})`
+      );
+      const versionPayload = {
+        modelId: job.createdModelId,
+        name: request.versionName,
+        baseModel: request.baseModel,
+        description: request.versionDescription ?? "",
+        trainedWords: request.trainedWords,
+        status: "Draft"
+      };
+      if (request.steps !== null) versionPayload.steps = request.steps;
+      if (request.clipSkip !== null) versionPayload.clipSkip = request.clipSkip;
+      if (request.confirmBaseModelAttestation) {
+        versionPayload.baseModelAttestation = true;
+      }
+      const versionRes = await trpc.mutate("modelVersion.upsert", versionPayload);
+      const versionId = Number(versionRes?.id);
+      if (!Number.isInteger(versionId) || versionId <= 0) {
+        throw new Error("Civitai modelVersion.upsert did not return a valid version ID.");
+      }
+      job.createdVersionId = versionId;
+      setStepStatus(job, "version", "completed", `Created version #${versionId}`);
+    }
+    activeStep = "file";
+    if (state.fileCreated) {
+      setStepStatus(job, "file", "completed", `${localFile.filename} already attached`);
+    } else {
+      setStepStatus(job, "file", "running", `Uploading ${localFile.filename}`);
+      const uploadedFile = await trpc.uploadModelFileMultipart({
+        filePath: localFile.resolvedPath,
+        filename: localFile.filename,
+        fileSize: localFile.fileSize,
+        onProgress: (bytesUploaded, totalBytes) => {
+          job.bytesUploaded = bytesUploaded;
+          job.totalBytes = totalBytes;
+          const pct = totalBytes > 0 ? Math.min(100, Math.round(bytesUploaded / totalBytes * 100)) : 0;
+          setStepStatus(job, "file", "running", `Uploading ${localFile.filename} (${pct}%)`);
+        }
+      });
+      setStepStatus(job, "file", "running", `Attaching ${localFile.filename} to version`);
+      await trpc.mutate("modelFile.create", {
+        modelVersionId: job.createdVersionId,
+        name: localFile.filename,
+        url: uploadedFile.url,
+        sizeKB: uploadedFile.sizeKB,
+        type: "Model",
+        ...uploadedFile.backend ? { backend: uploadedFile.backend } : {},
+        ...uploadedFile.key ? { s3Path: uploadedFile.key } : {}
+      });
+      state.fileCreated = true;
+      job.bytesUploaded = localFile.fileSize;
+      setStepStatus(job, "file", "completed", `Uploaded ${localFile.filename}`);
+    }
+    activeStep = "images";
+    if (request.sampleImageIds.length === 0) {
+      setStepStatus(job, "images", "skipped", "No sample images selected");
+    } else {
+      if (!job.createdPostId) {
+        const mcpClient = new CivitaiMcpClient(apiKey, {
+          fetchFn: deps?.fetchFn,
+          ...deps?.mcpDeps
+        });
+        await mcpClient.initialize();
+        await mcpClient.verifyAccountReady();
+        const uploadedImages = [];
+        const imgLookup = db.prepare(
+          `SELECT id, relative_path, width, height FROM images WHERE id = ?`
+        );
+        for (let idx = 0; idx < request.sampleImageIds.length; idx++) {
+          const imgId = request.sampleImageIds[idx];
+          const imgRow = imgLookup.get(imgId);
+          if (!imgRow) {
+            throw new Error(`Selected gallery image #${imgId} was not found.`);
+          }
+          setStepStatus(
+            job,
+            "images",
+            "running",
+            `Uploading sample image ${idx + 1} of ${request.sampleImageIds.length}`
+          );
+          const diskPath = resolveImageDiskPath(imgRow);
+          let prepared = await prepareCivitaiImagePayload(
+            imgRow.id,
+            diskPath,
+            Number(imgRow.width || 0),
+            Number(imgRow.height || 0),
+            request.sampleImageUploadMode
+          );
+          let uploaded;
+          try {
+            uploaded = await mcpClient.uploadImage({
+              base64Data: prepared.base64Data,
+              contentType: prepared.contentType
+            });
+          } catch (err) {
+            if (err instanceof CivitaiPayloadTooLargeError && request.sampleImageUploadMode !== "jpeg_exif") {
+              prepared = await prepareCivitaiImagePayload(
+                imgRow.id,
+                diskPath,
+                Number(imgRow.width || 0),
+                Number(imgRow.height || 0),
+                "jpeg_exif"
+              );
+              uploaded = await mcpClient.uploadImage({
+                base64Data: prepared.base64Data,
+                contentType: prepared.contentType
+              });
+            } else {
+              throw err;
+            }
+          }
+          uploadedImages.push({
+            uuid: uploaded.uuid,
+            width: uploaded.width || prepared.width || 1024,
+            height: uploaded.height || prepared.height || 1024
+          });
+          job.imagesUploaded = uploadedImages.length;
+          job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+        }
+        const postRes = await mcpClient.createDraftPost({
+          title: request.samplePostTitle || `${request.modelName} \u2014 ${request.versionName}`,
+          detail: request.samplePostDetail || void 0,
+          modelVersionId: job.createdVersionId,
+          images: uploadedImages
+        });
+        job.createdPostId = postRes.postId;
+        state.uploadedPostImageCount = uploadedImages.length;
+      }
+      if (request.publishMode !== "draft" && job.createdPostId) {
+        const scanOutcome = await waitForPostImagesScan({
+          trpc,
+          postId: job.createdPostId,
+          job,
+          pollIntervalMs: deps?.scanPollIntervalMs ?? 2e3,
+          maxAttempts: deps?.scanMaxAttempts ?? 15
+        });
+        setStepStatus(
+          job,
+          "images",
+          "completed",
+          scanOutcome === "scanned" ? `Uploaded & scanned ${state.uploadedPostImageCount} sample image(s)` : `Uploaded ${state.uploadedPostImageCount} image(s) (scan still finishing on Civitai)`
+        );
+      } else {
+        setStepStatus(
+          job,
+          "images",
+          "completed",
+          `Attached ${state.uploadedPostImageCount} sample image(s) to draft post`
+        );
+      }
+    }
+    activeStep = "finalize";
+    let finalStatus = "Draft";
+    if (request.publishMode === "schedule" && request.scheduledAt) {
+      setStepStatus(job, "finalize", "running", "Scheduling release on Civitai");
+      const meta = { values: { publishedAt: ["Date"] } };
+      if (request.mode === "new_version") {
+        await trpc.mutate(
+          "modelVersion.publish",
+          { id: job.createdVersionId, publishedAt: request.scheduledAt },
+          meta
+        );
+      } else {
+        await trpc.mutate(
+          "model.publish",
+          {
+            id: job.createdModelId,
+            versionIds: [job.createdVersionId],
+            publishedAt: request.scheduledAt
+          },
+          meta
+        );
+      }
+      finalStatus = "Scheduled";
+    } else if (request.publishMode === "publish") {
+      setStepStatus(job, "finalize", "running", "Publishing release on Civitai");
+      if (request.mode === "new_version") {
+        await trpc.mutate("modelVersion.publish", { id: job.createdVersionId });
+      } else {
+        await trpc.mutate("model.publish", {
+          id: job.createdModelId,
+          versionIds: [job.createdVersionId]
+        });
+      }
+      finalStatus = "Published";
+    }
+    const modelUrl = `https://civitai.com/models/${job.createdModelId}?modelVersionId=${job.createdVersionId}`;
+    const wizardUrl = `https://civitai.com/models/${job.createdModelId}/wizard`;
+    const postUrl = job.createdPostId ? `https://civitai.com/posts/${job.createdPostId}/edit` : null;
+    db.prepare(
+      `UPDATE models
+       SET civitai_id = ?,
+           civitai_version_id = ?,
+           civitai_url = ?,
+           base_model = COALESCE(?, base_model),
+           is_own_civitai_upload = 1
+       WHERE id = ?`
+    ).run(
+      String(job.createdModelId),
+      String(job.createdVersionId),
+      modelUrl,
+      request.baseModel,
+      request.localModelId
+    );
+    clearCivitaiUserProfileCache();
+    setStepStatus(
+      job,
+      "finalize",
+      "completed",
+      finalStatus === "Scheduled" ? `Scheduled for ${new Date(request.scheduledAt).toLocaleString()}` : finalStatus === "Published" ? "Published & linked to local LoRA" : "Saved as draft & linked to local LoRA"
+    );
+    job.status = "completed";
+    job.canRetry = false;
+    job.result = {
+      civitaiModelId: job.createdModelId,
+      civitaiVersionId: job.createdVersionId,
+      civitaiPostId: job.createdPostId,
+      modelUrl,
+      wizardUrl,
+      postUrl,
+      publishMode: request.publishMode,
+      scheduledAt: request.scheduledAt,
+      finalStatus,
+      uploadedImageCount: state.uploadedPostImageCount,
+      linkedLocalModelId: request.localModelId
+    };
+    job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    return cloneJobSnapshot(job);
+  } catch (err) {
+    const message = err?.message || "Civitai upload step failed.";
+    setStepStatus(job, activeStep, "failed", message);
+    job.status = "failed";
+    job.error = message;
+    job.canRetry = true;
+    job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    return cloneJobSnapshot(job);
+  } finally {
+    state.runningPromise = null;
+  }
+}
+function pruneOldJobs() {
+  if (jobStore.size <= MAX_RETAINED_JOBS) return;
+  const oldest = Array.from(jobStore.values()).filter((s) => s.job.status === "completed" || s.job.status === "failed").sort((a, b) => a.job.createdAt.localeCompare(b.job.createdAt));
+  while (jobStore.size > MAX_RETAINED_JOBS && oldest.length > 0) {
+    const item = oldest.shift();
+    jobStore.delete(item.job.id);
+  }
+}
+function startCivitaiModelUploadJob(rawRequest, deps) {
+  const { normalized, localModelName, localFile } = validateAndNormalizeRequest(rawRequest, deps);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const id = `civitai-up-${crypto11.randomUUID()}`;
+  const steps = buildInitialSteps(normalized);
+  const job = {
+    id,
+    status: "queued",
+    mode: normalized.mode,
+    publishMode: normalized.publishMode,
+    localModelId: normalized.localModelId,
+    localModelName,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    currentStepIndex: 1,
+    totalSteps: steps.length,
+    completedSteps: 0,
+    steps,
+    bytesUploaded: 0,
+    totalBytes: localFile.fileSize,
+    imagesUploaded: 0,
+    totalImages: normalized.sampleImageIds.length,
+    scanStatus: "idle",
+    canRetry: false,
+    error: null,
+    createdModelId: normalized.mode === "new_version" ? normalized.existingCivitaiModelId : null,
+    createdVersionId: null,
+    createdPostId: null,
+    result: null
+  };
+  const state = {
+    job,
+    request: normalized,
+    localFile,
+    fileCreated: false,
+    uploadedPostImageCount: 0,
+    deps,
+    runningPromise: null
+  };
+  jobStore.set(id, state);
+  pruneOldJobs();
+  state.runningPromise = executeUploadPipeline(state);
+  return cloneJobSnapshot(job);
+}
+function getCivitaiModelUploadJob(jobId) {
+  const state = jobStore.get(jobId);
+  return state ? cloneJobSnapshot(state.job) : null;
+}
+function listCivitaiModelUploadJobs() {
+  return Array.from(jobStore.values()).map((s) => cloneJobSnapshot(s.job)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+function retryCivitaiModelUploadJob(jobId, depsOverride) {
+  const state = jobStore.get(jobId);
+  if (!state) {
+    throw new CivitaiModelUploadValidationError("Upload job not found.");
+  }
+  if (state.job.status === "running" || state.job.status === "queued") {
+    return cloneJobSnapshot(state.job);
+  }
+  if (state.job.status !== "failed") {
+    throw new CivitaiModelUploadValidationError("Only failed upload jobs can be retried.");
+  }
+  if (depsOverride) {
+    state.deps = { ...state.deps, ...depsOverride };
+  }
+  for (const step of state.job.steps) {
+    if (step.status === "failed") {
+      step.status = "pending";
+      step.detail = null;
+    }
+  }
+  state.job.status = "queued";
+  state.job.error = null;
+  state.job.canRetry = false;
+  recalculateStepProgress(state.job);
+  state.runningPromise = executeUploadPipeline(state);
+  return cloneJobSnapshot(state.job);
+}
+var CivitaiModelUploadValidationError, MAX_RETAINED_JOBS, jobStore, ALLOWED_COMMERCIAL_SET;
+var init_civitaiModelUploadService = __esm({
+  "src/server/services/civitai/civitaiModelUploadService.ts"() {
+    init_db();
+    init_config();
+    init_scannerService();
+    init_civitaiImagePayload();
+    init_civitaiMcpClient();
+    init_civitaiTrpcClient();
+    init_civitaiModelDraftsService();
+    init_civitaiUserProfileService();
+    init_civitaiShareStackEligibility();
+    CivitaiModelUploadValidationError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "CivitaiModelUploadValidationError";
+      }
+    };
+    MAX_RETAINED_JOBS = 40;
+    jobStore = /* @__PURE__ */ new Map();
+    ALLOWED_COMMERCIAL_SET = new Set(CIVITAI_COMMERCIAL_USE_OPTIONS);
+  }
+});
+
+// src/server/routes/civitaiModelsRoutes.ts
+var civitaiModelsRoutes_exports = {};
+__export(civitaiModelsRoutes_exports, {
+  civitaiModelsRouter: () => civitaiModelsRouter
+});
+import { Router as Router12 } from "express";
+var civitaiModelsRouter;
+var init_civitaiModelsRoutes = __esm({
+  "src/server/routes/civitaiModelsRoutes.ts"() {
+    init_civitaiModelDraftsService();
+    init_civitaiModelUploadService();
+    init_civitaiTrpcClient();
+    init_httpError();
+    civitaiModelsRouter = Router12();
+    civitaiModelsRouter.get("/upload-context", async (_req, res) => {
+      try {
+        const context = await getCivitaiModelUploadContext();
+        res.json(context);
+      } catch (err) {
+        res.status(500).json({ error: getErrorMessage(err, "Failed to load Civitai upload context") });
+      }
+    });
+    civitaiModelsRouter.get("/drafts", async (_req, res) => {
+      try {
+        const data = await listCivitaiDraftAndScheduledModels();
+        res.json(data);
+      } catch (err) {
+        const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;
+        res.status(status).json({ error: getErrorMessage(err, "Failed to load Civitai drafts") });
+      }
+    });
+    civitaiModelsRouter.get("/upload-jobs", (_req, res) => {
+      res.json({ items: listCivitaiModelUploadJobs() });
+    });
+    civitaiModelsRouter.post("/upload-jobs", (req, res) => {
+      try {
+        const job = startCivitaiModelUploadJob(req.body || {});
+        res.status(202).json({ job });
+      } catch (err) {
+        const status = err instanceof CivitaiModelUploadValidationError ? 400 : 500;
+        res.status(status).json({ error: getErrorMessage(err, "Failed to start Civitai model upload") });
+      }
+    });
+    civitaiModelsRouter.get("/upload-jobs/:jobId", (req, res) => {
+      const jobId = String(req.params.jobId || "").trim();
+      const job = jobId ? getCivitaiModelUploadJob(jobId) : null;
+      if (!job) {
+        res.status(404).json({ error: "Upload job not found" });
+        return;
+      }
+      res.json({ job });
+    });
+    civitaiModelsRouter.post("/upload-jobs/:jobId/retry", (req, res) => {
+      try {
+        const jobId = String(req.params.jobId || "").trim();
+        const job = retryCivitaiModelUploadJob(jobId);
+        res.status(202).json({ job });
+      } catch (err) {
+        const status = err instanceof CivitaiModelUploadValidationError ? 400 : 500;
+        res.status(status).json({ error: getErrorMessage(err, "Failed to retry upload job") });
+      }
+    });
+    civitaiModelsRouter.post("/publish-action", async (req, res) => {
+      try {
+        const result = await publishOrRescheduleCivitaiModel(req.body || {});
+        res.json(result);
+      } catch (err) {
+        const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 400;
+        res.status(status).json({ error: getErrorMessage(err, "Failed to publish or schedule release") });
+      }
+    });
+  }
+});
+
 // server.ts
 init_config();
 init_logger();
 import express from "express";
 import compression from "compression";
-import path35 from "path";
+import path37 from "path";
 async function startServer() {
   const outerApp = express();
   const innerApp = express();
@@ -27158,6 +28397,7 @@ async function startServer() {
       { systemRouter: systemRouter2 },
       { generationRouter: generationRouter2 },
       { presetsRouter: presetsRouter2 },
+      { civitaiModelsRouter: civitaiModelsRouter2 },
       { notifyWorkspaceDataChanged: notifyWorkspaceDataChanged2 },
       viteInstance
     ] = await Promise.all([
@@ -27168,6 +28408,7 @@ async function startServer() {
       Promise.resolve().then(() => (init_systemRoutes(), systemRoutes_exports)),
       Promise.resolve().then(() => (init_generationRoutes(), generationRoutes_exports)),
       Promise.resolve().then(() => (init_presetsRoutes(), presetsRoutes_exports)),
+      Promise.resolve().then(() => (init_civitaiModelsRoutes(), civitaiModelsRoutes_exports)),
       Promise.resolve().then(() => (init_comfyuiLiveMonitor(), comfyuiLiveMonitor_exports)),
       process.env.NODE_ENV !== "production" ? import("vite").then(
         ({ createServer: createViteServer }) => createViteServer({
@@ -27207,16 +28448,17 @@ async function startServer() {
     innerApp.use("/api/characters", charactersRouter2);
     innerApp.use("/api/generation", generationRouter2);
     innerApp.use("/api/presets", presetsRouter2);
+    innerApp.use("/api/civitai/models", civitaiModelsRouter2);
     innerApp.use("/api", modelsAndWorkflowsRouter2);
     innerApp.use("/api", systemRouter2);
     if (viteInstance) {
       viteServer = viteInstance;
       innerApp.use(viteInstance.middlewares);
     } else {
-      const distPath = path35.join(process.cwd(), "dist");
+      const distPath = path37.join(process.cwd(), "dist");
       innerApp.use(express.static(distPath));
       innerApp.get("*", (_req, res) => {
-        res.sendFile(path35.join(distPath, "index.html"));
+        res.sendFile(path37.join(distPath, "index.html"));
       });
     }
   })();

@@ -1,0 +1,586 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  FileArchive,
+  Loader2,
+  RefreshCw,
+  Send,
+  Upload,
+} from 'lucide-react';
+import { api } from '../../api/client.ts';
+import type { CharacterProfile } from '../../shared/types.ts';
+import type { CivitaiShareUploadMode } from '../../shared/apiTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiLocalLoraUploadCandidate,
+  CivitaiModelPublishMode,
+  CivitaiModelUploadContextResponse,
+  CivitaiModelUploadJob,
+  CivitaiModelUploadMode,
+  CivitaiModelUploadRequest,
+} from '../../shared/civitaiUploadTypes.ts';
+import { CivitaiLoraSelectorDropdown } from './CivitaiLoraSelectorDropdown.tsx';
+import {
+  CivitaiModelDetailsFields,
+  type CivitaiUploadFormFieldsState,
+} from './CivitaiModelDetailsFields.tsx';
+import { CivitaiSampleImagePicker } from './CivitaiSampleImagePicker.tsx';
+import { CivitaiUploadProgressView } from './CivitaiUploadProgressView.tsx';
+import { CivitaiDraftsAndScheduledPanel } from './CivitaiDraftsAndScheduledPanel.tsx';
+import {
+  deriveDefaultModelName,
+  deriveDefaultVersionName,
+  getDefaultScheduleLocalValue,
+  localDateTimeToIso,
+  parseCommaList,
+} from './civitaiUploadHelpers.ts';
+
+type SectionSubTab = 'upload' | 'drafts';
+
+interface CivitaiModelUploaderSectionProps {
+  characters: CharacterProfile[];
+  onRefreshWorkspaceProfile?: () => void;
+}
+
+const INITIAL_FORM_FIELDS: CivitaiUploadFormFieldsState = {
+  existingCivitaiModelId: '',
+  modelName: '',
+  modelType: 'LORA',
+  modelDescription: '',
+  tagsText: '',
+  nsfw: false,
+  sfwOnly: false,
+  poi: false,
+  minor: false,
+  allowNoCredit: true,
+  allowCommercialUse: ['Image', 'RentCivit'],
+  allowDerivatives: true,
+  allowDifferentLicense: true,
+  versionName: 'v1.0',
+  baseModel: 'Krea 2',
+  versionDescription: '',
+  trainedWordsText: '',
+  stepsText: '',
+  clipSkipText: '',
+  confirmBaseModelAttestation: false,
+};
+
+/**
+ * Unified single-page Civitai Model & Version Uploader + Drafts & Scheduled Releases
+ * section embedded on the Civitai workspace tab.
+ */
+export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionProps> = ({
+  characters,
+  onRefreshWorkspaceProfile,
+}) => {
+  const [subTab, setSubTab] = useState<SectionSubTab>('upload');
+  const [context, setContext] = useState<CivitaiModelUploadContextResponse | null>(null);
+  const [drafts, setDrafts] = useState<CivitaiDraftModelItem[]>([]);
+  const [isLoadingContext, setIsLoadingContext] = useState(true);
+  const [isLoadingDrafts, setIsLoadingDrafts] = useState(true);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [draftsError, setDraftsError] = useState<string | null>(null);
+
+  // Upload form state
+  const [uploadMode, setUploadMode] = useState<CivitaiModelUploadMode>('new_model');
+  const [selectedLoraId, setSelectedLoraId] = useState<number | null>(null);
+  const [form, setForm] = useState<CivitaiUploadFormFieldsState>(INITIAL_FORM_FIELDS);
+  const [sampleImageIds, setSampleImageIds] = useState<number[]>([]);
+  const [samplePostTitle, setSamplePostTitle] = useState('');
+  const [sampleImageUploadMode, setSampleImageUploadMode] =
+    useState<CivitaiShareUploadMode>('jpeg_exif');
+  const [publishMode, setPublishMode] = useState<CivitaiModelPublishMode>('draft');
+  const [scheduleLocalValue, setScheduleLocalValue] = useState<string>(
+    getDefaultScheduleLocalValue
+  );
+
+  // Submission & live job state
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<CivitaiModelUploadJob | null>(null);
+
+  const loadUploadContext = useCallback(async () => {
+    setIsLoadingContext(true);
+    setContextError(null);
+    try {
+      const data = await api.getCivitaiModelUploadContext();
+      setContext(data);
+    } catch (err: any) {
+      setContextError(err?.message || 'Failed to load Civitai upload context.');
+    } finally {
+      setIsLoadingContext(false);
+    }
+  }, []);
+
+  const loadDrafts = useCallback(async () => {
+    setIsLoadingDrafts(true);
+    setDraftsError(null);
+    try {
+      const data = await api.listCivitaiDraftAndScheduledModels();
+      setDrafts(data.items);
+    } catch (err: any) {
+      setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+    } finally {
+      setIsLoadingDrafts(false);
+    }
+  }, []);
+
+  const reconnectActiveJob = useCallback(async () => {
+    try {
+      const res = await api.listCivitaiModelUploadJobs();
+      const running = res.items.find((j) => j.status === 'running' || j.status === 'queued');
+      if (running) {
+        setActiveJob(running);
+      }
+    } catch {
+      // Ignore reconnect errors on initial mount
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUploadContext();
+    void loadDrafts();
+    void reconnectActiveJob();
+  }, [loadUploadContext, loadDrafts, reconnectActiveJob]);
+
+  const selectedLora = useMemo<CivitaiLocalLoraUploadCandidate | null>(
+    () => context?.localLoras.find((item) => item.modelId === selectedLoraId) ?? null,
+    [context, selectedLoraId]
+  );
+
+  const patchForm = useCallback((patch: Partial<CivitaiUploadFormFieldsState>) => {
+    setForm((prev) => ({ ...prev, ...patch }));
+    setValidationError(null);
+  }, []);
+
+  // Auto-prefill model & version metadata when the user picks a local LoRA
+  const handleSelectLora = useCallback(
+    (lora: CivitaiLocalLoraUploadCandidate) => {
+      setSelectedLoraId(lora.modelId);
+      setSampleImageIds([]);
+      setSamplePostTitle('');
+      setValidationError(null);
+
+      const supportedBases = context?.baseModels ?? ['Krea 2'];
+      const matchedBase =
+        lora.baseModel && supportedBases.includes(lora.baseModel)
+          ? lora.baseModel
+          : supportedBases[0] || 'Krea 2';
+
+      const inferredModelName = deriveDefaultModelName(lora);
+      const inferredVersionName = deriveDefaultVersionName(lora);
+      const descriptionParts: string[] = [];
+      if (lora.linkedCharacter?.description?.trim()) {
+        descriptionParts.push(lora.linkedCharacter.description.trim());
+      }
+      if (lora.recommendedWeight !== null && Number.isFinite(lora.recommendedWeight)) {
+        descriptionParts.push(`Recommended weight: ${lora.recommendedWeight}`);
+      }
+
+      const tags: string[] = [];
+      if (lora.loraCategory?.trim()) tags.push(lora.loraCategory.trim().toLowerCase());
+      if (lora.linkedCharacter) tags.push('character');
+
+      setForm((prev) => ({
+        ...prev,
+        existingCivitaiModelId:
+          lora.isOwnCivitaiUpload && lora.civitaiId
+            ? String(lora.civitaiId)
+            : prev.existingCivitaiModelId,
+        modelName: inferredModelName,
+        modelDescription: descriptionParts.join('\n\n'),
+        tagsText: Array.from(new Set(tags)).join(', '),
+        versionName: inferredVersionName,
+        baseModel: matchedBase,
+        trainedWordsText: lora.triggerWords.join(', '),
+        confirmBaseModelAttestation: false,
+      }));
+    },
+    [context?.baseModels]
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setValidationError(null);
+
+    if (!selectedLora) {
+      setValidationError('Select a local LoRA file to upload.');
+      return;
+    }
+    if (!selectedLora.hasLocalFile) {
+      setValidationError('The selected LoRA file was not found on disk.');
+      return;
+    }
+    if (uploadMode === 'new_model' && !form.modelName.trim()) {
+      setValidationError('Enter a model name.');
+      return;
+    }
+    if (uploadMode === 'new_version' && !Number(form.existingCivitaiModelId)) {
+      setValidationError('Select an existing Civitai model (or enter its numeric Model ID).');
+      return;
+    }
+    if (!form.versionName.trim()) {
+      setValidationError('Enter a version name (e.g. v1.0).');
+      return;
+    }
+
+    const needsAttestation = (context?.attestationRequiredBaseModels ?? []).includes(
+      form.baseModel
+    );
+    if (needsAttestation && !form.confirmBaseModelAttestation) {
+      setValidationError(`Confirm the ${form.baseModel} training-rights attestation to continue.`);
+      return;
+    }
+
+    let scheduledIso: string | null = null;
+    if (publishMode === 'schedule') {
+      scheduledIso = localDateTimeToIso(scheduleLocalValue);
+      if (!scheduledIso || new Date(scheduledIso).getTime() <= Date.now()) {
+        setValidationError('Choose a future date and time for a scheduled release.');
+        return;
+      }
+    }
+
+    const stepsNum = form.stepsText.trim() ? Number(form.stepsText.trim()) : null;
+    const clipSkipNum = form.clipSkipText.trim() ? Number(form.clipSkipText.trim()) : null;
+
+    const payload: CivitaiModelUploadRequest = {
+      mode: uploadMode,
+      localModelId: selectedLora.modelId,
+      existingCivitaiModelId:
+        uploadMode === 'new_version' ? Number(form.existingCivitaiModelId) : null,
+      modelName: uploadMode === 'new_model' ? form.modelName.trim() : undefined,
+      modelType: uploadMode === 'new_model' ? form.modelType : undefined,
+      modelDescription:
+        uploadMode === 'new_model' ? form.modelDescription.trim() || null : undefined,
+      tags: uploadMode === 'new_model' ? parseCommaList(form.tagsText) : undefined,
+      nsfw: uploadMode === 'new_model' ? form.nsfw : undefined,
+      sfwOnly: uploadMode === 'new_model' ? form.sfwOnly : undefined,
+      poi: uploadMode === 'new_model' ? form.poi : undefined,
+      minor: uploadMode === 'new_model' ? form.minor : undefined,
+      allowNoCredit: uploadMode === 'new_model' ? form.allowNoCredit : undefined,
+      allowCommercialUse: uploadMode === 'new_model' ? form.allowCommercialUse : undefined,
+      allowDerivatives: uploadMode === 'new_model' ? form.allowDerivatives : undefined,
+      allowDifferentLicense: uploadMode === 'new_model' ? form.allowDifferentLicense : undefined,
+      versionName: form.versionName.trim(),
+      baseModel: form.baseModel,
+      versionDescription: form.versionDescription.trim() || null,
+      trainedWords: parseCommaList(form.trainedWordsText),
+      steps: stepsNum !== null && Number.isFinite(stepsNum) ? stepsNum : null,
+      clipSkip: clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null,
+      confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
+      sampleImageIds,
+      samplePostTitle: samplePostTitle.trim() || null,
+      sampleImageUploadMode,
+      publishMode,
+      scheduledAt: scheduledIso,
+    };
+
+    setIsSubmitting(true);
+    try {
+      const res = await api.startCivitaiModelUploadJob(payload);
+      setActiveJob(res.job);
+    } catch (err: any) {
+      setValidationError(err?.message || 'Failed to start Civitai upload.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetForNewUpload = () => {
+    setActiveJob(null);
+    setSelectedLoraId(null);
+    setForm(INITIAL_FORM_FIELDS);
+    setSampleImageIds([]);
+    setSamplePostTitle('');
+    setValidationError(null);
+    setScheduleLocalValue(getDefaultScheduleLocalValue());
+  };
+
+  const handleRefreshAll = () => {
+    void loadUploadContext();
+    void loadDrafts();
+  };
+
+  const handleUploadCompleted = useCallback(() => {
+    void loadUploadContext();
+    void loadDrafts();
+    onRefreshWorkspaceProfile?.();
+  }, [loadUploadContext, loadDrafts, onRefreshWorkspaceProfile]);
+
+  const submitButtonLabel =
+    publishMode === 'schedule'
+      ? 'Upload & Schedule Release'
+      : publishMode === 'publish'
+      ? 'Upload & Publish Now'
+      : 'Upload as Civitai Draft';
+
+  return (
+    <section className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+      {/* Section Header */}
+      <div className="px-5 py-3.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Upload className="w-4 h-4 text-indigo-400 shrink-0" />
+          <div>
+            <h3 className="text-sm font-display font-semibold text-zinc-100">
+              Model Uploader &amp; Releases
+            </h3>
+            <p className="text-[11px] text-zinc-400">
+              Upload local LoRAs as new models or versions, attach gallery samples, and manage drafts or scheduled releases.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex rounded-lg bg-zinc-950 border border-zinc-800 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSubTab('upload')}
+              className={`px-3 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                subTab === 'upload'
+                  ? 'bg-zinc-800 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Upload LoRA
+              {activeJob && (activeJob.status === 'running' || activeJob.status === 'queued')
+                ? ` (${activeJob.completedSteps}/${activeJob.totalSteps})`
+                : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('drafts')}
+              className={`px-3 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                subTab === 'drafts'
+                  ? 'bg-zinc-800 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Drafts &amp; Scheduled
+              <span className="ml-1 font-mono tabular-nums text-zinc-400">
+                ({drafts.length})
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={isLoadingContext || isLoadingDrafts}
+            onClick={handleRefreshAll}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 font-medium cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${
+                isLoadingContext || isLoadingDrafts ? 'animate-spin' : ''
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div className="p-5">
+        {subTab === 'drafts' ? (
+          <CivitaiDraftsAndScheduledPanel
+            items={drafts}
+            isLoading={isLoadingDrafts}
+            error={draftsError}
+            onRefresh={() => void loadDrafts()}
+            onActionSuccess={handleUploadCompleted}
+            onOpenUploader={() => setSubTab('upload')}
+          />
+        ) : activeJob ? (
+          <CivitaiUploadProgressView
+            job={activeJob}
+            onJobUpdated={setActiveJob}
+            onCompleted={handleUploadCompleted}
+            onStartNewUpload={handleResetForNewUpload}
+            onBackToForm={() => setActiveJob(null)}
+          />
+        ) : isLoadingContext && !context ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-zinc-400">
+            <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+            <span>Loading local LoRAs and Civitai models…</span>
+          </div>
+        ) : contextError && !context ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{contextError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadUploadContext()}
+              className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100 font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : context ? (
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+            {/* Top row: Upload Mode + Local LoRA Dropdown */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1.5">
+                  Upload Destination
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setUploadMode('new_model')}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                      uploadMode === 'new_model'
+                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    New Model
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setUploadMode('new_version')}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                      uploadMode === 'new_version'
+                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Add New Version
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1.5">
+                  Local LoRA File <span className="text-rose-400">*</span>
+                </label>
+                <CivitaiLoraSelectorDropdown
+                  loras={context.localLoras}
+                  selectedModelId={selectedLoraId}
+                  characters={characters}
+                  disabled={isSubmitting}
+                  onSelect={handleSelectLora}
+                />
+              </div>
+            </div>
+
+            {/* Model + Version Metadata */}
+            <CivitaiModelDetailsFields
+              mode={uploadMode}
+              form={form}
+              existingModels={context.existingModels}
+              baseModels={context.baseModels}
+              attestationRequiredBaseModels={context.attestationRequiredBaseModels}
+              commercialUseOptions={context.commercialUseOptions}
+              disabled={isSubmitting}
+              onPatch={patchForm}
+            />
+
+            {/* Character / LoRA Sample Image Picker */}
+            <div className="pt-3 border-t border-zinc-800/80">
+              <CivitaiSampleImagePicker
+                selectedLora={selectedLora}
+                selectedImageIds={sampleImageIds}
+                samplePostTitle={samplePostTitle}
+                sampleImageUploadMode={sampleImageUploadMode}
+                disabled={isSubmitting}
+                onChangeSelectedIds={setSampleImageIds}
+                onChangePostTitle={setSamplePostTitle}
+                onChangeUploadMode={setSampleImageUploadMode}
+              />
+            </div>
+
+            {/* Release Mode & Submit Footer */}
+            <div className="pt-4 border-t border-zinc-800/80 space-y-3">
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-300">Release Action</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => setPublishMode('draft')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        publishMode === 'draft'
+                          ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <FileArchive className="w-3.5 h-3.5" />
+                      <span>Save Draft</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => setPublishMode('schedule')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        publishMode === 'schedule'
+                          ? 'bg-amber-500/15 border-amber-500/60 text-amber-200 font-medium'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      <span>Schedule Release</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => setPublishMode('publish')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        publishMode === 'publish'
+                          ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-200 font-medium'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Publish Now</span>
+                    </button>
+
+                    {publishMode === 'schedule' && (
+                      <input
+                        type="datetime-local"
+                        disabled={isSubmitting}
+                        value={scheduleLocalValue}
+                        onChange={(e) => {
+                          setScheduleLocalValue(e.target.value);
+                          setValidationError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 focus:border-amber-500 focus:outline-none text-xs font-mono text-zinc-100"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting || !selectedLora || !selectedLora.hasLocalFile}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Upload className="w-4 h-4" />
+                  )}
+                  <span>{isSubmitting ? 'Starting Upload…' : submitButtonLabel}</span>
+                </button>
+              </div>
+
+              {validationError && (
+                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{validationError}</span>
+                </div>
+              )}
+            </div>
+          </form>
+        ) : null}
+      </div>
+    </section>
+  );
+};

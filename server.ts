@@ -25,6 +25,7 @@ async function startServer() {
       { systemRouter },
       { generationRouter },
       { presetsRouter },
+      { civitaiModelsRouter },
       { notifyWorkspaceDataChanged },
       viteInstance,
     ] = await Promise.all([
@@ -35,6 +36,7 @@ async function startServer() {
       import('./src/server/routes/systemRoutes.ts'),
       import('./src/server/routes/generationRoutes.ts'),
       import('./src/server/routes/presetsRoutes.ts'),
+      import('./src/server/routes/civitaiModelsRoutes.ts'),
       import('./src/server/services/comfyuiLiveMonitor.ts'),
       process.env.NODE_ENV !== 'production'
         ? import('vite').then(({ createServer: createViteServer }) =>
@@ -86,6 +88,7 @@ async function startServer() {
     innerApp.use('/api/characters', charactersRouter);
     innerApp.use('/api/generation', generationRouter);
     innerApp.use('/api/presets', presetsRouter);
+    innerApp.use('/api/civitai/models', civitaiModelsRouter);
     innerApp.use('/api', modelsAndWorkflowsRouter);
     innerApp.use('/api', systemRouter);
 

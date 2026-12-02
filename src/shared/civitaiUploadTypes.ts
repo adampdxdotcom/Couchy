@@ -1,0 +1,177 @@
+import type { CivitaiMyUploadModelItem, CivitaiShareUploadMode } from './apiTypes.ts';
+
+export type CivitaiModelUploadMode = 'new_model' | 'new_version';
+export type CivitaiModelPublishMode = 'draft' | 'schedule' | 'publish';
+
+export type CivitaiCommercialUseOption =
+  | 'None'
+  | 'Image'
+  | 'RentCivit'
+  | 'Rent'
+  | 'Sell';
+
+export type CivitaiUploadStepKey =
+  | 'model'
+  | 'version'
+  | 'file'
+  | 'images'
+  | 'finalize';
+
+export type CivitaiUploadStepStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'skipped'
+  | 'failed';
+
+export interface CivitaiUploadStepState {
+  key: CivitaiUploadStepKey;
+  label: string;
+  status: CivitaiUploadStepStatus;
+  detail: string | null;
+}
+
+export interface CivitaiLocalLoraUploadCandidate {
+  modelId: number;
+  name: string;
+  nickname: string | null;
+  filename: string;
+  loraCategory: string | null;
+  fileSize: number | null;
+  hasLocalFile: boolean;
+  baseModel: string | null;
+  triggerWords: string[];
+  recommendedWeight: number | null;
+  civitaiId: string | null;
+  civitaiVersionId: string | null;
+  civitaiUrl: string | null;
+  isOwnCivitaiUpload: boolean;
+  linkedCharacter: {
+    id: number;
+    name: string;
+    portraitImageId: number | null;
+    allowCivitaiShare: boolean;
+    description: string | null;
+  } | null;
+}
+
+export interface CivitaiDraftModelVersionSummary {
+  id: number;
+  name: string;
+  baseModel: string | null;
+  status: string;
+  publishedAt: string | null;
+  fileCount: number;
+  hasFiles: boolean;
+}
+
+export interface CivitaiDraftModelItem {
+  id: number;
+  name: string;
+  type: string;
+  status: string;
+  nsfw: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+  publishedAt: string | null;
+  url: string;
+  wizardUrl: string;
+  versions: CivitaiDraftModelVersionSummary[];
+}
+
+export interface CivitaiModelUploadContextResponse {
+  hasCivitaiKey: boolean;
+  localLoras: CivitaiLocalLoraUploadCandidate[];
+  existingModels: CivitaiMyUploadModelItem[];
+  baseModels: string[];
+  attestationRequiredBaseModels: string[];
+  commercialUseOptions: CivitaiCommercialUseOption[];
+}
+
+export interface CivitaiModelUploadRequest {
+  mode: CivitaiModelUploadMode;
+  localModelId: number;
+  /** Required when mode === 'new_version' */
+  existingCivitaiModelId?: number | null;
+  /** Required when mode === 'new_model' */
+  modelName?: string;
+  modelType?: 'LORA' | 'LoCon' | 'DoRA';
+  modelDescription?: string | null;
+  tags?: string[];
+  nsfw?: boolean;
+  poi?: boolean;
+  minor?: boolean;
+  sfwOnly?: boolean;
+  allowNoCredit?: boolean;
+  allowCommercialUse?: CivitaiCommercialUseOption[];
+  allowDerivatives?: boolean;
+  allowDifferentLicense?: boolean;
+  /** Version metadata (required in both new_model and new_version modes) */
+  versionName: string;
+  baseModel: string;
+  versionDescription?: string | null;
+  trainedWords?: string[];
+  steps?: number | null;
+  clipSkip?: number | null;
+  /** Optional base model training-rights attestation (required for MiniMax H3) */
+  confirmBaseModelAttestation?: boolean;
+  /** Optional local gallery image IDs (up to 20, ordered cover-first) */
+  sampleImageIds?: number[];
+  samplePostTitle?: string | null;
+  samplePostDetail?: string | null;
+  sampleImageUploadMode?: CivitaiShareUploadMode;
+  /** Release action */
+  publishMode: CivitaiModelPublishMode;
+  /** Required ISO timestamp in the future when publishMode === 'schedule' */
+  scheduledAt?: string | null;
+}
+
+export interface CivitaiModelUploadJobResult {
+  civitaiModelId: number;
+  civitaiVersionId: number;
+  civitaiPostId: number | null;
+  modelUrl: string;
+  wizardUrl: string;
+  postUrl: string | null;
+  publishMode: CivitaiModelPublishMode;
+  scheduledAt: string | null;
+  finalStatus: 'Draft' | 'Scheduled' | 'Published';
+  uploadedImageCount: number;
+  linkedLocalModelId: number;
+}
+
+export interface CivitaiModelUploadJob {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  mode: CivitaiModelUploadMode;
+  publishMode: CivitaiModelPublishMode;
+  localModelId: number;
+  localModelName: string;
+  createdAt: string;
+  updatedAt: string;
+  currentStepIndex: number;
+  totalSteps: number;
+  completedSteps: number;
+  steps: CivitaiUploadStepState[];
+  bytesUploaded: number;
+  totalBytes: number;
+  imagesUploaded: number;
+  totalImages: number;
+  scanStatus: 'idle' | 'pending' | 'scanned' | 'blocked' | 'timeout';
+  canRetry: boolean;
+  error: string | null;
+  /** Preserved remote IDs for safe resumption if a later step fails */
+  createdModelId: number | null;
+  createdVersionId: number | null;
+  createdPostId: number | null;
+  result: CivitaiModelUploadJobResult | null;
+}
+
+export interface CivitaiPublishActionRequest {
+  targetType: 'model' | 'version';
+  modelId: number;
+  versionId?: number | null;
+  versionIds?: number[];
+  action: 'publish' | 'schedule';
+  scheduledAt?: string | null;
+}

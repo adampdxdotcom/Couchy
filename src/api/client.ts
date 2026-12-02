@@ -38,8 +38,13 @@ import type {
 } from '../shared/types.ts';
 import type {
   CivitaiCommentRecord,
+  CivitaiDraftModelItem,
   CivitaiModelStatsSummary,
+  CivitaiModelUploadContextResponse,
+  CivitaiModelUploadJob,
+  CivitaiModelUploadRequest,
   CivitaiMyUploadModelItem,
+  CivitaiPublishActionRequest,
   CivitaiShareDraftRequest,
   CivitaiShareDraftResponse,
   CivitaiShareEligibilityResponse,
@@ -1047,5 +1052,42 @@ export const api = {
   getCivitaiUserProfile: (opts?: { refresh?: boolean }) =>
     requestJson<CivitaiUserProfileResponse>(
       opts?.refresh ? '/api/system/civitai-profile?refresh=1' : '/api/system/civitai-profile'
+    ),
+
+  getCivitaiModelUploadContext: () =>
+    requestJson<CivitaiModelUploadContextResponse>('/api/civitai/models/upload-context'),
+
+  listCivitaiDraftAndScheduledModels: () =>
+    requestJson<{ hasCivitaiKey: boolean; items: CivitaiDraftModelItem[] }>(
+      '/api/civitai/models/drafts'
+    ),
+
+  listCivitaiModelUploadJobs: () =>
+    requestJson<{ items: CivitaiModelUploadJob[] }>('/api/civitai/models/upload-jobs'),
+
+  startCivitaiModelUploadJob: (payload: CivitaiModelUploadRequest) =>
+    requestJson<{ job: CivitaiModelUploadJob }>('/api/civitai/models/upload-jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getCivitaiModelUploadJob: (jobId: string) =>
+    requestJson<{ job: CivitaiModelUploadJob }>(
+      `/api/civitai/models/upload-jobs/${encodeURIComponent(jobId)}`
+    ),
+
+  retryCivitaiModelUploadJob: (jobId: string) =>
+    requestJson<{ job: CivitaiModelUploadJob }>(
+      `/api/civitai/models/upload-jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: 'POST' }
+    ),
+
+  publishOrRescheduleCivitaiModel: (payload: CivitaiPublishActionRequest) =>
+    requestJson<{ status: 'Scheduled' | 'Published'; publishedAt: string; url: string }>(
+      '/api/civitai/models/publish-action',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
     ),
 };
