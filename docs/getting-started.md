@@ -15,6 +15,6 @@ Couchy bridges raw ComfyUI output folders and an organized creative studio—let
 
 The sticky top bar spans every workspace:
 
-- **6 Workspaces**: **Gallery**, **Characters**, **Generation Studio**, **LoRAs & Models**, **Workflow**, and **System** (collapsing into a drawer on mobile).
+- **Workspaces**: **Gallery**, **Characters**, **Generation Studio**, **LoRAs & Models**, **Workflow**, **System**, plus **Civitai** when `CIVITAI_API_KEY` is configured (collapsing into a drawer on mobile).
 - **Live Status Pill**: Displays live ComfyUI generation percentage, current step progress, active running/queued counts, brief action toasts, and—when ComfyUI is idle—a persistent amber **Civitai Activity** indicator whenever shared posts receive new likes/reactions or comments (see [Civitai Integration](./civitai-integration.md)).
 - **Status & Message Center Dropdown**: Click the status pill to inspect ComfyUI and Local LLM connectivity, jump to or mark seen any **Civitai Activity** alerts, and review the **Last 10 Messages** log (with one-click **Clear**).

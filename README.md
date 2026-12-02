@@ -34,7 +34,7 @@ Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read 
 | [Gallery, Inspector & Series Stacks](./docs/gallery-and-inspector.md) | Filters, bulk curation, Iterative Stacks vs. Multi-Shot Sets, chronological arrow nav, Loupe & Split Compare |
 | [Characters & Generation Studio](./docs/characters-and-studio.md) | Character roster, portrait framing, portrait analysis, Assisted Identification & batch studio |
 | [LoRAs, Models, Presets & Downloader](./docs/loras-models-and-downloader.md) | LoRA & Base Model explorers, LoRA Presets, metadata enrichment, Civitai/HF downloader & Early Access |
-| [Civitai Integration](./docs/civitai-integration.md) | `Civitai Activity Notifications` switch, draft sharing, pulled post & LoRA stats/comments, auto-match & manual linking |
+| [Civitai Integration](./docs/civitai-integration.md) | Civitai workspace tab (LoRA uploader, **Edit Existing**, drafts/scheduling, uploaded model performance & D/W/M/Y trends), draft sharing, activity sync & manual linking |
 | [Workflows & System Administration](./docs/workflows-and-system.md) | Structured Krea 2 Node Editor, validation tests, System & export metadata switches & all 8 System tabs |
 | [Keyboard Shortcuts & Hotkeys](./docs/keyboard-shortcuts.md) | Inspector, Gallery, and Quick Gen Box hotkeys |
 | [Troubleshooting](./docs/troubleshooting.md) | Common runtime issues such as missing live render progress percentages after restarting ComfyUI & Couchy |
@@ -99,7 +99,7 @@ Open `http://localhost:9980` in your browser (or inspect logs with `docker compo
 | `BACKUP_PATH` | `/app/data/backups` | SQLite backup snapshots directory |
 | `LOGS_DIR` | `/app/data/logs` | Rotating server logs (`couchy.log`, 5 MB &times; 2) |
 | `DOWNLOADS_DIR` | `/downloads` | Target directory for downloaded models |
-| `CIVITAI_API_KEY` | *(Optional)* | Civitai API token for search, metadata, downloads, private draft sharing, and activity sync |
+| `CIVITAI_API_KEY` | *(Optional)* | Civitai API token for search, metadata, downloads, draft sharing, model uploading/editing, and performance/activity sync |
 | `HF_API_TOKEN` | *(Optional)* | Hugging Face token for gated downloads |
 
 ---

@@ -1,6 +1,6 @@
 # Civitai Integration
 
-Couchy connects to both **`civitai.com`** and **`civitai.red`** using a hybrid of Civitai's public/authenticated REST APIs and **Civitai MCP** (`whoami`, `upload_image`, `create_post`, and `list_comments`). All API requests run server-side using your optional `CIVITAI_API_KEY` in `.env`—your key is never sent to the browser.
+Couchy connects to both **`civitai.com`** and **`civitai.red`** using a hybrid of Civitai's public/authenticated REST APIs, **Civitai MCP** (`whoami`, `upload_image`, `create_post`, and `list_comments`), and Civitai's authenticated **tRPC** / multipart upload endpoints for model releases and editing. All API requests run server-side using your optional `CIVITAI_API_KEY` in `.env`—your key is never sent to the browser.
 
 ## The On / Off Switch (`Civitai Activity Notifications`)
 
@@ -38,8 +38,30 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Privacy & Read-Only Safety Guardrails
+## Civitai Workspace Tab (Uploader, Editing & Performance)
 
-- **Draft-Only Posting**: **Share to Civitai** always creates private drafts (`publish: false`)—Couchy never publishes posts, replies to comments, or modifies remote Civitai models.
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with three sections:
+
+### 1. Creator Profile Card
+Displays your connected Civitai account summary—avatar, cover banner, bio, social links, equipped badges, leaderboard ranks, and creator-wide totals (uploaded models, followers, downloads, reactions, generations, and Buzz tipped)—with a **Refresh** button and direct links to edit your profile on Civitai.
+
+### 2. Model Uploader & Releases
+Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and `Drafts & Scheduled` sub-tabs). Third-party Civitai LoRAs downloaded from other creators are automatically excluded from the local LoRA picker.
+
+- **Upload Destination (`New Model` | `Add Version` | `Edit Existing`)**:
+  - **New Model**: Choose an unuploaded local LoRA (auto-prefilled with linked character details, base model, and trigger words), fill out model metadata, tags, content flags, licensing, and version settings, optionally attach up to 20 ordered sample images from the linked character's gallery with a rich-text **Post** editor (headings, formatting, lists, alignment, links, colors, and code blocks), and choose **Save Draft**, **Schedule Release**, or **Publish Now**. Runs a live 5-step pipeline (`model` &rarr; `version` &rarr; multipart `.safetensors` upload &rarr; sample images &amp; scan check &rarr; finalize) with resumable retry on error without duplicating remote drafts.
+  - **Add Version**: Upload a new local `.safetensors` version and sample post onto one of your existing Civitai models.
+  - **Edit Existing**: Pick any of your **Draft**, **Scheduled**, or **Published** Civitai models and versions (or click **Edit** on a card in **Drafts & Scheduled**) to load its live metadata and attached showcase post into the same workspace. Update model details, version metadata, and rich-text **Post** title/content, and optionally **append new local gallery sample images** to the showcase post (picking from the linked character or any character gallery). Saving preserves the model's current publish status; destructive actions (deleting models or posts, swapping `.safetensors` files, or removing/reordering existing images) remain restricted with direct **Open on Civitai** links.
+- **Drafts & Scheduled**: Lists your Draft models, Scheduled models, and Published models with Draft/Scheduled versions—offering inline **Edit**, **Schedule / Reschedule**, **Publish Now**, and direct Civitai Wizard links.
+
+### 3. My Uploaded Models (Two-Column Performance Dashboard)
+- **Left Column (Uploaded Models Gallery)**: Displays **all models uploaded to your Civitai account** (both character-linked and standalone models), searchable and ordered by downloads, model thumbs-up, and photo reactions.
+- **Right Column (Detailed Stats, D/W/M/Y Trends & Versions)**: Selecting a model shows separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Buzz Tipped**, **Generations**, and a per-version breakdown table.
+- **Local Historical Trend Chart (`D` / `W` / `M` / `Y`)**: Because Civitai does not expose day-by-day historical time-series data, Couchy records deduplicated snapshots locally in SQLite (`civitai_model_metric_snapshots`) whenever you refresh stats or during the 15-minute background sync—powering toggleable **Growth (+)** and **Total** charts across **Downloads**, **Model Thumbs Up**, and **Photo Reactions**.
+
+## Privacy & Safety Guardrails
+
+- **Draft-Only Image Sharing**: **Share to Civitai** from the Image Inspector always creates private drafts (`publish: false`)—Couchy never auto-publishes Inspector shares or replies to comments.
+- **Non-Destructive Model Management**: **Model Uploader & Releases** only performs explicit user-initiated uploads, metadata/post edits, additive sample image appends, and publish/schedule actions. Couchy never deletes models, versions, posts, or images, and never overwrites uploaded weight files—directing you to Civitai for those actions.
 - **Strict Opt-In Sharing**: Per-character **`Share on CivitAI`** toggles and **Share 0-Character Images (Civitai)** in **System** default to **Off**.
-- **Public vs. Keyed Features**: Public REST lookups (linking by public URL/Version ID and refreshing public model stats) work without an API key; private draft uploads, MCP comment threads, `whoami`, and **My Civitai Uploads** require `CIVITAI_API_KEY`.
+- **Public vs. Keyed Features**: Public REST lookups (linking by public URL/Version ID and refreshing public model stats) work without an API key; private draft uploads, MCP comment threads, `whoami`, the **Civitai** workspace tab (uploader, editing, drafts, and performance tracking), and **My Civitai Uploads** require `CIVITAI_API_KEY`.
