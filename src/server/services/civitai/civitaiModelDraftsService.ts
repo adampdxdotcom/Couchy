@@ -186,9 +186,10 @@ export async function getCivitaiModelUploadContext(
     .prepare(
       `SELECT
          m.id, m.name, m.nickname, m.filename, m.lora_category, m.file_path,
-         m.download_file_path, m.file_size, m.base_model, m.trigger_word,
+         m.download_file_path, m.download_url, m.file_size, m.base_model, m.trigger_word,
          m.recommended_weight, m.default_model_strength, m.civitai_id,
-         m.civitai_version_id, m.civitai_url, COALESCE(m.is_own_civitai_upload, 0) AS is_own_civitai_upload
+         m.civitai_version_id, m.civitai_url, m.civitai_creator_username,
+         COALESCE(m.is_own_civitai_upload, 0) AS is_own_civitai_upload
        FROM models m
        WHERE LOWER(COALESCE(m.model_type, '')) = 'lora'
          AND COALESCE(m.is_hidden, 0) = 0
@@ -202,6 +203,7 @@ export async function getCivitaiModelUploadContext(
     lora_category: string | null;
     file_path: string | null;
     download_file_path: string | null;
+    download_url: string | null;
     file_size: number | null;
     base_model: string | null;
     trigger_word: string | null;
@@ -210,6 +212,7 @@ export async function getCivitaiModelUploadContext(
     civitai_id: string | null;
     civitai_version_id: string | null;
     civitai_url: string | null;
+    civitai_creator_username: string | null;
     is_own_civitai_upload: number;
   }>;
 
@@ -247,7 +250,24 @@ export async function getCivitaiModelUploadContext(
     }
   }
 
-  const localLoras: CivitaiLocalLoraUploadCandidate[] = loraRows.map((row) => {
+  // Exclude third-party Civitai models downloaded from other creators; only retain
+  // unuploaded local LoRAs and LoRAs associated with the user's own Civitai account.
+  const eligibleLoraRows = loraRows.filter((row) => {
+    const isOwnUpload = Boolean(row.is_own_civitai_upload);
+    if (isOwnUpload) return true;
+    const hasCivitaiDownloadUrl =
+      typeof row.download_url === 'string' && /civitai\.(com|red)/i.test(row.download_url);
+    const hasCivitaiAssociation = Boolean(
+      (row.civitai_id && row.civitai_id.trim()) ||
+        (row.civitai_version_id && row.civitai_version_id.trim()) ||
+        (row.civitai_url && row.civitai_url.trim()) ||
+        (row.civitai_creator_username && row.civitai_creator_username.trim()) ||
+        hasCivitaiDownloadUrl
+    );
+    return !hasCivitaiAssociation;
+  });
+
+  const localLoras: CivitaiLocalLoraUploadCandidate[] = eligibleLoraRows.map((row) => {
     const fileInfo = resolveConfinedLocalModelPath(
       row.file_path,
       row.download_file_path,

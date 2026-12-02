@@ -81,6 +81,13 @@ export function deriveDefaultVersionName(lora: CivitaiLocalLoraUploadCandidate):
   return 'v1.0';
 }
 
+/** Returns true if a local LoRA already has a Civitai model/version association. */
+export function isLoraAlreadyOnCivitai(lora: CivitaiLocalLoraUploadCandidate): boolean {
+  return Boolean(
+    lora.isOwnCivitaiUpload || lora.civitaiId || lora.civitaiVersionId || lora.civitaiUrl
+  );
+}
+
 /** Resolves the best portrait image URL and crop metadata for a local LoRA candidate. */
 export function resolveLoraPortrait(
   lora: CivitaiLocalLoraUploadCandidate,
@@ -88,17 +95,17 @@ export function resolveLoraPortrait(
 ): { src: string | null; crop: CharacterProfile['portraitCrop'] } {
   const linkedId = lora.linkedCharacter?.id ?? null;
   const profile = linkedId !== null ? charactersById.get(linkedId) : undefined;
-  const portraitImageId = lora.linkedCharacter?.portraitImageId ?? profile?.portraitImageId ?? null;
-  if (portraitImageId) {
-    return {
-      src: `/api/images/${portraitImageId}/thumb`,
-      crop: profile?.portraitCrop ?? null,
-    };
-  }
   if (profile?.portraitThumbnailUrl) {
     return {
       src: profile.portraitThumbnailUrl,
       crop: profile.portraitCrop ?? null,
+    };
+  }
+  const portraitImageId = lora.linkedCharacter?.portraitImageId ?? profile?.portraitImageId ?? null;
+  if (portraitImageId) {
+    return {
+      src: `/api/images/${portraitImageId}/thumbnail`,
+      crop: profile?.portraitCrop ?? null,
     };
   }
   return { src: null, crop: null };

@@ -6,8 +6,6 @@ import type { CivitaiShareUploadMode } from '../../shared/apiTypes.ts';
 import type { CivitaiLocalLoraUploadCandidate } from '../../shared/civitaiUploadTypes.ts';
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
 
-type ImageSourceScope = 'character' | 'lora' | 'favorites' | 'all';
-
 const MAX_SAMPLE_IMAGES = 20;
 const PAGE_SIZE = 30;
 
@@ -23,8 +21,8 @@ interface CivitaiSampleImagePickerProps {
 }
 
 /**
- * Lets the user choose up to 20 ordered sample images (cover-first) from the selected
- * LoRA's linked character gallery, LoRA gallery, favorites, or recent workspace images.
+ * Lets the user choose up to 20 ordered sample images (cover-first) strictly from
+ * the selected LoRA's linked character gallery; stays empty when no character is selected.
  */
 export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> = ({
   selectedLora,
@@ -36,67 +34,56 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
   onChangePostTitle,
   onChangeUploadMode,
 }) => {
-  const hasCharacter = Boolean(selectedLora?.linkedCharacter?.id);
-  const hasLoraFilename = Boolean(selectedLora?.filename);
+  const linkedCharacter = selectedLora?.linkedCharacter ?? null;
+  const characterId = linkedCharacter?.id ?? null;
 
-  const [scope, setScope] = useState<ImageSourceScope>(
-    hasCharacter ? 'character' : hasLoraFilename ? 'lora' : 'all'
-  );
   const [images, setImages] = useState<ImageRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Switch default gallery scope whenever a different LoRA is chosen
-  useEffect(() => {
-    if (selectedLora?.linkedCharacter?.id) {
-      setScope('character');
-    } else if (selectedLora?.filename) {
-      setScope('lora');
-    } else {
-      setScope('all');
-    }
-  }, [selectedLora?.modelId, selectedLora?.linkedCharacter?.id, selectedLora?.filename]);
-
-  const fetchGalleryPage = useCallback(
-    async (targetPage: number, append: boolean, signal?: AbortSignal) => {
+  const fetchCharacterPage = useCallback(
+    async (targetCharId: number, targetPage: number, append: boolean, signal?: AbortSignal) => {
       setIsLoading(true);
       setError(null);
       try {
-        const filters: Partial<typeof INITIAL_FILTERS> & { page: number; pageSize: number } = {
-          ...INITIAL_FILTERS,
-          page: targetPage,
-          pageSize: PAGE_SIZE,
-        };
-
-        if (scope === 'character' && selectedLora?.linkedCharacter?.id) {
-          filters.characterIds = [selectedLora.linkedCharacter.id];
-        } else if (scope === 'lora' && selectedLora?.filename) {
-          filters.loras = [selectedLora.filename];
-        } else if (scope === 'favorites') {
-          filters.favoritesOnly = true;
-        }
-
-        const res = await api.queryImages(filters, { signal });
+        const res = await api.queryImages(
+          {
+            ...INITIAL_FILTERS,
+            characterIds: [targetCharId],
+            page: targetPage,
+            pageSize: PAGE_SIZE,
+          },
+          { signal }
+        );
         setImages((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
         setPage(targetPage);
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
-        setError(err?.message || 'Failed to load gallery images.');
+        setError(err?.message || 'Failed to load character gallery images.');
       } finally {
         setIsLoading(false);
       }
     },
-    [scope, selectedLora?.linkedCharacter?.id, selectedLora?.filename]
+    []
   );
 
   useEffect(() => {
+    if (!characterId) {
+      setImages([]);
+      setTotal(0);
+      setPage(1);
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
-    void fetchGalleryPage(1, false, controller.signal);
+    void fetchCharacterPage(characterId, 1, false, controller.signal);
     return () => controller.abort();
-  }, [fetchGalleryPage]);
+  }, [characterId, fetchCharacterPage]);
 
   const toggleImage = (imageId: number) => {
     if (disabled) return;
@@ -117,51 +104,21 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
     onChangeSelectedIds(next);
   };
 
-  const availableScopes: { id: ImageSourceScope; label: string; enabled: boolean }[] = [
-    {
-      id: 'character',
-      label: selectedLora?.linkedCharacter?.name
-        ? `${selectedLora.linkedCharacter.name} Gallery`
-        : 'Character Gallery',
-      enabled: hasCharacter,
-    },
-    { id: 'lora', label: 'Uses This LoRA', enabled: hasLoraFilename },
-    { id: 'favorites', label: 'Favorites', enabled: true },
-    { id: 'all', label: 'All Gallery', enabled: true },
-  ];
-
   return (
     <div className="space-y-3">
-      {/* Header & scope switch */}
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ImageIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="text-xs font-medium text-zinc-200">
             Sample Images for Initial Post
           </span>
+          {linkedCharacter && (
+            <span className="text-[11px] text-zinc-400">· {linkedCharacter.name}</span>
+          )}
           <span className="font-mono tabular-nums text-[11px] text-zinc-400">
             {selectedImageIds.length} / {MAX_SAMPLE_IMAGES}
           </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {availableScopes
-            .filter((item) => item.enabled)
-            .map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                disabled={disabled}
-                onClick={() => setScope(item.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
-                  scope === item.id
-                    ? 'bg-zinc-800 text-zinc-100 font-medium border border-zinc-700'
-                    : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
         </div>
       </div>
 
@@ -189,7 +146,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
                 className="relative group w-16 shrink-0 rounded-lg overflow-hidden border border-zinc-700 bg-zinc-900"
               >
                 <img
-                  src={`/api/images/${imgId}/thumb`}
+                  src={`/api/images/${imgId}/thumbnail`}
                   alt={`Sample #${idx + 1}`}
                   className="w-16 h-20 object-cover block"
                 />
@@ -280,19 +237,28 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
         </div>
       )}
 
-      {/* Gallery thumbnail grid */}
-      {error ? (
+      {/* Character-only gallery grid */}
+      {!selectedLora ? (
+        <div className="py-6 px-4 text-center rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-500">
+          Select a LoRA linked to a character to browse their sample images.
+        </div>
+      ) : !characterId ? (
+        <div className="py-6 px-4 text-center rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-500">
+          This LoRA is not linked to a character. Link it to a character to choose sample images here, or upload without sample images.
+        </div>
+      ) : error ? (
         <div className="px-3 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200">
           {error}
         </div>
       ) : isLoading && images.length === 0 ? (
         <div className="flex items-center justify-center gap-2 py-8 rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-400">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>Loading gallery thumbnails…</span>
+          <span>Loading {linkedCharacter?.name} gallery…</span>
         </div>
       ) : images.length === 0 ? (
         <div className="py-6 px-4 text-center rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-500">
-          No images found in this view. Try switching to <strong className="text-zinc-300 font-medium">All Gallery</strong> or upload without sample images first.
+          No gallery images are associated with{' '}
+          <strong className="text-zinc-300 font-medium">{linkedCharacter?.name}</strong> yet.
         </div>
       ) : (
         <div className="space-y-2">
@@ -315,7 +281,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
                   } ${atLimit ? 'opacity-40' : ''}`}
                 >
                   <img
-                    src={`/api/images/${img.id}/thumb`}
+                    src={img.thumbnailUrl || `/api/images/${img.id}/thumbnail`}
                     alt={img.filename}
                     loading="lazy"
                     className="w-full h-full object-cover"
@@ -338,7 +304,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
               <button
                 type="button"
                 disabled={isLoading || disabled}
-                onClick={() => void fetchGalleryPage(page + 1, true)}
+                onClick={() => void fetchCharacterPage(characterId, page + 1, true)}
                 className="px-2.5 py-1 rounded-md bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? 'Loading…' : 'Load More'}

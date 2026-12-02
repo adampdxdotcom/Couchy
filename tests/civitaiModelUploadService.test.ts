@@ -180,6 +180,24 @@ describe('Civitai model upload security & context helpers', () => {
       return jsonRes({}, 404);
     };
 
+    // Insert a third-party Civitai LoRA (must be excluded) and an own Civitai LoRA (must be retained)
+    const thirdPartyId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO models (name, filename, model_type, civitai_id, civitai_url, civitai_creator_username, is_own_civitai_upload)
+           VALUES ('Third Party LoRA', 'third_party.safetensors', 'lora', '999001', 'https://civitai.com/models/999001', 'someone_else', 0)`
+        )
+        .run().lastInsertRowid
+    );
+    const ownUploadedId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO models (name, filename, model_type, civitai_id, civitai_url, is_own_civitai_upload)
+           VALUES ('My Existing LoRA', 'my_existing.safetensors', 'lora', '888001', 'https://civitai.com/models/888001', 1)`
+        )
+        .run().lastInsertRowid
+    );
+
     const uploadCtx = await getCivitaiModelUploadContext({
       apiKey: 'test-key',
       allowedModelRoots: [modelsRootDir],
@@ -196,6 +214,17 @@ describe('Civitai model upload security & context helpers', () => {
     const escaped = uploadCtx.localLoras.find((l) => l.modelId === outsideLocalModelId);
     assert.ok(escaped);
     assert.equal(escaped.hasLocalFile, false);
+
+    assert.equal(
+      uploadCtx.localLoras.some((l) => l.modelId === thirdPartyId),
+      false,
+      'Third-party Civitai LoRAs must be excluded'
+    );
+    assert.equal(
+      uploadCtx.localLoras.some((l) => l.modelId === ownUploadedId),
+      true,
+      'Own Civitai-uploaded LoRAs should remain available for version context'
+    );
 
     const drafts = await listCivitaiDraftAndScheduledModels({
       apiKey: 'test-key',

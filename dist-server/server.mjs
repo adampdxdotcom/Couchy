@@ -27479,9 +27479,10 @@ async function getCivitaiModelUploadContext(deps) {
   const loraRows = db.prepare(
     `SELECT
          m.id, m.name, m.nickname, m.filename, m.lora_category, m.file_path,
-         m.download_file_path, m.file_size, m.base_model, m.trigger_word,
+         m.download_file_path, m.download_url, m.file_size, m.base_model, m.trigger_word,
          m.recommended_weight, m.default_model_strength, m.civitai_id,
-         m.civitai_version_id, m.civitai_url, COALESCE(m.is_own_civitai_upload, 0) AS is_own_civitai_upload
+         m.civitai_version_id, m.civitai_url, m.civitai_creator_username,
+         COALESCE(m.is_own_civitai_upload, 0) AS is_own_civitai_upload
        FROM models m
        WHERE LOWER(COALESCE(m.model_type, '')) = 'lora'
          AND COALESCE(m.is_hidden, 0) = 0
@@ -27508,7 +27509,16 @@ async function getCivitaiModelUploadContext(deps) {
       linkByFilename.set(baseKey, link);
     }
   }
-  const localLoras = loraRows.map((row) => {
+  const eligibleLoraRows = loraRows.filter((row) => {
+    const isOwnUpload = Boolean(row.is_own_civitai_upload);
+    if (isOwnUpload) return true;
+    const hasCivitaiDownloadUrl = typeof row.download_url === "string" && /civitai\.(com|red)/i.test(row.download_url);
+    const hasCivitaiAssociation = Boolean(
+      row.civitai_id && row.civitai_id.trim() || row.civitai_version_id && row.civitai_version_id.trim() || row.civitai_url && row.civitai_url.trim() || row.civitai_creator_username && row.civitai_creator_username.trim() || hasCivitaiDownloadUrl
+    );
+    return !hasCivitaiAssociation;
+  });
+  const localLoras = eligibleLoraRows.map((row) => {
     const fileInfo = resolveConfinedLocalModelPath(
       row.file_path,
       row.download_file_path,

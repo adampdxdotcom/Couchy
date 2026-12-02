@@ -32,6 +32,7 @@ import {
   deriveDefaultModelName,
   deriveDefaultVersionName,
   getDefaultScheduleLocalValue,
+  isLoraAlreadyOnCivitai,
   localDateTimeToIso,
   parseCommaList,
 } from './civitaiUploadHelpers.ts';
@@ -144,10 +145,28 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     void reconnectActiveJob();
   }, [loadUploadContext, loadDrafts, reconnectActiveJob]);
 
+  // In New Model mode, only allow LoRAs that are not already on Civitai.
+  // Third-party Civitai LoRAs are already excluded by the backend context endpoint.
+  const availableLoras = useMemo<CivitaiLocalLoraUploadCandidate[]>(() => {
+    const all = context?.localLoras ?? [];
+    if (uploadMode === 'new_model') {
+      return all.filter((item) => !isLoraAlreadyOnCivitai(item));
+    }
+    return all;
+  }, [context, uploadMode]);
+
   const selectedLora = useMemo<CivitaiLocalLoraUploadCandidate | null>(
-    () => context?.localLoras.find((item) => item.modelId === selectedLoraId) ?? null,
-    [context, selectedLoraId]
+    () => availableLoras.find((item) => item.modelId === selectedLoraId) ?? null,
+    [availableLoras, selectedLoraId]
   );
+
+  // Clear selection if switching uploadMode makes the currently selected LoRA ineligible
+  useEffect(() => {
+    if (selectedLoraId !== null && !availableLoras.some((item) => item.modelId === selectedLoraId)) {
+      setSelectedLoraId(null);
+      setSampleImageIds([]);
+    }
+  }, [availableLoras, selectedLoraId]);
 
   const patchForm = useCallback((patch: Partial<CivitaiUploadFormFieldsState>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -459,7 +478,8 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   Local LoRA File <span className="text-rose-400">*</span>
                 </label>
                 <CivitaiLoraSelectorDropdown
-                  loras={context.localLoras}
+                  loras={availableLoras}
+                  uploadMode={uploadMode}
                   selectedModelId={selectedLoraId}
                   characters={characters}
                   disabled={isSubmitting}
