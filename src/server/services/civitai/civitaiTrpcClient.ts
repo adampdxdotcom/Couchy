@@ -245,6 +245,7 @@ export class CivitaiTrpcClient {
           try {
             const putRes = await this.fetchFn(partUrl, {
               method: 'PUT',
+              headers: { 'Content-Type': 'application/octet-stream' },
               body: slice,
             });
             if (!putRes.ok) {
@@ -294,6 +295,7 @@ export class CivitaiTrpcClient {
       body: JSON.stringify({
         bucket,
         key,
+        type: 'model',
         uploadId,
         parts: completedParts,
         backend,
@@ -308,7 +310,11 @@ export class CivitaiTrpcClient {
       throw new CivitaiTrpcError(String(msg), completeRes.status);
     }
 
-    const resolvedUrl =
+    // Civitai's own multipart-upload client uses the first presigned part URL stripped of
+    // its query string because Backblaze B2's CompleteMultipartUpload Location can omit the
+    // protocol (or return null on idempotent retries), which fails modelFile.create's z.url().
+    const unsignedPartUrl = sortedParts[0]?.url ? sortedParts[0].url.split('?')[0] : null;
+    const rawCompleteUrl =
       typeof completePayload === 'string'
         ? completePayload
         : typeof completePayload?.Location === 'string'
@@ -317,8 +323,24 @@ export class CivitaiTrpcClient {
         ? completePayload.url
         : null;
 
+    const isValidHttpsUrl = (candidate: string | null): candidate is string => {
+      if (!candidate || /\s/.test(candidate)) return false;
+      try {
+        const parsed = new URL(candidate);
+        return parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    };
+
+    const resolvedUrl = isValidHttpsUrl(rawCompleteUrl)
+      ? rawCompleteUrl
+      : isValidHttpsUrl(unsignedPartUrl)
+      ? unsignedPartUrl
+      : null;
+
     if (!resolvedUrl) {
-      throw new CivitaiTrpcError('Civitai upload completion did not return a file URL.', 502);
+      throw new CivitaiTrpcError('Civitai upload completion did not yield a valid HTTPS file URL.', 502);
     }
 
     return {

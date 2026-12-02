@@ -271,17 +271,24 @@ describe('Civitai 5-step model & version upload job pipeline', () => {
           backend: 'b2',
           chunkSize: 2048,
           urls: [
-            { partNumber: 1, url: 'https://s3.us-west-004.backblazeb2.com/civitai-b2/part-1' },
-            { partNumber: 2, url: 'https://s3.us-west-004.backblazeb2.com/civitai-b2/part-2' },
+            {
+              partNumber: 1,
+              url: 'https://s3.us-west-004.backblazeb2.com/civitai-b2/model/1/aria_krea2.safetensors?partNumber=1&X-Amz-Signature=sig1',
+            },
+            {
+              partNumber: 2,
+              url: 'https://s3.us-west-004.backblazeb2.com/civitai-b2/model/1/aria_krea2.safetensors?partNumber=2&X-Amz-Signature=sig2',
+            },
           ],
         });
       }
       if (url.startsWith('https://s3.us-west-004.backblazeb2.com/')) {
-        const partNum = url.endsWith('part-1') ? '1' : '2';
+        const partNum = url.includes('partNumber=1') ? '1' : '2';
         return new Response('', { status: 200, headers: { ETag: `"etag-${partNum}"` } });
       }
       if (url === 'https://civitai.com/api/upload/complete') {
-        return jsonRes('https://s3.us-west-004.backblazeb2.com/civitai-b2/model/1/aria_krea2.safetensors');
+        // Simulate Backblaze B2 returning a protocol-less Location string
+        return jsonRes('civitai-b2/model/1/aria_krea2.safetensors');
       }
       if (url.endsWith('/api/trpc/modelFile.create')) {
         return jsonRes({ result: { data: { json: { id: 9300 } } } });
@@ -371,6 +378,14 @@ describe('Civitai 5-step model & version upload job pipeline', () => {
     assert.equal(finalJob.result?.civitaiModelId, 9100);
     assert.equal(finalJob.result?.civitaiVersionId, 9200);
     assert.equal(finalJob.result?.civitaiPostId, 9400);
+
+    // Verify modelFile.create received a valid HTTPS URL (falling back from B2's protocol-less Location)
+    const fileCreateCall = calls.find((c) => c.url.endsWith('/api/trpc/modelFile.create'));
+    assert.ok(fileCreateCall);
+    assert.equal(
+      fileCreateCall.body.json.url,
+      'https://s3.us-west-004.backblazeb2.com/civitai-b2/model/1/aria_krea2.safetensors'
+    );
 
     // Verify SuperJSON Date metadata was sent on model.publish for scheduled release
     const publishCall = calls.find((c) => c.url.endsWith('/api/trpc/model.publish'));

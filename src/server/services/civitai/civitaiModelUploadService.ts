@@ -9,7 +9,11 @@ import {
   CivitaiPayloadTooLargeError,
   type CivitaiMcpClientDeps,
 } from './civitaiMcpClient.ts';
-import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
+import {
+  CivitaiTrpcClient,
+  type CivitaiTrpcClientDeps,
+  type MultipartUploadResult,
+} from './civitaiTrpcClient.ts';
 import {
   CIVITAI_ATTESTATION_BASE_MODELS,
   CIVITAI_COMMERCIAL_USE_OPTIONS,
@@ -50,6 +54,7 @@ interface InternalJobState {
     filename: string;
     fileSize: number;
   };
+  uploadedFile: MultipartUploadResult | null;
   fileCreated: boolean;
   uploadedPostImageCount: number;
   deps?: CivitaiModelUploadDeps;
@@ -508,18 +513,22 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
     if (state.fileCreated) {
       setStepStatus(job, 'file', 'completed', `${localFile.filename} already attached`);
     } else {
-      setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename}`);
-      const uploadedFile = await trpc.uploadModelFileMultipart({
-        filePath: localFile.resolvedPath,
-        filename: localFile.filename,
-        fileSize: localFile.fileSize,
-        onProgress: (bytesUploaded, totalBytes) => {
-          job.bytesUploaded = bytesUploaded;
-          job.totalBytes = totalBytes;
-          const pct = totalBytes > 0 ? Math.min(100, Math.round((bytesUploaded / totalBytes) * 100)) : 0;
-          setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename} (${pct}%)`);
-        },
-      });
+      let uploadedFile = state.uploadedFile;
+      if (!uploadedFile) {
+        setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename}`);
+        uploadedFile = await trpc.uploadModelFileMultipart({
+          filePath: localFile.resolvedPath,
+          filename: localFile.filename,
+          fileSize: localFile.fileSize,
+          onProgress: (bytesUploaded, totalBytes) => {
+            job.bytesUploaded = bytesUploaded;
+            job.totalBytes = totalBytes;
+            const pct = totalBytes > 0 ? Math.min(100, Math.round((bytesUploaded / totalBytes) * 100)) : 0;
+            setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename} (${pct}%)`);
+          },
+        });
+        state.uploadedFile = uploadedFile;
+      }
 
       setStepStatus(job, 'file', 'running', `Attaching ${localFile.filename} to version`);
       await trpc.mutate('modelFile.create', {
@@ -739,6 +748,7 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
     return cloneJobSnapshot(job);
   } catch (err: any) {
     const message = err?.message || 'Civitai upload step failed.';
+    console.error(`[CivitaiModelUpload] Job ${job.id} failed at step "${activeStep}": ${message}`);
     setStepStatus(job, activeStep, 'failed', message);
     job.status = 'failed';
     job.error = message;
@@ -803,6 +813,7 @@ export function startCivitaiModelUploadJob(
     job,
     request: normalized,
     localFile,
+    uploadedFile: null,
     fileCreated: false,
     uploadedPostImageCount: 0,
     deps,

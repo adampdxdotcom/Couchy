@@ -27309,6 +27309,7 @@ var init_civitaiTrpcClient = __esm({
               try {
                 const putRes = await this.fetchFn(partUrl, {
                   method: "PUT",
+                  headers: { "Content-Type": "application/octet-stream" },
                   body: slice
                 });
                 if (!putRes.ok) {
@@ -27355,6 +27356,7 @@ var init_civitaiTrpcClient = __esm({
           body: JSON.stringify({
             bucket,
             key,
+            type: "model",
             uploadId,
             parts: completedParts,
             backend
@@ -27365,9 +27367,20 @@ var init_civitaiTrpcClient = __esm({
           const msg = completePayload && typeof completePayload === "object" && completePayload.error || `Failed to finalize Civitai file upload (HTTP ${completeRes.status}).`;
           throw new CivitaiTrpcError(String(msg), completeRes.status);
         }
-        const resolvedUrl = typeof completePayload === "string" ? completePayload : typeof completePayload?.Location === "string" ? completePayload.Location : typeof completePayload?.url === "string" ? completePayload.url : null;
+        const unsignedPartUrl = sortedParts[0]?.url ? sortedParts[0].url.split("?")[0] : null;
+        const rawCompleteUrl = typeof completePayload === "string" ? completePayload : typeof completePayload?.Location === "string" ? completePayload.Location : typeof completePayload?.url === "string" ? completePayload.url : null;
+        const isValidHttpsUrl = (candidate) => {
+          if (!candidate || /\s/.test(candidate)) return false;
+          try {
+            const parsed = new URL(candidate);
+            return parsed.protocol === "https:";
+          } catch {
+            return false;
+          }
+        };
+        const resolvedUrl = isValidHttpsUrl(rawCompleteUrl) ? rawCompleteUrl : isValidHttpsUrl(unsignedPartUrl) ? unsignedPartUrl : null;
         if (!resolvedUrl) {
-          throw new CivitaiTrpcError("Civitai upload completion did not return a file URL.", 502);
+          throw new CivitaiTrpcError("Civitai upload completion did not yield a valid HTTPS file URL.", 502);
         }
         return {
           url: resolvedUrl,
@@ -27987,18 +28000,22 @@ async function executeUploadPipeline(state) {
     if (state.fileCreated) {
       setStepStatus(job, "file", "completed", `${localFile.filename} already attached`);
     } else {
-      setStepStatus(job, "file", "running", `Uploading ${localFile.filename}`);
-      const uploadedFile = await trpc.uploadModelFileMultipart({
-        filePath: localFile.resolvedPath,
-        filename: localFile.filename,
-        fileSize: localFile.fileSize,
-        onProgress: (bytesUploaded, totalBytes) => {
-          job.bytesUploaded = bytesUploaded;
-          job.totalBytes = totalBytes;
-          const pct = totalBytes > 0 ? Math.min(100, Math.round(bytesUploaded / totalBytes * 100)) : 0;
-          setStepStatus(job, "file", "running", `Uploading ${localFile.filename} (${pct}%)`);
-        }
-      });
+      let uploadedFile = state.uploadedFile;
+      if (!uploadedFile) {
+        setStepStatus(job, "file", "running", `Uploading ${localFile.filename}`);
+        uploadedFile = await trpc.uploadModelFileMultipart({
+          filePath: localFile.resolvedPath,
+          filename: localFile.filename,
+          fileSize: localFile.fileSize,
+          onProgress: (bytesUploaded, totalBytes) => {
+            job.bytesUploaded = bytesUploaded;
+            job.totalBytes = totalBytes;
+            const pct = totalBytes > 0 ? Math.min(100, Math.round(bytesUploaded / totalBytes * 100)) : 0;
+            setStepStatus(job, "file", "running", `Uploading ${localFile.filename} (${pct}%)`);
+          }
+        });
+        state.uploadedFile = uploadedFile;
+      }
       setStepStatus(job, "file", "running", `Attaching ${localFile.filename} to version`);
       await trpc.mutate("modelFile.create", {
         modelVersionId: job.createdVersionId,
@@ -28190,6 +28207,7 @@ async function executeUploadPipeline(state) {
     return cloneJobSnapshot(job);
   } catch (err) {
     const message = err?.message || "Civitai upload step failed.";
+    console.error(`[CivitaiModelUpload] Job ${job.id} failed at step "${activeStep}": ${message}`);
     setStepStatus(job, activeStep, "failed", message);
     job.status = "failed";
     job.error = message;
@@ -28242,6 +28260,7 @@ function startCivitaiModelUploadJob(rawRequest, deps) {
     job,
     request: normalized,
     localFile,
+    uploadedFile: null,
     fileCreated: false,
     uploadedPostImageCount: 0,
     deps,
