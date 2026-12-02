@@ -35,3 +35,91 @@
     pointer-events: auto !important;
   }
 }
+
+/* TipTap rich-text editor typography for Civitai post content */
+.civitai-rich-editor .tiptap {
+  min-height: 5.5rem;
+  padding: 0.625rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: #f4f4f5;
+  outline: none;
+}
+
+.civitai-rich-editor .tiptap p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: #71717a;
+  pointer-events: none;
+}
+
+.civitai-rich-editor .tiptap h1 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  margin: 0.35rem 0;
+}
+
+.civitai-rich-editor .tiptap h2 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 0.3rem 0;
+}
+
+.civitai-rich-editor .tiptap h3 {
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin: 0.25rem 0;
+}
+
+.civitai-rich-editor .tiptap ul {
+  list-style-type: disc;
+  padding-left: 1.25rem;
+  margin: 0.25rem 0;
+}
+
+.civitai-rich-editor .tiptap ol {
+  list-style-type: decimal;
+  padding-left: 1.25rem;
+  margin: 0.25rem 0;
+}
+
+.civitai-rich-editor .tiptap blockquote {
+  border-left: 2px solid #52525b;
+  padding-left: 0.75rem;
+  color: #a1a1aa;
+  margin: 0.35rem 0;
+}
+
+.civitai-rich-editor .tiptap code {
+  background-color: #18181b;
+  border: 1px solid #27272a;
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.3rem;
+  font-size: 0.7rem;
+}
+
+.civitai-rich-editor .tiptap pre {
+  background-color: #09090b;
+  border: 1px solid #27272a;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  margin: 0.35rem 0;
+  overflow-x: auto;
+}
+
+.civitai-rich-editor .tiptap pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.civitai-rich-editor .tiptap hr {
+  border-color: #27272a;
+  margin: 0.5rem 0;
+}
+
+.civitai-rich-editor .tiptap a {
+  color: #818cf8;
+  text-decoration: underline;
+}

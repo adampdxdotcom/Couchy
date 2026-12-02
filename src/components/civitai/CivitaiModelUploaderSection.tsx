@@ -89,6 +89,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   const [form, setForm] = useState<CivitaiUploadFormFieldsState>(INITIAL_FORM_FIELDS);
   const [sampleImageIds, setSampleImageIds] = useState<number[]>([]);
   const [samplePostTitle, setSamplePostTitle] = useState('');
+  const [samplePostDetail, setSamplePostDetail] = useState('');
   const [sampleImageUploadMode, setSampleImageUploadMode] =
     useState<CivitaiShareUploadMode>('jpeg_exif');
   const [publishMode, setPublishMode] = useState<CivitaiModelPublishMode>('draft');
@@ -179,6 +180,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       setSelectedLoraId(lora.modelId);
       setSampleImageIds([]);
       setSamplePostTitle('');
+      setSamplePostDetail('');
       setValidationError(null);
 
       const supportedBases = context?.baseModels ?? ['Krea 2'];
@@ -291,6 +293,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
       sampleImageIds,
       samplePostTitle: samplePostTitle.trim() || null,
+      samplePostDetail: samplePostDetail.trim() || null,
       sampleImageUploadMode,
       publishMode,
       scheduledAt: scheduledIso,
@@ -313,6 +316,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     setForm(INITIAL_FORM_FIELDS);
     setSampleImageIds([]);
     setSamplePostTitle('');
+    setSamplePostDetail('');
     setValidationError(null);
     setScheduleLocalValue(getDefaultScheduleLocalValue());
   };
@@ -506,10 +510,12 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                 selectedLora={selectedLora}
                 selectedImageIds={sampleImageIds}
                 samplePostTitle={samplePostTitle}
+                samplePostDetail={samplePostDetail}
                 sampleImageUploadMode={sampleImageUploadMode}
                 disabled={isSubmitting}
                 onChangeSelectedIds={setSampleImageIds}
                 onChangePostTitle={setSamplePostTitle}
+                onChangePostDetail={setSamplePostDetail}
                 onChangeUploadMode={setSampleImageUploadMode}
               />
             </div>
