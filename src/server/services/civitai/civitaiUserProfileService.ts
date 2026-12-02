@@ -172,29 +172,50 @@ function extractBadgesAndNameplate(profileObj: any): {
   badges: CivitaiUserProfileBadge[];
   nameplate: { name: string | null; color: string | null } | null;
 } {
-  const badges: CivitaiUserProfileBadge[] = [];
+  const badgeEntries: Array<{
+    badge: CivitaiUserProfileBadge;
+    sortTimeMs: number;
+    sortNumericId: number;
+    originalIndex: number;
+  }> = [];
   const seenBadgeKeys = new Set<string>();
   let nameplate: { name: string | null; color: string | null } | null = null;
 
   const cosmetics: any[] = Array.isArray(profileObj?.cosmetics) ? profileObj.cosmetics : [];
-  for (const entry of cosmetics) {
+  for (let idx = 0; idx < cosmetics.length; idx++) {
+    const entry = cosmetics[idx];
     const cosmetic = entry?.cosmetic ?? entry;
     if (!cosmetic || typeof cosmetic !== 'object') continue;
     const type = String(cosmetic.type || '').toLowerCase();
     const data = cosmetic.data && typeof cosmetic.data === 'object' ? cosmetic.data : {};
 
     if (type === 'badge') {
-      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badges.length}`;
+      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badgeEntries.length}`;
       const name = String(cosmetic.name || data.name || 'Badge').trim();
       const dedupeKey = `${id}:${name.toLowerCase()}`;
       if (seenBadgeKeys.has(dedupeKey)) continue;
       seenBadgeKeys.add(dedupeKey);
-      badges.push({
-        id,
-        name,
-        description: stripHtmlToText(cosmetic.description ?? data.description),
-        imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
-        animated: Boolean(data.animated),
+
+      const rawDate =
+        entry?.obtainedAt ??
+        entry?.equippedAt ??
+        cosmetic?.availableStart ??
+        cosmetic?.createdAt ??
+        null;
+      const parsedTime = rawDate ? Date.parse(String(rawDate)) : NaN;
+      const numericId = Number(cosmetic.id);
+
+      badgeEntries.push({
+        badge: {
+          id,
+          name,
+          description: stripHtmlToText(cosmetic.description ?? data.description),
+          imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
+          animated: Boolean(data.animated),
+        },
+        sortTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+        sortNumericId: Number.isFinite(numericId) ? numericId : 0,
+        originalIndex: idx,
       });
     } else if (type === 'nameplate' && !nameplate) {
       const color =
@@ -208,7 +229,14 @@ function extractBadgesAndNameplate(profileObj: any): {
     }
   }
 
-  return { badges, nameplate };
+  // Order badges newest-first (acquisition/equipped timestamp, then higher cosmetic ID)
+  badgeEntries.sort((a, b) => {
+    if (b.sortTimeMs !== a.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
+    if (b.sortNumericId !== a.sortNumericId) return b.sortNumericId - a.sortNumericId;
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return { badges: badgeEntries.map((item) => item.badge), nameplate };
 }
 
 function extractLinks(profileObj: any): CivitaiUserProfileLink[] {

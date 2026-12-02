@@ -24893,27 +24893,36 @@ function unwrapTrpcPayload(raw) {
   return data.json ?? data;
 }
 function extractBadgesAndNameplate(profileObj) {
-  const badges = [];
+  const badgeEntries = [];
   const seenBadgeKeys = /* @__PURE__ */ new Set();
   let nameplate = null;
   const cosmetics = Array.isArray(profileObj?.cosmetics) ? profileObj.cosmetics : [];
-  for (const entry of cosmetics) {
+  for (let idx = 0; idx < cosmetics.length; idx++) {
+    const entry = cosmetics[idx];
     const cosmetic = entry?.cosmetic ?? entry;
     if (!cosmetic || typeof cosmetic !== "object") continue;
     const type = String(cosmetic.type || "").toLowerCase();
     const data = cosmetic.data && typeof cosmetic.data === "object" ? cosmetic.data : {};
     if (type === "badge") {
-      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badges.length}`;
+      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badgeEntries.length}`;
       const name = String(cosmetic.name || data.name || "Badge").trim();
       const dedupeKey = `${id}:${name.toLowerCase()}`;
       if (seenBadgeKeys.has(dedupeKey)) continue;
       seenBadgeKeys.add(dedupeKey);
-      badges.push({
-        id,
-        name,
-        description: stripHtmlToText(cosmetic.description ?? data.description),
-        imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
-        animated: Boolean(data.animated)
+      const rawDate = entry?.obtainedAt ?? entry?.equippedAt ?? cosmetic?.availableStart ?? cosmetic?.createdAt ?? null;
+      const parsedTime = rawDate ? Date.parse(String(rawDate)) : NaN;
+      const numericId = Number(cosmetic.id);
+      badgeEntries.push({
+        badge: {
+          id,
+          name,
+          description: stripHtmlToText(cosmetic.description ?? data.description),
+          imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
+          animated: Boolean(data.animated)
+        },
+        sortTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+        sortNumericId: Number.isFinite(numericId) ? numericId : 0,
+        originalIndex: idx
       });
     } else if (type === "nameplate" && !nameplate) {
       const color = typeof data.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(data.color.trim()) ? data.color.trim() : null;
@@ -24923,7 +24932,12 @@ function extractBadgesAndNameplate(profileObj) {
       };
     }
   }
-  return { badges, nameplate };
+  badgeEntries.sort((a, b) => {
+    if (b.sortTimeMs !== a.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
+    if (b.sortNumericId !== a.sortNumericId) return b.sortNumericId - a.sortNumericId;
+    return a.originalIndex - b.originalIndex;
+  });
+  return { badges: badgeEntries.map((item) => item.badge), nameplate };
 }
 function extractLinks(profileObj) {
   const rawLinks = Array.isArray(profileObj?.links) ? profileObj.links : [];

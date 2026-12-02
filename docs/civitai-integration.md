@@ -38,14 +38,17 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Civitai Workspace Tab (Uploader, Editing, Articles & Performance)
+## Civitai Workspace Tab (Profile Rail, Model Upload, Model Stats & Articles)
 
-When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with four sections:
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a three-tab workspace (**Model Upload**, **Model Stats**, **Articles**) on the right (remembering your last-used tab while defaulting to **Model Upload**):
 
-### 1. Creator Profile Card
-Displays your connected Civitai account summary—avatar, cover banner, bio, social links, equipped badges, leaderboard ranks, and creator-wide totals (uploaded models, followers, downloads, reactions, generations, and Buzz tipped)—with a **Refresh** button and direct links to edit your profile on Civitai.
+### Left Rail: Creator Profile
+Displays your connected Civitai account summary—compact cover banner, avatar, bio, social links, and **Refresh / Profile / Account** actions—ordered with:
+1. **Creator Totals First**: Models, followers, following, downloads, reactions, generations, Buzz tipped, and Couchy local sync counts.
+2. **Badges (5 Newest + Expand)**: Sorted newest-first with the 5 most recent shown by default and an inline **Show all / Show fewer** toggle.
+3. **Leaderboard (Top 5 + Expand)**: Shows your top 5 leaderboard positions with an inline **Show all / Show fewer** toggle.
 
-### 2. Model Uploader & Releases
+### Tab 1: Model Upload (`Model Uploader & Releases`)
 Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and `Drafts & Scheduled` sub-tabs). Third-party Civitai LoRAs downloaded from other creators are automatically excluded from the local LoRA picker.
 
 - **Upload Destination (`New Model` | `Add Version` | `Edit Existing`)**:
@@ -54,18 +57,17 @@ Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and
   - **Edit Existing**: Pick any of your **Draft**, **Scheduled**, or **Published** Civitai models and versions (or click **Edit** on a card in **Drafts & Scheduled**) to load its live metadata and attached showcase post into the same workspace. Update model details, version metadata, and rich-text **Post** title/content, and optionally **append new local gallery sample images** to the showcase post (picking from the linked character or any character gallery). Saving preserves the model's current publish status; destructive actions (deleting models or posts, swapping `.safetensors` files, or removing/reordering existing images) remain restricted with direct **Open on Civitai** links.
 - **Drafts & Scheduled**: Lists your Draft models, Scheduled models, and Published models with Draft/Scheduled versions—offering inline **Edit**, **Schedule / Reschedule**, **Publish Now**, and direct Civitai Wizard links.
 
-### 3. Articles (`New Article` | `Edit Existing`)
+### Tab 2: Model Stats (Full-Width Chart & Horizontal Model Scroller)
+- **Top Panel (Selected Model Stats & D/W/M/Y Trends)**: Displays separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Generations / Buzz Tipped**, and a full-width **D / W / M / Y** trend chart (**Growth (+)** and **Total** toggles) backed by local SQLite snapshots (`civitai_model_metric_snapshots`). Includes quick **Prev / Next** stepping and **Sync Stats**.
+- **Uploaded Models Filmstrip Scroller**: Directly below the chart, browse **all models uploaded to your Civitai account** (both character-linked and standalone) in a single-row horizontal scroller with inline search filtering and left/right scroll buttons, followed by the selected model's per-version breakdown table.
+
+### Tab 3: Articles (`New Article` | `Edit Existing`)
 Draft and edit Civitai articles directly from Couchy using the same rich-text editor:
 
 - **New Article & Edit Existing**: Switch between drafting a new article or loading any of your existing **Draft** or **Published** Civitai articles (with live **Views**, **Reactions**, **Comments**, **Saves**, and **Buzz Tipped** counts shown inline).
 - **Rich Formatting & Inline Gallery Images**: Format articles with headings (`H1`–`H3`), bold/italic/underline/strikethrough, text colors, lists, blockquotes, code blocks, alignment, links, and an **Insert Gallery Image** toolbar button that uploads a chosen Couchy gallery photo to Civitai's CDN and inserts it directly into the article body.
 - **Cover Image Picker**: Select an optional cover image directly from your Couchy gallery (with optional character filtering) or keep an article's existing Civitai cover when editing.
 - **Draft-First Workflow**: New articles default to **Save Draft** (with optional **Publish on Civitai** and direct **Open Article** / **Edit on Civitai** links) so you can preview or add Civitai-specific widgets—such as Model embeds or Image Carousels—on Civitai before publishing.
-
-### 4. My Uploaded Models (Two-Column Performance Dashboard)
-- **Left Column (Uploaded Models Gallery)**: Displays **all models uploaded to your Civitai account** (both character-linked and standalone models), searchable and ordered by downloads, model thumbs-up, and photo reactions.
-- **Right Column (Detailed Stats, D/W/M/Y Trends & Versions)**: Selecting a model shows separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Buzz Tipped**, **Generations**, and a per-version breakdown table.
-- **Local Historical Trend Chart (`D` / `W` / `M` / `Y`)**: Because Civitai does not expose day-by-day historical time-series data, Couchy records deduplicated snapshots locally in SQLite (`civitai_model_metric_snapshots`) whenever you refresh stats or during the 15-minute background sync—powering toggleable **Growth (+)** and **Total** charts across **Downloads**, **Model Thumbs Up**, and **Photo Reactions**.
 
 ## Privacy & Safety Guardrails
 
