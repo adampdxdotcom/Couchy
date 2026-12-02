@@ -12168,6 +12168,368 @@ var init_civitaiActivitySyncService = __esm({
   }
 });
 
+// src/server/services/gallery/galleryImageHydrator.ts
+function buildLoraModelResolver() {
+  const modelRows = db.prepare(
+    "SELECT id, LOWER(filename) AS lowerFilename, name, nickname, lora_category, is_installed, download_file_path FROM models"
+  ).all();
+  const modelById = /* @__PURE__ */ new Map();
+  const modelByLowerName = /* @__PURE__ */ new Map();
+  for (const m of modelRows) {
+    modelById.set(m.id, m);
+    modelByLowerName.set(m.lowerFilename, m);
+  }
+  return (lora) => {
+    if (lora.modelId) {
+      const byId = modelById.get(lora.modelId);
+      if (byId) return byId;
+    }
+    const normalized = String(lora.loraName || "").replace(/\\/g, "/").toLowerCase();
+    if (!normalized) return void 0;
+    const exact = modelByLowerName.get(normalized);
+    if (exact) return exact;
+    const baseName = normalized.split("/").pop() || normalized;
+    return modelByLowerName.get(baseName);
+  };
+}
+function enrichLoraRow(lora, resolveModel) {
+  const m = resolveModel(lora);
+  const isInstalled = Boolean(m?.is_installed);
+  return {
+    ...lora,
+    loraCategory: m?.lora_category || "unclassified",
+    displayName: m?.name || null,
+    nickname: m?.nickname || null,
+    isInstalled,
+    isDownloadedPendingImport: Boolean(!isInstalled && m?.download_file_path)
+  };
+}
+function loadSingleImageLookups(single, lookups, resolveModel, visualTaggerEnabled) {
+  const rawLoras = db.prepare(
+    `SELECT
+         id, image_id AS imageId, model_id AS modelId, lora_name AS loraName,
+         lora_path AS loraPath, lora_hash AS loraHash,
+         model_strength AS modelStrength, clip_strength AS clipStrength,
+         node_id AS nodeId, node_type AS nodeType, provenance
+       FROM image_loras
+       WHERE image_id = ?`
+  ).all(single.id);
+  lookups.lorasByImageId.set(
+    single.id,
+    rawLoras.map((l) => enrichLoraRow(l, resolveModel))
+  );
+  lookups.modelsByImageId.set(
+    single.id,
+    db.prepare(
+      `SELECT
+           id, image_id AS imageId, model_id AS modelId, model_name AS modelName,
+           model_type AS modelType, model_hash AS modelHash,
+           node_id AS nodeId, node_type AS nodeType, provenance, status
+         FROM image_models
+         WHERE image_id = ?`
+    ).all(single.id)
+  );
+  lookups.charsByHash.set(
+    single.content_hash,
+    db.prepare(
+      `SELECT
+           ic.id, ic.character_id AS characterId, c.name AS characterName,
+           ic.status, ic.source, ic.confidence, ic.match_reason AS matchReason,
+           ic.appearance_label AS appearanceLabel
+         FROM image_characters ic
+         JOIN characters c ON c.id = ic.character_id
+         WHERE ic.image_content_hash = ? AND ic.status != 'rejected'
+         ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
+    ).all(single.content_hash)
+  );
+  lookups.tagsByHash.set(
+    single.content_hash,
+    db.prepare(
+      `SELECT t.id, t.name, t.color
+         FROM image_tags it
+         JOIN tags t ON t.id = it.tag_id
+         WHERE it.image_content_hash = ?
+         ORDER BY t.name ASC`
+    ).all(single.content_hash)
+  );
+  if (visualTaggerEnabled) {
+    lookups.visualTagsByHash.set(
+      single.content_hash,
+      db.prepare(
+        `SELECT tag, confidence
+           FROM image_visual_tags
+           WHERE image_content_hash = ?
+           ORDER BY confidence DESC`
+      ).all(single.content_hash)
+    );
+  }
+  lookups.colsByHash.set(
+    single.content_hash,
+    db.prepare(
+      `SELECT col.id, col.name
+         FROM collection_images ci
+         JOIN collections col ON col.id = ci.collection_id
+         WHERE ci.image_content_hash = ?
+         ORDER BY col.name ASC`
+    ).all(single.content_hash)
+  );
+  const wfRow = db.prepare(
+    `SELECT
+         w.id,
+         (w.visual_workflow_json IS NOT NULL AND w.visual_workflow_json != '') AS hasVisual,
+         (w.api_workflow_json IS NOT NULL AND w.api_workflow_json != '') AS hasApi
+       FROM image_workflows iw
+       JOIN workflows w ON w.id = iw.workflow_id
+       WHERE iw.image_id = ?
+       LIMIT 1`
+  ).get(single.id);
+  if (wfRow) {
+    lookups.wfByImageId.set(single.id, {
+      id: wfRow.id,
+      hasVisual: Boolean(wfRow.hasVisual),
+      hasApi: Boolean(wfRow.hasApi)
+    });
+  }
+  const rrRow = db.prepare(
+    `SELECT 1
+       FROM generation_items gi
+       JOIN generation_batches gb ON gb.id = gi.batch_id
+       WHERE gi.output_image_id = ? AND gb.theme_title = 'Random Roll'
+       LIMIT 1`
+  ).get(single.id);
+  if (rrRow) {
+    lookups.randomRollImageIds.add(single.id);
+  }
+  const singleDrafts = db.prepare(
+    `SELECT * FROM image_civitai_drafts
+       WHERE image_id = ? OR image_content_hash = ?
+       ORDER BY id DESC`
+  ).all(single.id, single.content_hash);
+  if (singleDrafts.length > 0) {
+    lookups.civitaiDraftsByImageId.set(single.id, singleDrafts);
+  }
+}
+function loadBulkImageLookups(lookups, resolveModel, shouldLoadBulkVisualTags) {
+  const allLoras = db.prepare(
+    `SELECT
+         id, image_id AS imageId, model_id AS modelId, lora_name AS loraName,
+         lora_path AS loraPath, lora_hash AS loraHash,
+         model_strength AS modelStrength, clip_strength AS clipStrength,
+         node_id AS nodeId, node_type AS nodeType, provenance
+       FROM image_loras`
+  ).all();
+  for (const l of allLoras) {
+    const enriched = enrichLoraRow(l, resolveModel);
+    const arr = lookups.lorasByImageId.get(l.imageId);
+    if (arr) arr.push(enriched);
+    else lookups.lorasByImageId.set(l.imageId, [enriched]);
+  }
+  const allChars = db.prepare(
+    `SELECT
+         ic.image_content_hash AS contentHash,
+         ic.id, ic.character_id AS characterId, c.name AS characterName,
+         ic.status, ic.source, ic.confidence, ic.match_reason AS matchReason,
+         ic.appearance_label AS appearanceLabel
+       FROM image_characters ic
+       JOIN characters c ON c.id = ic.character_id
+       WHERE ic.status != 'rejected'
+       ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
+  ).all();
+  for (const c of allChars) {
+    const { contentHash, ...rest } = c;
+    const arr = lookups.charsByHash.get(contentHash);
+    if (arr) arr.push(rest);
+    else lookups.charsByHash.set(contentHash, [rest]);
+  }
+  const allTags = db.prepare(
+    `SELECT it.image_content_hash AS contentHash, t.id, t.name, t.color
+       FROM image_tags it
+       JOIN tags t ON t.id = it.tag_id
+       ORDER BY t.name ASC`
+  ).all();
+  for (const t of allTags) {
+    const { contentHash, ...rest } = t;
+    const arr = lookups.tagsByHash.get(contentHash);
+    if (arr) arr.push(rest);
+    else lookups.tagsByHash.set(contentHash, [rest]);
+  }
+  const allCols = db.prepare(
+    `SELECT ci.image_content_hash AS contentHash, col.id, col.name
+       FROM collection_images ci
+       JOIN collections col ON col.id = ci.collection_id
+       ORDER BY col.name ASC`
+  ).all();
+  for (const col of allCols) {
+    const { contentHash, ...rest } = col;
+    const arr = lookups.colsByHash.get(contentHash);
+    if (arr) arr.push(rest);
+    else lookups.colsByHash.set(contentHash, [rest]);
+  }
+  const allWfs = db.prepare(
+    `SELECT
+         iw.image_id AS imageId,
+         w.id,
+         (w.visual_workflow_json IS NOT NULL AND w.visual_workflow_json != '') AS hasVisual,
+         (w.api_workflow_json IS NOT NULL AND w.api_workflow_json != '') AS hasApi
+       FROM image_workflows iw
+       JOIN workflows w ON w.id = iw.workflow_id`
+  ).all();
+  for (const w of allWfs) {
+    if (!lookups.wfByImageId.has(w.imageId)) {
+      lookups.wfByImageId.set(w.imageId, {
+        id: w.id,
+        hasVisual: Boolean(w.hasVisual),
+        hasApi: Boolean(w.hasApi)
+      });
+    }
+  }
+  if (shouldLoadBulkVisualTags) {
+    const allVTags = db.prepare(
+      `SELECT image_content_hash AS contentHash, tag, confidence
+         FROM image_visual_tags
+         ORDER BY confidence DESC`
+    ).all();
+    for (const vt of allVTags) {
+      const arr = lookups.visualTagsByHash.get(vt.contentHash);
+      const item = { tag: vt.tag, confidence: vt.confidence };
+      if (arr) arr.push(item);
+      else lookups.visualTagsByHash.set(vt.contentHash, [item]);
+    }
+  }
+  const allRandomRollRows = db.prepare(
+    `SELECT DISTINCT gi.output_image_id AS imageId
+       FROM generation_items gi
+       JOIN generation_batches gb ON gb.id = gi.batch_id
+       WHERE gi.output_image_id IS NOT NULL AND gb.theme_title = 'Random Roll'`
+  ).all();
+  for (const rr of allRandomRollRows) {
+    lookups.randomRollImageIds.add(Number(rr.imageId));
+  }
+  const allCivitaiDrafts = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
+  for (const d of allCivitaiDrafts) {
+    if (d.image_id) {
+      const list = lookups.civitaiDraftsByImageId.get(Number(d.image_id));
+      if (list) list.push(d);
+      else lookups.civitaiDraftsByImageId.set(Number(d.image_id), [d]);
+    }
+    if (d.image_content_hash) {
+      const list = lookups.civitaiDraftsByHash.get(String(d.image_content_hash));
+      if (list) list.push(d);
+      else lookups.civitaiDraftsByHash.set(String(d.image_content_hash), [d]);
+    }
+  }
+}
+function buildCivitaiShareSummary(imageId, contentHash, lookups) {
+  const byId = lookups.civitaiDraftsByImageId.get(imageId) || [];
+  const byHash = lookups.civitaiDraftsByHash.get(contentHash) || [];
+  if (byId.length === 0 && byHash.length === 0) return null;
+  const mergedMap = /* @__PURE__ */ new Map();
+  for (const d of byId) mergedMap.set(Number(d.id), d);
+  for (const d of byHash) mergedMap.set(Number(d.id), d);
+  return summarizeCivitaiDraftRows(Array.from(mergedMap.values()));
+}
+function mapRowToImageRecord(r, lookups, isSingleDetail) {
+  const wf = lookups.wfByImageId.get(r.id);
+  let missingFields = [];
+  let provenance = {};
+  if (isSingleDetail) {
+    try {
+      missingFields = r.missing_fields_json ? JSON.parse(r.missing_fields_json) : [];
+    } catch {
+      missingFields = [];
+    }
+    try {
+      provenance = r.provenance_json ? JSON.parse(r.provenance_json) : {};
+    } catch {
+      provenance = {};
+    }
+  }
+  const hashParam = r.content_hash ? `?h=${String(r.content_hash).slice(0, 12)}` : "";
+  return {
+    id: r.id,
+    contentHash: r.content_hash,
+    relativePath: r.relative_path,
+    filename: r.filename,
+    fileSize: r.file_size,
+    width: r.width,
+    height: r.height,
+    format: r.format,
+    createdAt: r.created_at,
+    fileMtime: r.file_mtime,
+    isMissing: Boolean(r.is_missing),
+    isUploadedReference: Boolean(r.is_uploaded_reference),
+    isRandomRoll: lookups.randomRollImageIds.has(r.id),
+    thumbnailUrl: `/api/images/${r.id}/thumbnail${hashParam}`,
+    originalUrl: `/api/images/${r.id}/file`,
+    dependencyStatus: r.dependency_status,
+    rating: Number(r.rating || 0),
+    isFavorite: Boolean(r.is_favorite),
+    isRejected: Boolean(r.is_rejected),
+    isArchived: Boolean(r.is_archived),
+    notes: r.notes || "",
+    favoritedAt: r.favorited_at || null,
+    positivePrompt: r.positive_prompt ?? null,
+    negativePrompt: r.negative_prompt ?? null,
+    seed: r.seed ?? null,
+    steps: r.steps ?? null,
+    cfg: r.cfg ?? null,
+    sampler: r.sampler ?? null,
+    scheduler: r.scheduler ?? null,
+    denoise: r.denoise ?? null,
+    batchSize: r.batch_size ?? null,
+    batchIndex: r.batch_index ?? null,
+    generationDate: r.generation_date ?? null,
+    checkpointName: r.checkpoint_name ?? null,
+    checkpointHash: r.checkpoint_hash ?? null,
+    vaeName: r.vae_name ?? null,
+    missingFields,
+    provenance,
+    hasVisualWorkflow: Boolean(wf?.hasVisual),
+    hasApiWorkflow: Boolean(wf?.hasApi),
+    workflowId: wf?.id ?? null,
+    loras: lookups.lorasByImageId.get(r.id) || [],
+    models: lookups.modelsByImageId.get(r.id) || [],
+    characters: lookups.charsByHash.get(r.content_hash) || [],
+    tags: lookups.tagsByHash.get(r.content_hash) || [],
+    visualTags: lookups.visualTagsByHash.get(r.content_hash) || [],
+    collections: lookups.colsByHash.get(r.content_hash) || [],
+    civitaiShareSummary: buildCivitaiShareSummary(r.id, r.content_hash, lookups)
+  };
+}
+function hydrateImageRecords(rows, options) {
+  if (rows.length === 0) return [];
+  const visualTaggerEnabled = getTaggerSettings().enabled;
+  const shouldLoadBulkVisualTags = visualTaggerEnabled && options?.includeVisualTags !== false;
+  const resolveModel = buildLoraModelResolver();
+  const lookups = {
+    lorasByImageId: /* @__PURE__ */ new Map(),
+    modelsByImageId: /* @__PURE__ */ new Map(),
+    charsByHash: /* @__PURE__ */ new Map(),
+    tagsByHash: /* @__PURE__ */ new Map(),
+    visualTagsByHash: /* @__PURE__ */ new Map(),
+    colsByHash: /* @__PURE__ */ new Map(),
+    wfByImageId: /* @__PURE__ */ new Map(),
+    randomRollImageIds: /* @__PURE__ */ new Set(),
+    civitaiDraftsByImageId: /* @__PURE__ */ new Map(),
+    civitaiDraftsByHash: /* @__PURE__ */ new Map()
+  };
+  const isSingleDetail = rows.length === 1;
+  if (isSingleDetail) {
+    loadSingleImageLookups(rows[0], lookups, resolveModel, visualTaggerEnabled);
+  } else {
+    loadBulkImageLookups(lookups, resolveModel, shouldLoadBulkVisualTags);
+  }
+  return rows.map((row) => mapRowToImageRecord(row, lookups, isSingleDetail)).map((img) => isSingleDetail ? enrichSingleImageWithSeries(img) : img);
+}
+var init_galleryImageHydrator = __esm({
+  "src/server/services/gallery/galleryImageHydrator.ts"() {
+    init_db();
+    init_visualTaggerService();
+    init_seriesService();
+    init_civitaiActivitySyncService();
+  }
+});
+
 // src/server/services/galleryPoolCache.ts
 function getOrBuildHydratedGalleryPool(includeVisualTags, builder) {
   const stamp = getGalleryDbChangeStamp();
@@ -12217,361 +12579,7 @@ var init_galleryPoolCache = __esm({
   }
 });
 
-// src/server/services/galleryQueryService.ts
-function hydrateImageRecords(rows, options) {
-  if (rows.length === 0) return [];
-  const visualTaggerEnabled = getTaggerSettings().enabled;
-  const shouldLoadBulkVisualTags = visualTaggerEnabled && options?.includeVisualTags !== false;
-  const modelRows = db.prepare(
-    "SELECT id, LOWER(filename) AS lowerFilename, name, nickname, lora_category, is_installed, download_file_path FROM models"
-  ).all();
-  const modelById = /* @__PURE__ */ new Map();
-  const modelByLowerName = /* @__PURE__ */ new Map();
-  for (const m of modelRows) {
-    modelById.set(m.id, m);
-    modelByLowerName.set(m.lowerFilename, m);
-  }
-  const resolveModelForLora = (l) => {
-    if (l.modelId) {
-      const byId = modelById.get(l.modelId);
-      if (byId) return byId;
-    }
-    const normalized = String(l.loraName || "").replace(/\\/g, "/").toLowerCase();
-    if (!normalized) return void 0;
-    const exact = modelByLowerName.get(normalized);
-    if (exact) return exact;
-    const baseName = normalized.split("/").pop() || normalized;
-    return modelByLowerName.get(baseName);
-  };
-  const lorasByImageId = /* @__PURE__ */ new Map();
-  const modelsByImageId = /* @__PURE__ */ new Map();
-  const charsByHash = /* @__PURE__ */ new Map();
-  const tagsByHash = /* @__PURE__ */ new Map();
-  const visualTagsByHash = /* @__PURE__ */ new Map();
-  const colsByHash = /* @__PURE__ */ new Map();
-  const wfByImageId = /* @__PURE__ */ new Map();
-  const randomRollImageIds = /* @__PURE__ */ new Set();
-  const civitaiDraftsByImageId = /* @__PURE__ */ new Map();
-  const civitaiDraftsByHash = /* @__PURE__ */ new Map();
-  if (rows.length === 1) {
-    const single = rows[0];
-    const rawLoras = db.prepare(
-      `SELECT
-           id, image_id AS imageId, model_id AS modelId, lora_name AS loraName,
-           lora_path AS loraPath, lora_hash AS loraHash,
-           model_strength AS modelStrength, clip_strength AS clipStrength,
-           node_id AS nodeId, node_type AS nodeType, provenance
-         FROM image_loras
-         WHERE image_id = ?`
-    ).all(single.id);
-    lorasByImageId.set(
-      single.id,
-      rawLoras.map((l) => {
-        const m = resolveModelForLora(l);
-        const isInstalled = Boolean(m?.is_installed);
-        return {
-          ...l,
-          loraCategory: m?.lora_category || "unclassified",
-          displayName: m?.name || null,
-          nickname: m?.nickname || null,
-          isInstalled,
-          isDownloadedPendingImport: Boolean(!isInstalled && m?.download_file_path)
-        };
-      })
-    );
-    modelsByImageId.set(
-      single.id,
-      db.prepare(
-        `SELECT
-             id, image_id AS imageId, model_id AS modelId, model_name AS modelName,
-             model_type AS modelType, model_hash AS modelHash,
-             node_id AS nodeId, node_type AS nodeType, provenance, status
-           FROM image_models
-           WHERE image_id = ?`
-      ).all(single.id)
-    );
-    charsByHash.set(
-      single.content_hash,
-      db.prepare(
-        `SELECT
-             ic.id, ic.character_id AS characterId, c.name AS characterName,
-             ic.status, ic.source, ic.confidence, ic.match_reason AS matchReason,
-             ic.appearance_label AS appearanceLabel
-           FROM image_characters ic
-           JOIN characters c ON c.id = ic.character_id
-           WHERE ic.image_content_hash = ? AND ic.status != 'rejected'
-           ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
-      ).all(single.content_hash)
-    );
-    tagsByHash.set(
-      single.content_hash,
-      db.prepare(
-        `SELECT t.id, t.name, t.color
-           FROM image_tags it
-           JOIN tags t ON t.id = it.tag_id
-           WHERE it.image_content_hash = ?
-           ORDER BY t.name ASC`
-      ).all(single.content_hash)
-    );
-    if (visualTaggerEnabled) {
-      visualTagsByHash.set(
-        single.content_hash,
-        db.prepare(
-          `SELECT tag, confidence
-             FROM image_visual_tags
-             WHERE image_content_hash = ?
-             ORDER BY confidence DESC`
-        ).all(single.content_hash)
-      );
-    }
-    colsByHash.set(
-      single.content_hash,
-      db.prepare(
-        `SELECT col.id, col.name
-           FROM collection_images ci
-           JOIN collections col ON col.id = ci.collection_id
-           WHERE ci.image_content_hash = ?
-           ORDER BY col.name ASC`
-      ).all(single.content_hash)
-    );
-    const wfRow = db.prepare(
-      `SELECT
-           w.id,
-           (w.visual_workflow_json IS NOT NULL AND w.visual_workflow_json != '') AS hasVisual,
-           (w.api_workflow_json IS NOT NULL AND w.api_workflow_json != '') AS hasApi
-         FROM image_workflows iw
-         JOIN workflows w ON w.id = iw.workflow_id
-         WHERE iw.image_id = ?
-         LIMIT 1`
-    ).get(single.id);
-    if (wfRow) {
-      wfByImageId.set(single.id, {
-        id: wfRow.id,
-        hasVisual: Boolean(wfRow.hasVisual),
-        hasApi: Boolean(wfRow.hasApi)
-      });
-    }
-    const rrRow = db.prepare(
-      `SELECT 1
-         FROM generation_items gi
-         JOIN generation_batches gb ON gb.id = gi.batch_id
-         WHERE gi.output_image_id = ? AND gb.theme_title = 'Random Roll'
-         LIMIT 1`
-    ).get(single.id);
-    if (rrRow) {
-      randomRollImageIds.add(single.id);
-    }
-    const singleDrafts = db.prepare(
-      `SELECT * FROM image_civitai_drafts
-         WHERE image_id = ? OR image_content_hash = ?
-         ORDER BY id DESC`
-    ).all(single.id, single.content_hash);
-    if (singleDrafts.length > 0) {
-      civitaiDraftsByImageId.set(single.id, singleDrafts);
-    }
-  } else {
-    const allLoras = db.prepare(
-      `SELECT
-           id, image_id AS imageId, model_id AS modelId, lora_name AS loraName,
-           lora_path AS loraPath, lora_hash AS loraHash,
-           model_strength AS modelStrength, clip_strength AS clipStrength,
-           node_id AS nodeId, node_type AS nodeType, provenance
-         FROM image_loras`
-    ).all();
-    for (const l of allLoras) {
-      const m = resolveModelForLora(l);
-      const isInstalled = Boolean(m?.is_installed);
-      const enriched = {
-        ...l,
-        loraCategory: m?.lora_category || "unclassified",
-        displayName: m?.name || null,
-        nickname: m?.nickname || null,
-        isInstalled,
-        isDownloadedPendingImport: Boolean(!isInstalled && m?.download_file_path)
-      };
-      const arr = lorasByImageId.get(l.imageId);
-      if (arr) arr.push(enriched);
-      else lorasByImageId.set(l.imageId, [enriched]);
-    }
-    const allChars = db.prepare(
-      `SELECT
-           ic.image_content_hash AS contentHash,
-           ic.id, ic.character_id AS characterId, c.name AS characterName,
-           ic.status, ic.source, ic.confidence, ic.match_reason AS matchReason,
-           ic.appearance_label AS appearanceLabel
-         FROM image_characters ic
-         JOIN characters c ON c.id = ic.character_id
-         WHERE ic.status != 'rejected'
-         ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
-    ).all();
-    for (const c of allChars) {
-      const { contentHash, ...rest } = c;
-      const arr = charsByHash.get(contentHash);
-      if (arr) arr.push(rest);
-      else charsByHash.set(contentHash, [rest]);
-    }
-    const allTags = db.prepare(
-      `SELECT it.image_content_hash AS contentHash, t.id, t.name, t.color
-         FROM image_tags it
-         JOIN tags t ON t.id = it.tag_id
-         ORDER BY t.name ASC`
-    ).all();
-    for (const t of allTags) {
-      const { contentHash, ...rest } = t;
-      const arr = tagsByHash.get(contentHash);
-      if (arr) arr.push(rest);
-      else tagsByHash.set(contentHash, [rest]);
-    }
-    const allCols = db.prepare(
-      `SELECT ci.image_content_hash AS contentHash, col.id, col.name
-         FROM collection_images ci
-         JOIN collections col ON col.id = ci.collection_id
-         ORDER BY col.name ASC`
-    ).all();
-    for (const col of allCols) {
-      const { contentHash, ...rest } = col;
-      const arr = colsByHash.get(contentHash);
-      if (arr) arr.push(rest);
-      else colsByHash.set(contentHash, [rest]);
-    }
-    const allWfs = db.prepare(
-      `SELECT
-           iw.image_id AS imageId,
-           w.id,
-           (w.visual_workflow_json IS NOT NULL AND w.visual_workflow_json != '') AS hasVisual,
-           (w.api_workflow_json IS NOT NULL AND w.api_workflow_json != '') AS hasApi
-         FROM image_workflows iw
-         JOIN workflows w ON w.id = iw.workflow_id`
-    ).all();
-    for (const w of allWfs) {
-      if (!wfByImageId.has(w.imageId)) {
-        wfByImageId.set(w.imageId, {
-          id: w.id,
-          hasVisual: Boolean(w.hasVisual),
-          hasApi: Boolean(w.hasApi)
-        });
-      }
-    }
-    if (shouldLoadBulkVisualTags) {
-      const allVTags = db.prepare(
-        `SELECT image_content_hash AS contentHash, tag, confidence
-           FROM image_visual_tags
-           ORDER BY confidence DESC`
-      ).all();
-      for (const vt of allVTags) {
-        const arr = visualTagsByHash.get(vt.contentHash);
-        const item = { tag: vt.tag, confidence: vt.confidence };
-        if (arr) arr.push(item);
-        else visualTagsByHash.set(vt.contentHash, [item]);
-      }
-    }
-    const allRandomRollRows = db.prepare(
-      `SELECT DISTINCT gi.output_image_id AS imageId
-         FROM generation_items gi
-         JOIN generation_batches gb ON gb.id = gi.batch_id
-         WHERE gi.output_image_id IS NOT NULL AND gb.theme_title = 'Random Roll'`
-    ).all();
-    for (const rr of allRandomRollRows) {
-      randomRollImageIds.add(Number(rr.imageId));
-    }
-    const allCivitaiDrafts = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
-    for (const d of allCivitaiDrafts) {
-      if (d.image_id) {
-        const list = civitaiDraftsByImageId.get(Number(d.image_id));
-        if (list) list.push(d);
-        else civitaiDraftsByImageId.set(Number(d.image_id), [d]);
-      }
-      if (d.image_content_hash) {
-        const list = civitaiDraftsByHash.get(String(d.image_content_hash));
-        if (list) list.push(d);
-        else civitaiDraftsByHash.set(String(d.image_content_hash), [d]);
-      }
-    }
-  }
-  const isSingleDetail = rows.length === 1;
-  return rows.map((r) => {
-    const loras = lorasByImageId.get(r.id) || [];
-    const models = modelsByImageId.get(r.id) || [];
-    const characters = charsByHash.get(r.content_hash) || [];
-    const tags = tagsByHash.get(r.content_hash) || [];
-    const visualTags = visualTagsByHash.get(r.content_hash) || [];
-    const collections = colsByHash.get(r.content_hash) || [];
-    const wf = wfByImageId.get(r.id);
-    let missingFields = [];
-    let provenance = {};
-    if (isSingleDetail) {
-      try {
-        missingFields = r.missing_fields_json ? JSON.parse(r.missing_fields_json) : [];
-      } catch {
-        missingFields = [];
-      }
-      try {
-        provenance = r.provenance_json ? JSON.parse(r.provenance_json) : {};
-      } catch {
-        provenance = {};
-      }
-    }
-    const hashParam = r.content_hash ? `?h=${String(r.content_hash).slice(0, 12)}` : "";
-    return {
-      id: r.id,
-      contentHash: r.content_hash,
-      relativePath: r.relative_path,
-      filename: r.filename,
-      fileSize: r.file_size,
-      width: r.width,
-      height: r.height,
-      format: r.format,
-      createdAt: r.created_at,
-      fileMtime: r.file_mtime,
-      isMissing: Boolean(r.is_missing),
-      isUploadedReference: Boolean(r.is_uploaded_reference),
-      isRandomRoll: randomRollImageIds.has(r.id),
-      thumbnailUrl: `/api/images/${r.id}/thumbnail${hashParam}`,
-      originalUrl: `/api/images/${r.id}/file`,
-      dependencyStatus: r.dependency_status,
-      rating: Number(r.rating || 0),
-      isFavorite: Boolean(r.is_favorite),
-      isRejected: Boolean(r.is_rejected),
-      isArchived: Boolean(r.is_archived),
-      notes: r.notes || "",
-      favoritedAt: r.favorited_at || null,
-      positivePrompt: r.positive_prompt ?? null,
-      negativePrompt: r.negative_prompt ?? null,
-      seed: r.seed ?? null,
-      steps: r.steps ?? null,
-      cfg: r.cfg ?? null,
-      sampler: r.sampler ?? null,
-      scheduler: r.scheduler ?? null,
-      denoise: r.denoise ?? null,
-      batchSize: r.batch_size ?? null,
-      batchIndex: r.batch_index ?? null,
-      generationDate: r.generation_date ?? null,
-      checkpointName: r.checkpoint_name ?? null,
-      checkpointHash: r.checkpoint_hash ?? null,
-      vaeName: r.vae_name ?? null,
-      missingFields,
-      provenance,
-      hasVisualWorkflow: Boolean(wf?.hasVisual),
-      hasApiWorkflow: Boolean(wf?.hasApi),
-      workflowId: wf?.id ?? null,
-      loras,
-      models,
-      characters,
-      tags,
-      visualTags,
-      collections,
-      civitaiShareSummary: (() => {
-        const byId = civitaiDraftsByImageId.get(r.id) || [];
-        const byHash = civitaiDraftsByHash.get(r.content_hash) || [];
-        if (byId.length === 0 && byHash.length === 0) return null;
-        const mergedMap = /* @__PURE__ */ new Map();
-        for (const d of byId) mergedMap.set(Number(d.id), d);
-        for (const d of byHash) mergedMap.set(Number(d.id), d);
-        return summarizeCivitaiDraftRows(Array.from(mergedMap.values()));
-      })()
-    };
-  }).map((img) => isSingleDetail ? enrichSingleImageWithSeries(img) : img);
-}
+// src/server/services/gallery/galleryBooleanSearch.ts
 function matchesBooleanQuery(img, rawQuery) {
   const q = rawQuery.trim();
   if (!q) return true;
@@ -12579,7 +12587,9 @@ function matchesBooleanQuery(img, rawQuery) {
     const branches = q.split(/\s+OR\s+/i);
     return branches.some((b) => matchesBooleanQuery(img, b));
   }
-  const clauses = /\s+AND\s+/i.test(q) ? q.split(/\s+AND\s+/i) : q.match(/(?:NOT\s+)?[a-zA-Z_]+\s*(?::|>=|<=|>|<|=)\s*"[^"]+"|(?:NOT\s+)?[a-zA-Z_]+\s*(?::|>=|<=|>|<|=)\s*\S+|"[^"]+"|\S+/g) || [q];
+  const clauses = /\s+AND\s+/i.test(q) ? q.split(/\s+AND\s+/i) : q.match(
+    /(?:NOT\s+)?[a-zA-Z_]+\s*(?::|>=|<=|>|<|=)\s*"[^"]+"|(?:NOT\s+)?[a-zA-Z_]+\s*(?::|>=|<=|>|<|=)\s*\S+|"[^"]+"|\S+/g
+  ) || [q];
   for (let clause of clauses) {
     clause = clause.trim();
     if (!clause) continue;
@@ -12699,6 +12709,12 @@ function evaluateSinglePredicate(img, predicate) {
     (vt) => testWordMatch(vt.tag, needle) || testWordMatch(vt.tag.replace(/_/g, " "), needle)
   );
 }
+var init_galleryBooleanSearch = __esm({
+  "src/server/services/gallery/galleryBooleanSearch.ts"() {
+  }
+});
+
+// src/server/services/gallery/galleryPageQuery.ts
 function loadRawActiveGalleryRows() {
   return db.prepare(
     `
@@ -12715,6 +12731,34 @@ function loadRawActiveGalleryRows() {
         AND COALESCE(i.is_uploaded_reference, 0) = 0
     `
   ).all();
+}
+function normalizeModelKey(raw) {
+  return raw.trim().replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, "").toLowerCase();
+}
+function sortGalleryItems(items, sortBy) {
+  items.sort((a, b) => {
+    switch (sortBy) {
+      case "oldest":
+        return a.fileMtime.localeCompare(b.fileMtime);
+      case "rating_desc":
+        return b.rating - a.rating || b.fileMtime.localeCompare(a.fileMtime);
+      case "rating_asc":
+        return a.rating - b.rating || b.fileMtime.localeCompare(a.fileMtime);
+      case "filename":
+        return a.filename.localeCompare(b.filename);
+      case "filesize":
+        return b.fileSize - a.fileSize;
+      case "checkpoint":
+        return (a.checkpointName || "zzz").localeCompare(b.checkpointName || "zzz");
+      case "most_used_lora":
+        return b.loras.length - a.loras.length || b.fileMtime.localeCompare(a.fileMtime);
+      case "recently_favorited":
+        return (b.favoritedAt || "").localeCompare(a.favoritedAt || "");
+      case "newest":
+      default:
+        return b.fileMtime.localeCompare(a.fileMtime);
+    }
+  });
 }
 function queryGalleryImagesPage(filters) {
   const hasTextSearch = Boolean(filters.query && filters.query.trim());
@@ -12745,17 +12789,16 @@ function queryGalleryImagesPage(filters) {
     items = items.filter((i) => (i.checkpointName || "").toLowerCase() === ck);
   }
   if (filters.modelName && filters.modelName.trim()) {
-    const normalizeModelKey2 = (raw) => raw.trim().replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, "").toLowerCase();
-    const targetKey = normalizeModelKey2(filters.modelName);
+    const targetKey = normalizeModelKey(filters.modelName);
     const matchedModelImageIds = /* @__PURE__ */ new Set();
     const modelRows = db.prepare("SELECT image_id AS imageId, model_name AS modelName FROM image_models").all();
     for (const mr of modelRows) {
-      if (mr.modelName && normalizeModelKey2(mr.modelName) === targetKey) {
+      if (mr.modelName && normalizeModelKey(mr.modelName) === targetKey) {
         matchedModelImageIds.add(Number(mr.imageId));
       }
     }
     items = items.filter(
-      (i) => matchedModelImageIds.has(i.id) || i.checkpointName && normalizeModelKey2(i.checkpointName) === targetKey || i.models.some((m) => normalizeModelKey2(m.modelName) === targetKey)
+      (i) => matchedModelImageIds.has(i.id) || i.checkpointName && normalizeModelKey(i.checkpointName) === targetKey || i.models.some((m) => normalizeModelKey(m.modelName) === targetKey)
     );
   }
   if (filters.workflowId !== void 0 && filters.workflowId !== null) {
@@ -12823,30 +12866,7 @@ function queryGalleryImagesPage(filters) {
   if (filters.query && filters.query.trim()) {
     items = items.filter((img) => matchesBooleanQuery(img, filters.query));
   }
-  const sortBy = filters.sortBy || "newest";
-  items.sort((a, b) => {
-    switch (sortBy) {
-      case "oldest":
-        return a.fileMtime.localeCompare(b.fileMtime);
-      case "rating_desc":
-        return b.rating - a.rating || b.fileMtime.localeCompare(a.fileMtime);
-      case "rating_asc":
-        return a.rating - b.rating || b.fileMtime.localeCompare(a.fileMtime);
-      case "filename":
-        return a.filename.localeCompare(b.filename);
-      case "filesize":
-        return b.fileSize - a.fileSize;
-      case "checkpoint":
-        return (a.checkpointName || "zzz").localeCompare(b.checkpointName || "zzz");
-      case "most_used_lora":
-        return b.loras.length - a.loras.length || b.fileMtime.localeCompare(a.fileMtime);
-      case "recently_favorited":
-        return (b.favoritedAt || "").localeCompare(a.favoritedAt || "");
-      case "newest":
-      default:
-        return b.fileMtime.localeCompare(a.fileMtime);
-    }
-  });
+  sortGalleryItems(items, filters.sortBy || "newest");
   const total = items.length;
   const hasPagination = typeof filters.page === "number" && Number.isFinite(filters.page) && filters.page >= 1;
   let page = 1;
@@ -12877,245 +12897,265 @@ function queryGalleryImagesPage(filters) {
 function queryGalleryImages(filters) {
   return queryGalleryImagesPage(filters).items;
 }
-function listLoraExplorerItems(options) {
-  const compact = Boolean(options?.compact);
-  return getOrBuildStampedCatalog(compact ? "loras:compact" : "loras:full", () => {
-    if (compact) {
-      const countRows = db.prepare(
-        `SELECT LOWER(il.lora_name) AS lowerName, COUNT(DISTINCT il.image_id) AS imageCount
-           FROM image_loras il
-           JOIN images i ON i.id = il.image_id AND i.is_missing = 0
-           GROUP BY LOWER(il.lora_name)`
-      ).all();
-      const countByLower = /* @__PURE__ */ new Map();
-      for (const c of countRows) {
-        countByLower.set(c.lowerName, Number(c.imageCount || 0));
-      }
-      const compactRows = db.prepare(
-        `SELECT
-             m.id AS modelId,
-             m.filename,
-             COALESCE(m.name, REPLACE(m.filename, '.safetensors', '')) AS name,
-             m.file_path AS filePath,
-             m.file_size AS fileSize,
-             m.sha256_hash AS sha256Hash,
-             m.autov2_hash AS autov2Hash,
-             COALESCE(m.lora_category, 'unclassified') AS loraCategory,
-             COALESCE(m.is_installed, 0) AS isInstalled,
-             m.comfyui_path AS comfyuiPath,
-             m.download_file_path AS downloadFilePath,
-             COALESCE(m.is_hidden, 0) AS isHidden,
-             m.download_url AS downloadUrl,
-             m.civitai_id AS civitaiId,
-             m.civitai_version_id AS civitaiVersionId,
-             m.civitai_url AS civitaiUrl,
-             m.base_model AS baseModel,
-             m.recommended_weight AS recommendedWeight,
-             m.civitai_fetched_at AS civitaiFetchedAt,
-             m.hf_repo_id AS hfRepoId,
-             m.user_notes AS userNotes,
-             m.nickname AS nickname,
-             COALESCE(m.mention_enabled, 0) AS mentionEnabled,
-             COALESCE(m.default_model_strength, 1.0) AS defaultModelStrength,
-             COALESCE(m.default_clip_strength, 1.0) AS defaultClipStrength,
-             m.trigger_word AS triggerWord,
-             m.llm_description AS llmDescription,
-             m.civitai_creator_username AS civitaiCreatorUsername,
-             COALESCE(m.is_own_civitai_upload, 0) AS isOwnCivitaiUpload,
-             m.civitai_stats_synced_at AS civitaiStatsSyncedAt
-           FROM models m
-           WHERE m.model_type = 'lora'
-           GROUP BY LOWER(m.filename)`
-      ).all();
-      return compactRows.map((r) => {
-        const lower = String(r.filename || "").toLowerCase();
-        return {
-          name: r.name,
-          modelId: r.modelId ?? null,
-          filename: r.filename,
-          filePath: r.filePath ?? null,
-          fileSize: r.fileSize ?? null,
-          sha256Hash: r.sha256Hash ?? null,
-          autov2Hash: r.autov2Hash ?? null,
-          loraCategory: r.loraCategory || "unclassified",
-          isInstalled: Boolean(r.isInstalled),
-          isDownloadedPendingImport: Boolean(!r.isInstalled && r.downloadFilePath),
-          comfyuiPath: r.comfyuiPath ?? null,
-          downloadFilePath: r.downloadFilePath ?? null,
-          isHidden: Boolean(r.isHidden),
-          downloadUrl: r.downloadUrl ?? null,
-          civitaiId: r.civitaiId ?? null,
-          civitaiVersionId: r.civitaiVersionId ?? null,
-          civitaiUrl: r.civitaiUrl ?? null,
-          baseModel: r.baseModel ?? null,
-          recommendedWeight: r.recommendedWeight !== null && r.recommendedWeight !== void 0 ? Number(r.recommendedWeight) : null,
-          civitaiDescription: null,
-          previewImages: [],
-          civitaiFetchedAt: r.civitaiFetchedAt ?? null,
-          hfRepoId: r.hfRepoId ?? null,
-          userNotes: r.userNotes ?? null,
-          nickname: r.nickname || null,
-          mentionEnabled: Boolean(r.mentionEnabled),
-          defaultModelStrength: Number(r.defaultModelStrength ?? 1),
-          defaultClipStrength: Number(r.defaultClipStrength ?? 1),
-          triggerWord: r.triggerWord || null,
-          llmDescription: r.llmDescription || null,
-          civitaiCreatorUsername: r.civitaiCreatorUsername || null,
-          isOwnCivitaiUpload: Boolean(r.isOwnCivitaiUpload),
-          civitaiStats: null,
-          civitaiComments: [],
-          civitaiStatsSyncedAt: r.civitaiStatsSyncedAt || null,
-          imageCount: countByLower.get(lower) ?? 0,
-          workflowCount: 0,
-          averageRating: 0,
-          minModelStrength: null,
-          maxModelStrength: null,
-          avgModelStrength: null,
-          minClipStrength: null,
-          maxClipStrength: null,
-          characters: []
-        };
-      }).sort(
-        (a, b) => b.imageCount - a.imageCount || a.filename.localeCompare(b.filename, void 0, { sensitivity: "base" })
-      );
-    }
-    const rows = db.prepare(
-      `
-        SELECT
-          COALESCE(m.filename, il.lora_name) AS filename,
-          COALESCE(m.name, REPLACE(il.lora_name, '.safetensors', '')) AS name,
-          m.id AS modelId,
-          m.file_path AS filePath,
-          m.file_size AS fileSize,
-          m.sha256_hash AS sha256Hash,
-          m.autov2_hash AS autov2Hash,
-          COALESCE(m.lora_category, 'unclassified') AS loraCategory,
-          COALESCE(m.is_installed, 0) AS isInstalled,
-          m.comfyui_path AS comfyuiPath,
-          m.download_file_path AS downloadFilePath,
-          COALESCE(m.is_hidden, 0) AS isHidden,
-          m.download_url AS downloadUrl,
-          m.civitai_id AS civitaiId,
-          m.civitai_version_id AS civitaiVersionId,
-          m.civitai_url AS civitaiUrl,
-          m.base_model AS baseModel,
-          m.recommended_weight AS recommendedWeight,
-          m.civitai_description AS civitaiDescription,
-          m.preview_images_json AS previewImagesJson,
-          m.civitai_fetched_at AS civitaiFetchedAt,
-          m.hf_repo_id AS hfRepoId,
-          m.user_notes AS userNotes,
-          m.nickname AS nickname,
-          COALESCE(m.mention_enabled, 0) AS mentionEnabled,
-          COALESCE(m.default_model_strength, 1.0) AS defaultModelStrength,
-          COALESCE(m.default_clip_strength, 1.0) AS defaultClipStrength,
-          m.trigger_word AS triggerWord,
-          m.llm_description AS llmDescription,
-          m.civitai_creator_username AS civitaiCreatorUsername,
-          COALESCE(m.is_own_civitai_upload, 0) AS isOwnCivitaiUpload,
-          m.civitai_stats_json AS civitaiStatsJson,
-          m.civitai_comments_json AS civitaiCommentsJson,
-          m.civitai_stats_synced_at AS civitaiStatsSyncedAt,
-          COUNT(DISTINCT il.image_id) AS imageCount,
-          COUNT(DISTINCT iw.workflow_id) AS workflowCount,
-          AVG(CASE WHEN r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
-          MIN(il.model_strength) AS minModelStrength,
-          MAX(il.model_strength) AS maxModelStrength,
-          AVG(il.model_strength) AS avgModelStrength,
-          MIN(il.clip_strength) AS minClipStrength,
-          MAX(il.clip_strength) AS maxClipStrength
-        FROM models m
-        LEFT JOIN image_loras il ON LOWER(il.lora_name) = LOWER(m.filename)
-        LEFT JOIN images i ON i.id = il.image_id AND i.is_missing = 0
-        LEFT JOIN ratings r ON r.content_hash = i.content_hash
-        LEFT JOIN image_workflows iw ON iw.image_id = i.id
-        WHERE m.model_type = 'lora'
-        GROUP BY LOWER(m.filename)
-        ORDER BY imageCount DESC, m.filename COLLATE NOCASE ASC
-      `
-    ).all();
-    const portraitMap = getCharacterPortraitMetadataMap();
-    const allLinkedCharRows = db.prepare(
-      `SELECT LOWER(cl.lora_name) AS lowerLoraName, c.id, c.name, cl.appearance_label AS appearanceLabel
-         FROM character_loras cl
-         JOIN characters c ON c.id = cl.character_id`
-    ).all();
-    const charsByLowerLora = /* @__PURE__ */ new Map();
-    for (const c of allLinkedCharRows) {
-      const portraitInfo = portraitMap.get(c.id);
-      const entry = {
-        id: c.id,
-        name: c.name,
-        appearanceLabel: c.appearanceLabel,
-        portraitThumbnailUrl: portraitInfo?.url ?? null,
-        portraitCrop: portraitInfo?.crop ?? null
-      };
-      const arr = charsByLowerLora.get(c.lowerLoraName);
-      if (arr) arr.push(entry);
-      else charsByLowerLora.set(c.lowerLoraName, [entry]);
-    }
-    return rows.map((r) => {
-      const linkedChars = charsByLowerLora.get(String(r.filename || "").toLowerCase()) || [];
-      return {
-        name: r.name,
-        modelId: r.modelId ?? null,
-        filename: r.filename,
-        filePath: r.filePath ?? null,
-        fileSize: r.fileSize ?? null,
-        sha256Hash: r.sha256Hash ?? null,
-        autov2Hash: r.autov2Hash ?? null,
-        loraCategory: r.loraCategory || "unclassified",
-        isInstalled: Boolean(r.isInstalled),
-        isDownloadedPendingImport: Boolean(!r.isInstalled && r.downloadFilePath),
-        comfyuiPath: r.comfyuiPath ?? null,
-        downloadFilePath: r.downloadFilePath ?? null,
-        isHidden: Boolean(r.isHidden),
-        downloadUrl: r.downloadUrl ?? null,
-        civitaiId: r.civitaiId ?? null,
-        civitaiVersionId: r.civitaiVersionId ?? null,
-        civitaiUrl: r.civitaiUrl ?? null,
-        baseModel: r.baseModel ?? null,
-        recommendedWeight: r.recommendedWeight !== null && r.recommendedWeight !== void 0 ? Number(r.recommendedWeight) : null,
-        civitaiDescription: r.civitaiDescription ?? null,
-        previewImages: parsePreviewImagesJson(r.previewImagesJson, r.modelId),
-        civitaiFetchedAt: r.civitaiFetchedAt ?? null,
-        hfRepoId: r.hfRepoId ?? null,
-        userNotes: r.userNotes ?? null,
-        nickname: r.nickname || null,
-        mentionEnabled: Boolean(r.mentionEnabled),
-        defaultModelStrength: Number(r.defaultModelStrength ?? 1),
-        defaultClipStrength: Number(r.defaultClipStrength ?? 1),
-        triggerWord: r.triggerWord || null,
-        llmDescription: r.llmDescription || null,
-        civitaiCreatorUsername: r.civitaiCreatorUsername || null,
-        isOwnCivitaiUpload: Boolean(r.isOwnCivitaiUpload),
-        civitaiStats: parseCivitaiStatsJson(r.civitaiStatsJson),
-        civitaiComments: parseCivitaiCommentsJson(r.civitaiCommentsJson),
-        civitaiStatsSyncedAt: r.civitaiStatsSyncedAt || null,
-        imageCount: Number(r.imageCount || 0),
-        workflowCount: Number(r.workflowCount || 0),
-        averageRating: Number(r.avgRating ? Number(r.avgRating).toFixed(2) : 0),
-        minModelStrength: r.minModelStrength !== null ? Number(Number(r.minModelStrength).toFixed(2)) : null,
-        maxModelStrength: r.maxModelStrength !== null ? Number(Number(r.maxModelStrength).toFixed(2)) : null,
-        avgModelStrength: r.avgModelStrength !== null ? Number(Number(r.avgModelStrength).toFixed(2)) : null,
-        minClipStrength: r.minClipStrength !== null ? Number(Number(r.minClipStrength).toFixed(2)) : null,
-        maxClipStrength: r.maxClipStrength !== null ? Number(Number(r.maxClipStrength).toFixed(2)) : null,
-        characters: linkedChars
-      };
-    });
+var init_galleryPageQuery = __esm({
+  "src/server/services/gallery/galleryPageQuery.ts"() {
+    init_db();
+    init_seriesService();
+    init_galleryPoolCache();
+    init_galleryImageHydrator();
+    init_galleryBooleanSearch();
+  }
+});
+
+// src/server/services/gallery/loraExplorerCatalogService.ts
+function loadCompactLoraExplorerItems() {
+  const countRows = db.prepare(
+    `SELECT LOWER(il.lora_name) AS lowerName, COUNT(DISTINCT il.image_id) AS imageCount
+       FROM image_loras il
+       JOIN images i ON i.id = il.image_id AND i.is_missing = 0
+       GROUP BY LOWER(il.lora_name)`
+  ).all();
+  const countByLower = /* @__PURE__ */ new Map();
+  for (const c of countRows) {
+    countByLower.set(c.lowerName, Number(c.imageCount || 0));
+  }
+  const compactRows = db.prepare(
+    `SELECT
+         m.id AS modelId,
+         m.filename,
+         COALESCE(m.name, REPLACE(m.filename, '.safetensors', '')) AS name,
+         m.file_path AS filePath,
+         m.file_size AS fileSize,
+         m.sha256_hash AS sha256Hash,
+         m.autov2_hash AS autov2Hash,
+         COALESCE(m.lora_category, 'unclassified') AS loraCategory,
+         COALESCE(m.is_installed, 0) AS isInstalled,
+         m.comfyui_path AS comfyuiPath,
+         m.download_file_path AS downloadFilePath,
+         COALESCE(m.is_hidden, 0) AS isHidden,
+         m.download_url AS downloadUrl,
+         m.civitai_id AS civitaiId,
+         m.civitai_version_id AS civitaiVersionId,
+         m.civitai_url AS civitaiUrl,
+         m.base_model AS baseModel,
+         m.recommended_weight AS recommendedWeight,
+         m.civitai_fetched_at AS civitaiFetchedAt,
+         m.hf_repo_id AS hfRepoId,
+         m.user_notes AS userNotes,
+         m.nickname AS nickname,
+         COALESCE(m.mention_enabled, 0) AS mentionEnabled,
+         COALESCE(m.default_model_strength, 1.0) AS defaultModelStrength,
+         COALESCE(m.default_clip_strength, 1.0) AS defaultClipStrength,
+         m.trigger_word AS triggerWord,
+         m.llm_description AS llmDescription,
+         m.civitai_creator_username AS civitaiCreatorUsername,
+         COALESCE(m.is_own_civitai_upload, 0) AS isOwnCivitaiUpload,
+         m.civitai_stats_synced_at AS civitaiStatsSyncedAt
+       FROM models m
+       WHERE m.model_type = 'lora'
+       GROUP BY LOWER(m.filename)`
+  ).all();
+  return compactRows.map((r) => {
+    const lower = String(r.filename || "").toLowerCase();
+    return {
+      name: r.name,
+      modelId: r.modelId ?? null,
+      filename: r.filename,
+      filePath: r.filePath ?? null,
+      fileSize: r.fileSize ?? null,
+      sha256Hash: r.sha256Hash ?? null,
+      autov2Hash: r.autov2Hash ?? null,
+      loraCategory: r.loraCategory || "unclassified",
+      isInstalled: Boolean(r.isInstalled),
+      isDownloadedPendingImport: Boolean(!r.isInstalled && r.downloadFilePath),
+      comfyuiPath: r.comfyuiPath ?? null,
+      downloadFilePath: r.downloadFilePath ?? null,
+      isHidden: Boolean(r.isHidden),
+      downloadUrl: r.downloadUrl ?? null,
+      civitaiId: r.civitaiId ?? null,
+      civitaiVersionId: r.civitaiVersionId ?? null,
+      civitaiUrl: r.civitaiUrl ?? null,
+      baseModel: r.baseModel ?? null,
+      recommendedWeight: r.recommendedWeight !== null && r.recommendedWeight !== void 0 ? Number(r.recommendedWeight) : null,
+      civitaiDescription: null,
+      previewImages: [],
+      civitaiFetchedAt: r.civitaiFetchedAt ?? null,
+      hfRepoId: r.hfRepoId ?? null,
+      userNotes: r.userNotes ?? null,
+      nickname: r.nickname || null,
+      mentionEnabled: Boolean(r.mentionEnabled),
+      defaultModelStrength: Number(r.defaultModelStrength ?? 1),
+      defaultClipStrength: Number(r.defaultClipStrength ?? 1),
+      triggerWord: r.triggerWord || null,
+      llmDescription: r.llmDescription || null,
+      civitaiCreatorUsername: r.civitaiCreatorUsername || null,
+      isOwnCivitaiUpload: Boolean(r.isOwnCivitaiUpload),
+      civitaiStats: null,
+      civitaiComments: [],
+      civitaiStatsSyncedAt: r.civitaiStatsSyncedAt || null,
+      imageCount: countByLower.get(lower) ?? 0,
+      workflowCount: 0,
+      averageRating: 0,
+      minModelStrength: null,
+      maxModelStrength: null,
+      avgModelStrength: null,
+      minClipStrength: null,
+      maxClipStrength: null,
+      characters: []
+    };
+  }).sort(
+    (a, b) => b.imageCount - a.imageCount || a.filename.localeCompare(b.filename, void 0, { sensitivity: "base" })
+  );
+}
+function loadFullLoraExplorerItems() {
+  const rows = db.prepare(
+    `
+      SELECT
+        COALESCE(m.filename, il.lora_name) AS filename,
+        COALESCE(m.name, REPLACE(il.lora_name, '.safetensors', '')) AS name,
+        m.id AS modelId,
+        m.file_path AS filePath,
+        m.file_size AS fileSize,
+        m.sha256_hash AS sha256Hash,
+        m.autov2_hash AS autov2Hash,
+        COALESCE(m.lora_category, 'unclassified') AS loraCategory,
+        COALESCE(m.is_installed, 0) AS isInstalled,
+        m.comfyui_path AS comfyuiPath,
+        m.download_file_path AS downloadFilePath,
+        COALESCE(m.is_hidden, 0) AS isHidden,
+        m.download_url AS downloadUrl,
+        m.civitai_id AS civitaiId,
+        m.civitai_version_id AS civitaiVersionId,
+        m.civitai_url AS civitaiUrl,
+        m.base_model AS baseModel,
+        m.recommended_weight AS recommendedWeight,
+        m.civitai_description AS civitaiDescription,
+        m.preview_images_json AS previewImagesJson,
+        m.civitai_fetched_at AS civitaiFetchedAt,
+        m.hf_repo_id AS hfRepoId,
+        m.user_notes AS userNotes,
+        m.nickname AS nickname,
+        COALESCE(m.mention_enabled, 0) AS mentionEnabled,
+        COALESCE(m.default_model_strength, 1.0) AS defaultModelStrength,
+        COALESCE(m.default_clip_strength, 1.0) AS defaultClipStrength,
+        m.trigger_word AS triggerWord,
+        m.llm_description AS llmDescription,
+        m.civitai_creator_username AS civitaiCreatorUsername,
+        COALESCE(m.is_own_civitai_upload, 0) AS isOwnCivitaiUpload,
+        m.civitai_stats_json AS civitaiStatsJson,
+        m.civitai_comments_json AS civitaiCommentsJson,
+        m.civitai_stats_synced_at AS civitaiStatsSyncedAt,
+        COUNT(DISTINCT il.image_id) AS imageCount,
+        COUNT(DISTINCT iw.workflow_id) AS workflowCount,
+        AVG(CASE WHEN r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
+        MIN(il.model_strength) AS minModelStrength,
+        MAX(il.model_strength) AS maxModelStrength,
+        AVG(il.model_strength) AS avgModelStrength,
+        MIN(il.clip_strength) AS minClipStrength,
+        MAX(il.clip_strength) AS maxClipStrength
+      FROM models m
+      LEFT JOIN image_loras il ON LOWER(il.lora_name) = LOWER(m.filename)
+      LEFT JOIN images i ON i.id = il.image_id AND i.is_missing = 0
+      LEFT JOIN ratings r ON r.content_hash = i.content_hash
+      LEFT JOIN image_workflows iw ON iw.image_id = i.id
+      WHERE m.model_type = 'lora'
+      GROUP BY LOWER(m.filename)
+      ORDER BY imageCount DESC, m.filename COLLATE NOCASE ASC
+    `
+  ).all();
+  const portraitMap = getCharacterPortraitMetadataMap();
+  const allLinkedCharRows = db.prepare(
+    `SELECT LOWER(cl.lora_name) AS lowerLoraName, c.id, c.name, cl.appearance_label AS appearanceLabel
+       FROM character_loras cl
+       JOIN characters c ON c.id = cl.character_id`
+  ).all();
+  const charsByLowerLora = /* @__PURE__ */ new Map();
+  for (const c of allLinkedCharRows) {
+    const portraitInfo = portraitMap.get(c.id);
+    const entry = {
+      id: c.id,
+      name: c.name,
+      appearanceLabel: c.appearanceLabel,
+      portraitThumbnailUrl: portraitInfo?.url ?? null,
+      portraitCrop: portraitInfo?.crop ?? null
+    };
+    const arr = charsByLowerLora.get(c.lowerLoraName);
+    if (arr) arr.push(entry);
+    else charsByLowerLora.set(c.lowerLoraName, [entry]);
+  }
+  return rows.map((r) => {
+    const linkedChars = charsByLowerLora.get(String(r.filename || "").toLowerCase()) || [];
+    return {
+      name: r.name,
+      modelId: r.modelId ?? null,
+      filename: r.filename,
+      filePath: r.filePath ?? null,
+      fileSize: r.fileSize ?? null,
+      sha256Hash: r.sha256Hash ?? null,
+      autov2Hash: r.autov2Hash ?? null,
+      loraCategory: r.loraCategory || "unclassified",
+      isInstalled: Boolean(r.isInstalled),
+      isDownloadedPendingImport: Boolean(!r.isInstalled && r.downloadFilePath),
+      comfyuiPath: r.comfyuiPath ?? null,
+      downloadFilePath: r.downloadFilePath ?? null,
+      isHidden: Boolean(r.isHidden),
+      downloadUrl: r.downloadUrl ?? null,
+      civitaiId: r.civitaiId ?? null,
+      civitaiVersionId: r.civitaiVersionId ?? null,
+      civitaiUrl: r.civitaiUrl ?? null,
+      baseModel: r.baseModel ?? null,
+      recommendedWeight: r.recommendedWeight !== null && r.recommendedWeight !== void 0 ? Number(r.recommendedWeight) : null,
+      civitaiDescription: r.civitaiDescription ?? null,
+      previewImages: parsePreviewImagesJson(r.previewImagesJson, r.modelId),
+      civitaiFetchedAt: r.civitaiFetchedAt ?? null,
+      hfRepoId: r.hfRepoId ?? null,
+      userNotes: r.userNotes ?? null,
+      nickname: r.nickname || null,
+      mentionEnabled: Boolean(r.mentionEnabled),
+      defaultModelStrength: Number(r.defaultModelStrength ?? 1),
+      defaultClipStrength: Number(r.defaultClipStrength ?? 1),
+      triggerWord: r.triggerWord || null,
+      llmDescription: r.llmDescription || null,
+      civitaiCreatorUsername: r.civitaiCreatorUsername || null,
+      isOwnCivitaiUpload: Boolean(r.isOwnCivitaiUpload),
+      civitaiStats: parseCivitaiStatsJson(r.civitaiStatsJson),
+      civitaiComments: parseCivitaiCommentsJson(r.civitaiCommentsJson),
+      civitaiStatsSyncedAt: r.civitaiStatsSyncedAt || null,
+      imageCount: Number(r.imageCount || 0),
+      workflowCount: Number(r.workflowCount || 0),
+      averageRating: Number(r.avgRating ? Number(r.avgRating).toFixed(2) : 0),
+      minModelStrength: r.minModelStrength !== null ? Number(Number(r.minModelStrength).toFixed(2)) : null,
+      maxModelStrength: r.maxModelStrength !== null ? Number(Number(r.maxModelStrength).toFixed(2)) : null,
+      avgModelStrength: r.avgModelStrength !== null ? Number(Number(r.avgModelStrength).toFixed(2)) : null,
+      minClipStrength: r.minClipStrength !== null ? Number(Number(r.minClipStrength).toFixed(2)) : null,
+      maxClipStrength: r.maxClipStrength !== null ? Number(Number(r.maxClipStrength).toFixed(2)) : null,
+      characters: linkedChars
+    };
   });
 }
-var init_galleryQueryService = __esm({
-  "src/server/services/galleryQueryService.ts"() {
+function listLoraExplorerItems(options) {
+  const compact = Boolean(options?.compact);
+  return getOrBuildStampedCatalog(
+    compact ? "loras:compact" : "loras:full",
+    () => compact ? loadCompactLoraExplorerItems() : loadFullLoraExplorerItems()
+  );
+}
+var init_loraExplorerCatalogService = __esm({
+  "src/server/services/gallery/loraExplorerCatalogService.ts"() {
     init_db();
-    init_visualTaggerService();
-    init_seriesService();
     init_civitaiHttpAndParse();
     init_civitaiModelStatsHelper();
-    init_civitaiActivitySyncService();
     init_characterService();
-    init_galleryPoolCache();
     init_stampedCatalogCache();
+  }
+});
+
+// src/server/services/galleryQueryService.ts
+var init_galleryQueryService = __esm({
+  "src/server/services/galleryQueryService.ts"() {
+    init_galleryImageHydrator();
+    init_galleryPageQuery();
+    init_loraExplorerCatalogService();
   }
 });
 
@@ -27334,7 +27374,7 @@ function clampStrength(value, fallback = 1) {
   if (!Number.isFinite(n)) return fallback;
   return Math.max(-10, Math.min(10, Math.round(n * 100) / 100));
 }
-function normalizeModelKey(name) {
+function normalizeModelKey2(name) {
   return name.trim().replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|pt|ckpt|pth|bin|gguf|sft)$/i, "").toLowerCase();
 }
 function cleanNickname(raw) {
@@ -27363,8 +27403,8 @@ function listLoraPresets() {
   const loraModelMap = /* @__PURE__ */ new Map();
   const baseModelMap = /* @__PURE__ */ new Map();
   for (const m of modelRows) {
-    const kFile = normalizeModelKey(m.filename);
-    const kName = normalizeModelKey(m.name);
+    const kFile = normalizeModelKey2(m.filename);
+    const kName = normalizeModelKey2(m.name);
     if (m.model_type === "lora") {
       if (kFile) loraModelMap.set(kFile, m);
       if (kName && !loraModelMap.has(kName)) loraModelMap.set(kName, m);
@@ -27375,14 +27415,14 @@ function listLoraPresets() {
   }
   const triggerMap = /* @__PURE__ */ new Map();
   for (const cl of charLoraRows) {
-    const k = normalizeModelKey(cl.lora_name);
+    const k = normalizeModelKey2(cl.lora_name);
     if (k && cl.trigger_word?.trim() && !triggerMap.has(k)) {
       triggerMap.set(k, cl.trigger_word.trim());
     }
   }
   const itemsByPreset = /* @__PURE__ */ new Map();
   for (const row of itemRows) {
-    const key = normalizeModelKey(row.lora_name);
+    const key = normalizeModelKey2(row.lora_name);
     const matched = loraModelMap.get(key);
     const item = {
       id: row.id,
@@ -27402,7 +27442,7 @@ function listLoraPresets() {
   }
   return presetRows.map((p) => {
     const ckptRaw = (p.checkpoint_name || "").trim() || null;
-    const ckptMeta = ckptRaw ? baseModelMap.get(normalizeModelKey(ckptRaw)) : void 0;
+    const ckptMeta = ckptRaw ? baseModelMap.get(normalizeModelKey2(ckptRaw)) : void 0;
     return {
       id: p.id,
       name: p.name,
@@ -27434,7 +27474,7 @@ function saveLoraPreset(payload) {
   const cleanItems = [];
   for (const item of rawItems) {
     const loraName = (item?.loraName || "").trim();
-    const key = normalizeModelKey(loraName);
+    const key = normalizeModelKey2(loraName);
     if (!key || seenLoras.has(key)) continue;
     seenLoras.add(key);
     const modelStrength = clampStrength(item.modelStrength, 1);
