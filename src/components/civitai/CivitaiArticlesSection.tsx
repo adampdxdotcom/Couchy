@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -9,8 +9,11 @@ import {
   Heart,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MessageSquare,
+  Paperclip,
   RefreshCw,
+  RotateCcw,
   Send,
   Save,
   X,
@@ -19,6 +22,7 @@ import {
 import { api } from '../../api/client.ts';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
 import type {
+  CivitaiArticleAttachment,
   CivitaiArticleCoverImage,
   CivitaiArticleDetail,
   CivitaiArticleSummary,
@@ -60,6 +64,9 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
   const [tagsInput, setTagsInput] = useState<string>('');
   const [nsfw, setNsfw] = useState<boolean>(false);
   const [content, setContent] = useState<string>('');
+  const [preservedBlocks, setPreservedBlocks] = useState<Record<string, string>>({});
+  const [existingAttachments, setExistingAttachments] = useState<CivitaiArticleAttachment[]>([]);
+  const [existingPublishedAt, setExistingPublishedAt] = useState<string | null>(null);
   const [localCoverImage, setLocalCoverImage] = useState<ImageRecord | null>(null);
   const [existingCoverImage, setExistingCoverImage] = useState<CivitaiArticleCoverImage | null>(null);
 
@@ -91,6 +98,9 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
     setTagsInput('');
     setNsfw(false);
     setContent('');
+    setPreservedBlocks({});
+    setExistingAttachments([]);
+    setExistingPublishedAt(null);
     setLocalCoverImage(null);
     setExistingCoverImage(null);
     setInlineUploadError(null);
@@ -130,6 +140,9 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
       setTagsInput(art.tags.join(', '));
       setNsfw(art.nsfw);
       setContent(art.content);
+      setPreservedBlocks(art.preservedBlocks || {});
+      setExistingAttachments(art.attachments || []);
+      setExistingPublishedAt(art.publishedAt || null);
       setLocalCoverImage(null);
       setExistingCoverImage(art.coverImage);
     } catch (err: any) {
@@ -202,6 +215,9 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
         id: mode === 'edit_existing' && loadedArticle ? loadedArticle.id : null,
         title: title.trim(),
         content,
+        preservedBlocks,
+        attachments: existingAttachments,
+        publishedAt: existingPublishedAt,
         tags,
         nsfw,
         coverImageId: localCoverImage ? localCoverImage.id : null,
@@ -237,6 +253,12 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
 
   const showEditorForm = mode === 'new' || (mode === 'edit_existing' && loadedArticle !== null);
   const isEditingPublished = mode === 'edit_existing' && loadedArticle?.status === 'Published';
+
+  const preservedIds = useMemo(() => Object.keys(preservedBlocks), [preservedBlocks]);
+  const missingPreservedCount = useMemo(() => {
+    if (preservedIds.length === 0) return 0;
+    return preservedIds.filter((id) => !content.includes(`data-block-id="${id}"`)).length;
+  }, [preservedIds, content]);
 
   return (
     <section className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
@@ -527,9 +549,56 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
 
             {/* Article Rich-Text Body */}
             <div className="space-y-1.5">
-              <label className="block text-[11px] text-zinc-400">
-                Article Content <span className="text-rose-400">*</span>
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[11px] text-zinc-400">
+                  Article Content <span className="text-rose-400">*</span>
+                </label>
+                {existingAttachments.length > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
+                    <Paperclip className="w-3 h-3 text-indigo-400" />
+                    <span>
+                      {existingAttachments.length}{' '}
+                      {existingAttachments.length === 1 ? 'file attachment' : 'file attachments'} preserved
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {preservedIds.length > 0 && missingPreservedCount === 0 && (
+                <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-300 flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span>
+                    Preserving{' '}
+                    <strong className="font-mono tabular-nums text-zinc-100">
+                      {preservedIds.length}
+                    </strong>{' '}
+                    Civitai media/widget {preservedIds.length === 1 ? 'block' : 'blocks'} — editing text keeps them intact on save.
+                  </span>
+                </div>
+              )}
+
+              {missingPreservedCount > 0 && (
+                <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      {missingPreservedCount} preserved Civitai{' '}
+                      {missingPreservedCount === 1 ? 'block was' : 'blocks were'} removed from the editor. Use Undo or reload if you want to keep all original media/widgets.
+                    </span>
+                  </div>
+                  {loadedArticle && (
+                    <button
+                      type="button"
+                      onClick={() => void loadArticleForEdit(loadedArticle.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900 border border-amber-500/40 text-amber-200 hover:text-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reload Original</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <CivitaiRichTextEditor
                 value={content}
                 disabled={isSaving}

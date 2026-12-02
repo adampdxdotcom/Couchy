@@ -10,6 +10,7 @@ import {
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { resolveAuthenticatedCivitaiUsername } from './civitaiCreatorModelsService.ts';
 import type {
+  CivitaiArticleAttachment,
   CivitaiArticleCoverImage,
   CivitaiArticleDetail,
   CivitaiArticleStats,
@@ -20,6 +21,16 @@ import type {
   CivitaiArticleUpsertResponse,
   CivitaiArticlesListResponse,
 } from '../../../shared/civitaiArticleTypes.ts';
+import {
+  prepareArticleHtmlForEditor,
+  restorePreservedBlocks,
+} from './civitaiArticleHtmlPreservation.ts';
+
+export {
+  prepareArticleHtmlForEditor,
+  restorePreservedBlocks,
+  sanitizeArticleHtml,
+} from './civitaiArticleHtmlPreservation.ts';
 
 const CIVITAI_IMAGE_CDN_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
 
@@ -36,19 +47,27 @@ export class CivitaiArticleValidationError extends Error {
   }
 }
 
-/**
- * Strips dangerous HTML tags, event handlers, and javascript:/data: URLs from TipTap HTML
- * while preserving safe rich-text formatting and HTTPS inline images.
- */
-export function sanitizeArticleHtml(raw: string | null | undefined): string {
-  if (!raw || !raw.trim()) return '';
-  return raw
-    .replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/href\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'href="#"')
-    .replace(/src\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'src=""')
-    .trim();
+function normalizeAttachments(rawAttachments: unknown): CivitaiArticleAttachment[] {
+  if (!Array.isArray(rawAttachments)) return [];
+  const out: CivitaiArticleAttachment[] = [];
+  for (const item of rawAttachments) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const url = String(obj.url || '').trim();
+    const name = String(obj.name || '').trim();
+    if (!url || !name) continue;
+    // Allow plain storage keys or safe https URLs only
+    if (url.includes(':') && !/^https:\/\//i.test(url)) continue;
+    const sizeKB = Number(obj.sizeKB ?? 0);
+    const idNum = Number(obj.id);
+    out.push({
+      ...(Number.isInteger(idNum) && idNum > 0 ? { id: idNum } : {}),
+      url,
+      name,
+      sizeKB: Number.isFinite(sizeKB) && sizeKB >= 0 ? sizeKB : 0,
+    });
+  }
+  return out;
 }
 
 function buildCivitaiCdnImageUrl(raw: string | null | undefined, width?: number): string | null {
@@ -304,10 +323,15 @@ export async function getCivitaiArticleDetail(
         .filter(Boolean)
     : [];
 
+  const prepared = prepareArticleHtmlForEditor(typeof raw.content === 'string' ? raw.content : '');
+
   return {
     id,
     title: String(raw.title || ''),
-    content: typeof raw.content === 'string' ? sanitizeArticleHtml(raw.content) : '',
+    content: prepared.editorHtml,
+    preservedBlocks: prepared.preservedBlocks,
+    preservedBlockCount: prepared.preservedBlockCount,
+    attachments: normalizeAttachments(raw.attachments),
     status: normalizeArticleStatus(raw),
     nsfw: Boolean(raw.nsfw || Number(raw.userNsfwLevel || raw.nsfwLevel || 0) >= 4),
     coverImage: extractCoverImage(raw),
@@ -333,11 +357,11 @@ export async function upsertCivitaiArticle(
   }
 
   const title = String(raw.title || '').trim();
-  const cleanContent = sanitizeArticleHtml(raw.content);
+  const restoredContent = restorePreservedBlocks(raw.content, raw.preservedBlocks);
   if (!title) throw new CivitaiArticleValidationError('Article title is required.');
   if (title.length > 200) throw new CivitaiArticleValidationError('Article title must be 200 characters or fewer.');
-  if (!cleanContent) throw new CivitaiArticleValidationError('Article body content is required.');
-  if (cleanContent.length > 500_000) {
+  if (!restoredContent) throw new CivitaiArticleValidationError('Article body content is required.');
+  if (restoredContent.length > 500_000) {
     throw new CivitaiArticleValidationError('Article body content exceeds the maximum allowed size.');
   }
 
@@ -347,6 +371,7 @@ export async function upsertCivitaiArticle(
       : null;
   const status: 'Draft' | 'Published' = raw.status === 'Published' ? 'Published' : 'Draft';
   const tags = normalizeTags(raw.tags);
+  const attachments = normalizeAttachments(raw.attachments);
 
   // Resolve cover image: upload newly chosen local gallery image, or retain existing cover
   let coverImagePayload: Record<string, unknown> | undefined;
@@ -377,18 +402,23 @@ export async function upsertCivitaiArticle(
   const payload: Record<string, unknown> = {
     ...(existingId ? { id: existingId } : {}),
     title,
-    content: cleanContent,
+    content: restoredContent,
     tags: tags.map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     userNsfwLevel: raw.nsfw ? 4 : 1,
     status,
+    ...(attachments.length > 0 ? { attachments } : {}),
     ...(coverImagePayload ? { coverImage: coverImagePayload } : {}),
     ...(coverUuid ? { cover: coverUuid } : {}),
   };
 
   let superjsonMeta: Record<string, unknown> | undefined;
   if (status === 'Published') {
-    payload.publishedAt = new Date().toISOString();
+    const preservedPublishedDate =
+      raw.publishedAt && !Number.isNaN(Date.parse(raw.publishedAt))
+        ? new Date(raw.publishedAt).toISOString()
+        : new Date().toISOString();
+    payload.publishedAt = preservedPublishedDate;
     superjsonMeta = { values: { publishedAt: ['Date'] } };
   }
 

@@ -29236,17 +29236,235 @@ var init_civitaiModelsRoutes = __esm({
   }
 });
 
-// src/server/services/civitai/civitaiArticlesService.ts
-function sanitizeArticleHtml(raw) {
+// src/server/services/civitai/civitaiArticleHtmlPreservation.ts
+function resolveCivitaiDisplayImageUrl(raw, width = 1024) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/^https:\/\//i.test(s)) return s;
+  if (/^http:\/\/image\.civitai\.com\//i.test(s)) return s.replace(/^http:/i, "https:");
+  if (UUID_PATTERN.test(s)) {
+    return `${CIVITAI_IMAGE_CDN_BASE2}/${encodeURIComponent(s)}/width=${width}`;
+  }
+  return null;
+}
+function isAllowedIframeTag(iframeTag) {
+  const srcMatch = iframeTag.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const src = (srcMatch?.[1] || srcMatch?.[2] || srcMatch?.[3] || "").trim();
+  if (!src) return false;
+  try {
+    const parsed = new URL(src);
+    return parsed.protocol === "https:" && ALLOWED_EMBED_IFRAME_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function sanitizeArticleHtml(raw, opts) {
   if (!raw || !raw.trim()) return "";
-  return raw.replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*\/?>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/href\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'href="#"').replace(/src\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'src=""').trim();
+  let cleaned = raw.replace(/<(script|object|embed|style|form|svg|math|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<(script|object|embed|style|form|svg|math|base|meta)\b[^>]*\/?>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(
+    /href\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi,
+    'href="#"'
+  ).replace(
+    /src\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi,
+    'src=""'
+  );
+  cleaned = cleaned.replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>|<iframe\b[^>]*\/?>/gi, (match) => {
+    if (opts?.allowTrustedEmbedIframes && isAllowedIframeTag(match)) {
+      return match;
+    }
+    return "";
+  });
+  return cleaned.trim();
+}
+function escapeAttr(val) {
+  return val.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function decodeAttr(val) {
+  return val.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function extractPreviewImageUrls(htmlFragment) {
+  const urls = [];
+  const seen = /* @__PURE__ */ new Set();
+  const attrPattern = /\b(?:src|data-src|url|data-url|uuid|data-uuid|image|data-image)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  let match;
+  while ((match = attrPattern.exec(htmlFragment)) !== null) {
+    const rawVal = (match[1] || match[2] || "").trim();
+    if (!rawVal) continue;
+    if (/^https?:\/\//i.test(rawVal) && !/(?:image\.civitai\.com|images\.civitai\.com|\.(?:png|jpe?g|webp|gif|avif)(?:[?#]|$))/i.test(rawVal)) {
+      continue;
+    }
+    const displayUrl = resolveCivitaiDisplayImageUrl(rawVal);
+    if (displayUrl && !seen.has(displayUrl)) {
+      seen.add(displayUrl);
+      urls.push(displayUrl);
+      if (urls.length >= 12) break;
+    }
+  }
+  return urls;
+}
+function describePreservedBlock(tagName, attrs, previewUrls) {
+  const lower = `${tagName} ${attrs}`.toLowerCase();
+  if (tagName === "table") return { label: "Table", kind: "table" };
+  if (lower.includes("youtube")) return { label: "YouTube Embed", kind: "embed" };
+  if (lower.includes("instagram")) return { label: "Instagram Embed", kind: "embed" };
+  if (lower.includes("strawpoll")) return { label: "StrawPoll Widget", kind: "embed" };
+  if (lower.includes("vimeo")) return { label: "Vimeo Embed", kind: "embed" };
+  if (tagName === "video" || lower.includes('type="video"')) return { label: "Civitai Video", kind: "media" };
+  if (lower.includes("carousel")) {
+    return {
+      label: previewUrls.length > 0 ? `Civitai Carousel (${previewUrls.length})` : "Civitai Carousel",
+      kind: "media"
+    };
+  }
+  if (previewUrls.length > 1) return { label: `Civitai Images (${previewUrls.length})`, kind: "media" };
+  if (previewUrls.length === 1 || tagName === "figure" || tagName === "edge-media" || lower.includes("media")) {
+    return { label: "Civitai Image", kind: "media" };
+  }
+  if (lower.includes("model") || lower.includes("resource")) return { label: "Civitai Model Embed", kind: "widget" };
+  if (tagName === "iframe") return { label: "Embedded Widget", kind: "embed" };
+  return { label: "Civitai Widget", kind: "widget" };
+}
+function shouldPreserveElement(tagName, attrs, innerHtml) {
+  if (tagName === "figure" || tagName === "edge-media" || tagName === "video" || tagName === "table" || tagName === "iframe") {
+    return true;
+  }
+  if (tagName === "div") {
+    if (/\b(?:data-[a-z0-9-]+|url|src|uuid)\s*=/i.test(attrs)) return true;
+    if (/<(?:img|figure|video|iframe|edge-media)\b/i.test(innerHtml)) return true;
+  }
+  return false;
+}
+function findBalancedElementEnd(html, tagName, openEnd) {
+  const tagRegex = new RegExp(`<(\\/?)(${tagName})\\b[^>]*>`, "gi");
+  tagRegex.lastIndex = openEnd;
+  let depth = 1;
+  let match;
+  while ((match = tagRegex.exec(html)) !== null) {
+    const full = match[0];
+    const isClose = match[1] === "/";
+    const isSelfClose = !isClose && /\/\s*>$/.test(full);
+    if (isSelfClose) continue;
+    depth += isClose ? -1 : 1;
+    if (depth === 0) {
+      return tagRegex.lastIndex;
+    }
+  }
+  return -1;
+}
+function prepareArticleHtmlForEditor(rawHtml) {
+  const sanitized = sanitizeArticleHtml(rawHtml, { allowTrustedEmbedIframes: true });
+  if (!sanitized) {
+    return { editorHtml: "", preservedBlocks: {}, preservedBlockCount: 0 };
+  }
+  const preservedBlocks = {};
+  let blockCounter = 0;
+  let result = "";
+  let cursor = 0;
+  const candidateOpenTag = /<(div|figure|edge-media|video|table|iframe)\b([^>]*)>/gi;
+  while (cursor < sanitized.length) {
+    candidateOpenTag.lastIndex = cursor;
+    const match = candidateOpenTag.exec(sanitized);
+    if (!match) {
+      result += sanitized.slice(cursor);
+      break;
+    }
+    const startIdx = match.index;
+    const openTagFull = match[0];
+    const tagName = match[1].toLowerCase();
+    const attrs = match[2] || "";
+    const isSelfClosing = /\/\s*>$/.test(openTagFull);
+    const openEnd = candidateOpenTag.lastIndex;
+    const endIdx = isSelfClosing ? openEnd : findBalancedElementEnd(sanitized, tagName, openEnd);
+    if (endIdx === -1) {
+      result += sanitized.slice(cursor, openEnd);
+      cursor = openEnd;
+      continue;
+    }
+    const fullElement = sanitized.slice(startIdx, endIdx);
+    const innerHtml = isSelfClosing ? "" : sanitized.slice(openEnd, endIdx - `</${tagName}>`.length);
+    if (!shouldPreserveElement(tagName, attrs, innerHtml)) {
+      result += sanitized.slice(cursor, openEnd);
+      cursor = openEnd;
+      continue;
+    }
+    blockCounter += 1;
+    const blockId = `blk_${blockCounter}`;
+    preservedBlocks[blockId] = fullElement;
+    const previewUrls = extractPreviewImageUrls(fullElement);
+    const { label, kind } = describePreservedBlock(tagName, attrs, previewUrls);
+    result += sanitized.slice(cursor, startIdx);
+    result += `<div data-civitai-preserved-block="1" data-block-id="${escapeAttr(blockId)}" data-block-label="${escapeAttr(label)}" data-block-kind="${escapeAttr(kind)}" data-preview-urls="${escapeAttr(JSON.stringify(previewUrls))}"></div>`;
+    cursor = endIdx;
+  }
+  return {
+    editorHtml: result.trim(),
+    preservedBlocks,
+    preservedBlockCount: blockCounter
+  };
+}
+function restorePreservedBlocks(editorHtml, preservedBlocks) {
+  const sanitizedEditor = sanitizeArticleHtml(editorHtml, { allowTrustedEmbedIframes: false });
+  if (!sanitizedEditor) return "";
+  if (!preservedBlocks || Object.keys(preservedBlocks).length === 0) {
+    return sanitizedEditor;
+  }
+  return sanitizedEditor.replace(/<div\b([^>]*data-civitai-preserved-block\s*=\s*(?:"1"|'1'|1)[^>]*)><\/div>/gi, (_full, attrs) => {
+    const idMatch = attrs.match(/\bdata-block-id\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const blockId = decodeAttr((idMatch?.[1] || idMatch?.[2] || "").trim());
+    if (!blockId || !Object.prototype.hasOwnProperty.call(preservedBlocks, blockId)) {
+      return "";
+    }
+    return sanitizeArticleHtml(preservedBlocks[blockId], { allowTrustedEmbedIframes: true });
+  }).trim();
+}
+var CIVITAI_IMAGE_CDN_BASE2, UUID_PATTERN, ALLOWED_EMBED_IFRAME_HOSTS;
+var init_civitaiArticleHtmlPreservation = __esm({
+  "src/server/services/civitai/civitaiArticleHtmlPreservation.ts"() {
+    CIVITAI_IMAGE_CDN_BASE2 = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
+    UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[a-z0-9]{2,5})?$/i;
+    ALLOWED_EMBED_IFRAME_HOSTS = /* @__PURE__ */ new Set([
+      "youtube.com",
+      "www.youtube.com",
+      "youtube-nocookie.com",
+      "www.youtube-nocookie.com",
+      "player.vimeo.com",
+      "strawpoll.com",
+      "www.strawpoll.com",
+      "civitai.com",
+      "www.civitai.com",
+      "instagram.com",
+      "www.instagram.com"
+    ]);
+  }
+});
+
+// src/server/services/civitai/civitaiArticlesService.ts
+function normalizeAttachments(rawAttachments) {
+  if (!Array.isArray(rawAttachments)) return [];
+  const out = [];
+  for (const item of rawAttachments) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const url = String(obj.url || "").trim();
+    const name = String(obj.name || "").trim();
+    if (!url || !name) continue;
+    if (url.includes(":") && !/^https:\/\//i.test(url)) continue;
+    const sizeKB = Number(obj.sizeKB ?? 0);
+    const idNum = Number(obj.id);
+    out.push({
+      ...Number.isInteger(idNum) && idNum > 0 ? { id: idNum } : {},
+      url,
+      name,
+      sizeKB: Number.isFinite(sizeKB) && sizeKB >= 0 ? sizeKB : 0
+    });
+  }
+  return out;
 }
 function buildCivitaiCdnImageUrl(raw, width) {
   const s = String(raw || "").trim();
   if (!s) return null;
   if (/^https?:\/\//i.test(s)) return s;
   const suffix = width ? `width=${width}` : "original=true";
-  return `${CIVITAI_IMAGE_CDN_BASE2}/${encodeURIComponent(s)}/${suffix}`;
+  return `${CIVITAI_IMAGE_CDN_BASE3}/${encodeURIComponent(s)}/${suffix}`;
 }
 function extractArticleStats(raw) {
   const s = raw?.stats || {};
@@ -29428,10 +29646,14 @@ async function getCivitaiArticleDetail(articleId, deps) {
   }
   const id = Number(raw.id);
   const tags = Array.isArray(raw.tags) ? raw.tags.map((t) => String(t?.name ?? t?.tag?.name ?? t ?? "").trim()).filter(Boolean) : [];
+  const prepared = prepareArticleHtmlForEditor(typeof raw.content === "string" ? raw.content : "");
   return {
     id,
     title: String(raw.title || ""),
-    content: typeof raw.content === "string" ? sanitizeArticleHtml(raw.content) : "",
+    content: prepared.editorHtml,
+    preservedBlocks: prepared.preservedBlocks,
+    preservedBlockCount: prepared.preservedBlockCount,
+    attachments: normalizeAttachments(raw.attachments),
     status: normalizeArticleStatus(raw),
     nsfw: Boolean(raw.nsfw || Number(raw.userNsfwLevel || raw.nsfwLevel || 0) >= 4),
     coverImage: extractCoverImage(raw),
@@ -29448,16 +29670,17 @@ async function upsertCivitaiArticle(raw, deps) {
     throw new CivitaiArticleValidationError("CIVITAI_API_KEY is not configured.");
   }
   const title = String(raw.title || "").trim();
-  const cleanContent = sanitizeArticleHtml(raw.content);
+  const restoredContent = restorePreservedBlocks(raw.content, raw.preservedBlocks);
   if (!title) throw new CivitaiArticleValidationError("Article title is required.");
   if (title.length > 200) throw new CivitaiArticleValidationError("Article title must be 200 characters or fewer.");
-  if (!cleanContent) throw new CivitaiArticleValidationError("Article body content is required.");
-  if (cleanContent.length > 5e5) {
+  if (!restoredContent) throw new CivitaiArticleValidationError("Article body content is required.");
+  if (restoredContent.length > 5e5) {
     throw new CivitaiArticleValidationError("Article body content exceeds the maximum allowed size.");
   }
   const existingId = raw.id !== void 0 && raw.id !== null && Number.isInteger(Number(raw.id)) && Number(raw.id) > 0 ? Number(raw.id) : null;
   const status = raw.status === "Published" ? "Published" : "Draft";
   const tags = normalizeTags(raw.tags);
+  const attachments = normalizeAttachments(raw.attachments);
   let coverImagePayload;
   let coverUuid;
   if (raw.coverImageId && Number.isInteger(Number(raw.coverImageId)) && Number(raw.coverImageId) > 0) {
@@ -29484,17 +29707,19 @@ async function upsertCivitaiArticle(raw, deps) {
   const payload = {
     ...existingId ? { id: existingId } : {},
     title,
-    content: cleanContent,
+    content: restoredContent,
     tags: tags.map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     userNsfwLevel: raw.nsfw ? 4 : 1,
     status,
+    ...attachments.length > 0 ? { attachments } : {},
     ...coverImagePayload ? { coverImage: coverImagePayload } : {},
     ...coverUuid ? { cover: coverUuid } : {}
   };
   let superjsonMeta;
   if (status === "Published") {
-    payload.publishedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const preservedPublishedDate = raw.publishedAt && !Number.isNaN(Date.parse(raw.publishedAt)) ? new Date(raw.publishedAt).toISOString() : (/* @__PURE__ */ new Date()).toISOString();
+    payload.publishedAt = preservedPublishedDate;
     superjsonMeta = { values: { publishedAt: ["Date"] } };
   }
   const trpc = new CivitaiTrpcClient(apiKey, deps);
@@ -29511,7 +29736,7 @@ async function upsertCivitaiArticle(raw, deps) {
     editUrl: `https://civitai.com/articles/${savedId}/edit`
   };
 }
-var CIVITAI_IMAGE_CDN_BASE2, CivitaiArticleValidationError;
+var CIVITAI_IMAGE_CDN_BASE3, CivitaiArticleValidationError;
 var init_civitaiArticlesService = __esm({
   "src/server/services/civitai/civitaiArticlesService.ts"() {
     init_db();
@@ -29521,7 +29746,9 @@ var init_civitaiArticlesService = __esm({
     init_civitaiMcpClient();
     init_civitaiTrpcClient();
     init_civitaiCreatorModelsService();
-    CIVITAI_IMAGE_CDN_BASE2 = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
+    init_civitaiArticleHtmlPreservation();
+    init_civitaiArticleHtmlPreservation();
+    CIVITAI_IMAGE_CDN_BASE3 = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
     CivitaiArticleValidationError = class extends Error {
       constructor(message) {
         super(message);

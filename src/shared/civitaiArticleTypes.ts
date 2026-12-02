@@ -27,10 +27,23 @@ export interface CivitaiArticleCoverImage {
   height: number | null;
 }
 
+export interface CivitaiArticleAttachment {
+  id?: number;
+  url: string;
+  name: string;
+  sizeKB: number;
+}
+
 export interface CivitaiArticleDetail {
   id: number;
   title: string;
+  /** Editor-ready HTML with custom Civitai blocks wrapped as preserved placeholders */
   content: string;
+  /** Map of placeholder block IDs -> original sanitized Civitai HTML for lossless round-trip */
+  preservedBlocks: Record<string, string>;
+  preservedBlockCount: number;
+  /** Existing file attachments preserved during updates */
+  attachments: CivitaiArticleAttachment[];
   status: CivitaiArticleStatus;
   nsfw: boolean;
   coverImage: CivitaiArticleCoverImage | null;
@@ -52,6 +65,12 @@ export interface CivitaiArticleUpsertRequest {
   id?: number | null;
   title: string;
   content: string;
+  /** Preserved Civitai HTML block map returned by getCivitaiArticleDetail */
+  preservedBlocks?: Record<string, string>;
+  /** Existing article file attachments to retain untouched on update */
+  attachments?: CivitaiArticleAttachment[];
+  /** Existing publish timestamp preserved when saving edits to a published article */
+  publishedAt?: string | null;
   tags?: string[];
   nsfw?: boolean;
   /** Optional local Couchy gallery image ID to upload as the cover image */

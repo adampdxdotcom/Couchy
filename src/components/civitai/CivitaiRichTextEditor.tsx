@@ -5,7 +5,7 @@ import { TextStyle } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import Image from '@tiptap/extension-image';
+import { CivitaiImage, CivitaiPreservedBlock } from './civitaiTipTapExtensions.tsx';
 import {
   AlignCenter,
   AlignLeft,
@@ -107,13 +107,14 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       Color,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Placeholder.configure({ placeholder }),
-      // Block inline base64 data URIs so only hosted https:// images are embedded
-      Image.configure({
+      // Extended Civitai image node (resolves UUIDs & preserves custom attributes) + lossless preserved widget blocks
+      CivitaiImage.configure({
         allowBase64: false,
         HTMLAttributes: {
           referrerpolicy: 'no-referrer',
         },
       }),
+      CivitaiPreservedBlock,
     ],
     content: value || '',
     editable: !disabled,

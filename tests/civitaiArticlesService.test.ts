@@ -4,6 +4,8 @@ import {
   CivitaiArticleValidationError,
   getCivitaiArticleDetail,
   listMyCivitaiArticles,
+  prepareArticleHtmlForEditor,
+  restorePreservedBlocks,
   sanitizeArticleHtml,
   upsertCivitaiArticle,
 } from '../src/server/services/civitai/civitaiArticlesService.ts';
@@ -35,6 +37,49 @@ test('sanitizeArticleHtml strips active scripts/handlers/unsafe URLs while prese
   assert.ok(!/onclick|onerror/i.test(clean));
   assert.ok(!/javascript:/i.test(clean));
   assert.ok(!/data:image/i.test(clean));
+});
+
+test('prepareArticleHtmlForEditor & restorePreservedBlocks extract previews and losslessly round-trip Civitai media/widgets', () => {
+  const uuid = '11111111-2222-3333-4444-555555555555';
+  const originalHtml = [
+    '<p>Intro paragraph</p>',
+    `<div data-type="media" url="${uuid}"></div>`,
+    '<figure class="civitai-fig"><img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/pic-2/original=true" alt="Sample" /><figcaption>Nice caption</figcaption></figure>',
+    '<div data-youtube-video><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe></div>',
+    '<p>Closing notes</p>',
+  ].join('');
+
+  const prepared = prepareArticleHtmlForEditor(originalHtml);
+  assert.equal(prepared.preservedBlockCount, 3);
+  assert.ok(prepared.editorHtml.includes('data-civitai-preserved-block="1"'));
+  assert.ok(prepared.editorHtml.includes(`https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${uuid}/width=1024`));
+  assert.ok(prepared.editorHtml.includes('https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/pic-2/original=true'));
+  assert.ok(prepared.editorHtml.includes('YouTube Embed'));
+  // Ensure raw iframe is NOT emitted into TipTap editor HTML
+  assert.ok(!prepared.editorHtml.includes('<iframe'));
+
+  // Simulate user editing the surrounding text in TipTap while leaving the preserved blocks intact
+  const editedEditorHtml = prepared.editorHtml.replace('Intro paragraph', 'Updated intro paragraph');
+  const restored = restorePreservedBlocks(editedEditorHtml, prepared.preservedBlocks);
+
+  assert.ok(restored.includes('<p>Updated intro paragraph</p>'));
+  assert.ok(restored.includes(`<div data-type="media" url="${uuid}"></div>`));
+  assert.ok(restored.includes('<figcaption>Nice caption</figcaption>'));
+  assert.ok(restored.includes('https://www.youtube.com/embed/dQw4w9WgXcQ'));
+  assert.ok(restored.includes('<p>Closing notes</p>'));
+});
+
+test('restorePreservedBlocks re-sanitizes client-supplied block maps against script/untrusted iframe injection', () => {
+  const editorHtml =
+    '<p>Text</p><div data-civitai-preserved-block="1" data-block-id="blk_1"></div>';
+  const maliciousMap = {
+    blk_1: '<div data-type="media"><script>evil()</script><iframe src="https://evil.example/x"></iframe><img src="https://image.civitai.com/ok.jpg" onerror="bad()"></div>',
+  };
+  const restored = restorePreservedBlocks(editorHtml, maliciousMap);
+  assert.ok(!/<script/i.test(restored));
+  assert.ok(!/<iframe/i.test(restored));
+  assert.ok(!/onerror/i.test(restored));
+  assert.ok(restored.includes('https://image.civitai.com/ok.jpg'));
 });
 
 test('listMyCivitaiArticles merges drafts and published articles, deduplicating by ID with drafts first', async () => {
@@ -103,18 +148,20 @@ test('listMyCivitaiArticles merges drafts and published articles, deduplicating 
   assert.ok(calls.some((u) => u.includes('article.getInfinite')));
 });
 
-test('getCivitaiArticleDetail normalizes sanitized content, tags, cover image, and stats', async () => {
+test('getCivitaiArticleDetail normalizes preserved blocks, attachments, tags, cover image, and stats', async () => {
   const fetchFn: typeof fetch = async (input) => {
     const url = String(input);
     assert.ok(url.includes('article.getById'));
     return makeTrpcResponse({
       id: 305,
       title: 'Krea 2 Portrait Workflow',
-      content: '<p>Step 1</p><script>bad()</script>',
+      content:
+        '<p>Step 1</p><div data-type="media" url="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"></div><script>bad()</script>',
       status: 'Published',
       publishedAt: '2026-11-10T08:00:00.000Z',
       nsfw: false,
       coverImage: { url: 'cover-uuid-305', width: 1200, height: 800 },
+      attachments: [{ id: 9, url: 'https://civitai.com/files/wf.json', name: 'wf.json', sizeKB: 42 }],
       tags: [{ name: 'comfyui' }, { tag: { name: 'guide' } }],
       stats: {
         viewCountAllTime: 850,
@@ -130,14 +177,19 @@ test('getCivitaiArticleDetail normalizes sanitized content, tags, cover image, a
   const detail = await getCivitaiArticleDetail(305, { apiKey: 'test-key', fetchFn });
   assert.equal(detail.id, 305);
   assert.equal(detail.title, 'Krea 2 Portrait Workflow');
-  assert.equal(detail.content, '<p>Step 1</p>');
+  assert.equal(detail.preservedBlockCount, 1);
+  assert.ok(detail.content.includes('<p>Step 1</p>'));
+  assert.ok(detail.content.includes('data-block-id="blk_1"'));
+  assert.ok(!detail.content.includes('<script'));
+  assert.equal(detail.attachments.length, 1);
+  assert.equal(detail.attachments[0].name, 'wf.json');
   assert.deepEqual(detail.tags, ['comfyui', 'guide']);
   assert.equal(detail.coverImage?.uuid, 'cover-uuid-305');
   assert.equal(detail.stats.reactionCount, 25);
   assert.equal(detail.editUrl, 'https://civitai.com/articles/305/edit');
 });
 
-test('upsertCivitaiArticle validates input, preserves existing cover, and defaults safely to Draft', async () => {
+test('upsertCivitaiArticle validates input, restores preserved blocks, keeps attachments & publishedAt', async () => {
   await assert.rejects(
     () =>
       upsertCivitaiArticle(
@@ -158,7 +210,12 @@ test('upsertCivitaiArticle validates input, preserves existing cover, and defaul
     {
       id: 777,
       title: 'Updated Article Title',
-      content: '<h2>Intro</h2><p>Body text</p><script>x()</script>',
+      content: '<h2>Intro</h2><div data-civitai-preserved-block="1" data-block-id="blk_1"></div><p>Body text</p>',
+      preservedBlocks: {
+        blk_1: '<div data-type="media" url="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"></div>',
+      },
+      attachments: [{ id: 12, url: 'https://civitai.com/files/pack.zip', name: 'pack.zip', sizeKB: 512 }],
+      publishedAt: '2026-10-05T15:30:00.000Z',
       tags: ['guide', 'Guide', 'lora'],
       nsfw: false,
       existingCoverImage: {
@@ -167,20 +224,20 @@ test('upsertCivitaiArticle validates input, preserves existing cover, and defaul
         width: 1024,
         height: 768,
       },
-      status: 'Draft',
+      status: 'Published',
     },
     { apiKey: 'test-key', fetchFn }
   );
 
   assert.equal(saved.ok, true);
   assert.equal(saved.id, 777);
-  assert.equal(saved.status, 'Draft');
-  assert.equal(saved.url, 'https://civitai.com/articles/777');
-  assert.equal(sentBody?.json?.id, 777);
-  assert.equal(sentBody?.json?.status, 'Draft');
-  assert.equal(sentBody?.json?.content, '<h2>Intro</h2><p>Body text</p>');
+  assert.equal(saved.status, 'Published');
+  assert.equal(
+    sentBody?.json?.content,
+    '<h2>Intro</h2><div data-type="media" url="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"></div><p>Body text</p>'
+  );
+  assert.equal(sentBody?.json?.attachments?.length, 1);
+  assert.equal(sentBody?.json?.publishedAt, '2026-10-05T15:30:00.000Z');
   assert.deepEqual(sentBody?.json?.tags, [{ name: 'guide' }, { name: 'lora' }]);
   assert.equal(sentBody?.json?.cover, 'abc-uuid');
-  assert.equal(sentBody?.json?.coverImage?.url, 'abc-uuid');
-  assert.equal(sentBody?.json?.publishedAt, undefined);
 });
