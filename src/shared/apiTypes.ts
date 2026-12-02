@@ -484,6 +484,16 @@ export interface CivitaiUserProfileLink {
   type: string;
 }
 
+export interface CivitaiLeaderboardRank {
+  leaderboardId: string;
+  title: string;
+  description: string | null;
+  position: number;
+  score: number | null;
+  isFeatured: boolean;
+  url: string;
+}
+
 export interface CivitaiUserProfileStats {
   uploadCount: number | null;
   followerCount: number | null;
@@ -529,6 +539,7 @@ export interface CivitaiUserProfileResponse {
   location: string | null;
   nameplate: { name: string | null; color: string | null } | null;
   badges: CivitaiUserProfileBadge[];
+  leaderboardRanks: CivitaiLeaderboardRank[];
   links: CivitaiUserProfileLink[];
   stats: CivitaiUserProfileStats;
   profileUrl: string | null;

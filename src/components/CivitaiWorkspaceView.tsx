@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Trophy,
   User,
 } from 'lucide-react';
 import { api } from '../api/client.ts';
@@ -323,6 +324,53 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                         <span className="text-xs font-medium">{badge.name}</span>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Exposed Leaderboard Ranks */}
+              {profile.leaderboardRanks && profile.leaderboardRanks.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
+                    <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Leaderboard Ranks ({profile.leaderboardRanks.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {profile.leaderboardRanks.map((rank) => {
+                      const rankColorClass =
+                        rank.position <= 10
+                          ? 'text-amber-300'
+                          : rank.isFeatured
+                          ? 'text-indigo-300'
+                          : 'text-zinc-100';
+                      const tooltipParts = [
+                        `${rank.title} — Rank #${rank.position.toLocaleString()}`,
+                        rank.score !== null ? `Score: ${rank.score.toLocaleString()}` : null,
+                        rank.isFeatured ? 'Featured on Civitai profile' : null,
+                        rank.description || null,
+                      ].filter(Boolean);
+
+                      return (
+                        <a
+                          key={rank.leaderboardId}
+                          href={rank.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={tooltipParts.join(' · ')}
+                          className={`group inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-950 border transition-colors ${
+                            rank.isFeatured
+                              ? 'border-indigo-500/45 hover:border-indigo-400/70 text-zinc-100'
+                              : 'border-zinc-800/90 hover:border-zinc-700 text-zinc-200'
+                          }`}
+                        >
+                          <span className={`font-mono font-semibold tabular-nums ${rankColorClass}`}>
+                            #{rank.position.toLocaleString()}
+                          </span>
+                          <span className="text-xs font-medium">{rank.title}</span>
+                          <ExternalLink className="w-3 h-3 text-zinc-500 group-hover:text-zinc-300 shrink-0 transition-colors" />
+                        </a>
+                      );
+                    })}
                   </div>
                 </div>
               )}

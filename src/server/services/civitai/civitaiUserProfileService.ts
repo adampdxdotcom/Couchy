@@ -3,6 +3,11 @@ import { appConfig } from '../../config.ts';
 import { getCivitaiHeaders } from './civitaiHttpClient.ts';
 import { CivitaiMcpClient } from './civitaiMcpClient.ts';
 import { readEligibleCharacterCivitaiStats } from './civitaiEligibleCharacterStats.ts';
+import {
+  buildCivitaiLeaderboardRanks,
+  fetchRawCivitaiLeaderboardData,
+  type RawLeaderboardFetchResult,
+} from './civitaiLeaderboardRanks.ts';
 import type {
   CivitaiUserProfileBadge,
   CivitaiUserProfileLink,
@@ -258,6 +263,7 @@ export async function getCivitaiUserProfile(options?: {
       location: null,
       nameplate: null,
       badges: [],
+      leaderboardRanks: [],
       links: [],
       stats: {
         uploadCount: null,
@@ -326,12 +332,18 @@ export async function getCivitaiUserProfile(options?: {
   const userId =
     toFiniteNumberOrNull(whoami?.userId) ?? toFiniteNumberOrNull(restMe?.id) ?? null;
 
-  // Enrich with Civitai profile data (avatar, cover, bio, links, badges, stats) if username resolved
+  // Enrich with Civitai profile data (avatar, cover, bio, links, badges, stats) and leaderboard ranks in parallel
   let richProfile: any = null;
   let creatorObj: any = null;
+  let rawLeaderboardData: RawLeaderboardFetchResult | null = null;
+  const leaderboardPromise =
+    userId !== null
+      ? fetchRawCivitaiLeaderboardData({ userId, headers, fetchFn })
+      : Promise.resolve(null);
+
   if (username) {
     const trpcInput = encodeURIComponent(JSON.stringify({ json: { username } }));
-    const [profileRaw, creatorRaw] = await Promise.all([
+    const [profileRaw, creatorRaw, lbData] = await Promise.all([
       fetchJsonWithTimeout(
         `https://civitai.com/api/trpc/userProfile.get?input=${trpcInput}`,
         headers,
@@ -342,12 +354,25 @@ export async function getCivitaiUserProfile(options?: {
         headers,
         fetchFn
       ),
+      leaderboardPromise,
     ]);
     richProfile = unwrapTrpcPayload(profileRaw);
     creatorObj = unwrapTrpcPayload(creatorRaw);
+    rawLeaderboardData = lbData;
+  } else {
+    rawLeaderboardData = await leaderboardPromise;
   }
 
   const mergedProfile = richProfile || creatorObj || {};
+  const resolvedUserId = userId ?? toFiniteNumberOrNull(mergedProfile?.id);
+  if (!rawLeaderboardData && resolvedUserId !== null) {
+    rawLeaderboardData = await fetchRawCivitaiLeaderboardData({
+      userId: resolvedUserId,
+      headers,
+      fetchFn,
+    });
+  }
+
   const profileSub = mergedProfile?.profile || {};
   const statsObj = mergedProfile?.stats || creatorObj?.stats || {};
   const rankObj = mergedProfile?.rank || creatorObj?.rank || {};
@@ -397,6 +422,12 @@ export async function getCivitaiUserProfile(options?: {
         : null,
   };
 
+  const leaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData,
+    featuredLeaderboardId: stats.leaderboardId,
+    featuredLeaderboardPosition: stats.leaderboardPosition,
+  });
+
   const response: CivitaiUserProfileResponse = {
     hasCivitaiKey: true,
     connected,
@@ -404,7 +435,7 @@ export async function getCivitaiUserProfile(options?: {
       ? null
       : 'Could not reach Civitai right now. Verify your CIVITAI_API_KEY and internet access.',
     syncedAt: new Date().toISOString(),
-    userId: userId ?? toFiniteNumberOrNull(mergedProfile?.id),
+    userId: resolvedUserId,
     username,
     tier,
     status: typeof restMe?.status === 'string' && restMe.status.trim() ? restMe.status.trim() : null,
@@ -435,6 +466,7 @@ export async function getCivitaiUserProfile(options?: {
         : null,
     nameplate,
     badges,
+    leaderboardRanks,
     links,
     stats,
     profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,

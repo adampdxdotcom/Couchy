@@ -24281,6 +24281,109 @@ var init_civitaiEligibleCharacterStats = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiLeaderboardRanks.ts
+function unwrapTrpcArray(raw) {
+  if (!raw || typeof raw !== "object") return [];
+  const data = raw?.result?.data;
+  const payload = data && typeof data === "object" && "json" in data ? data.json : data;
+  return Array.isArray(payload) ? payload : [];
+}
+function toFiniteNumberOrNull(val) {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+function formatLeaderboardSlug(slug) {
+  const spaced = slug.trim().replace(/[-_]+/g, " ").replace(/([a-zA-Z])(\d)/g, "$1 $2").replace(/\s+/g, " ");
+  return spaced.split(" ").filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+async function fetchTrpcJson(url, headers, fetchFn, timeoutMs = 6e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function fetchRawCivitaiLeaderboardData(params) {
+  const positionsInput = encodeURIComponent(JSON.stringify({ json: { userId: params.userId } }));
+  const boardsInput = encodeURIComponent(JSON.stringify({ json: {} }));
+  const [positionsRaw, boardsRaw] = await Promise.all([
+    fetchTrpcJson(
+      `https://civitai.com/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
+      params.headers,
+      params.fetchFn
+    ),
+    fetchTrpcJson(
+      `https://civitai.com/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
+      params.headers,
+      params.fetchFn
+    )
+  ]);
+  const boardsById = /* @__PURE__ */ new Map();
+  for (const board of unwrapTrpcArray(boardsRaw)) {
+    const id = typeof board?.id === "string" ? board.id.trim() : "";
+    if (!id) continue;
+    const title = typeof board?.title === "string" && board.title.trim() ? board.title.trim() : formatLeaderboardSlug(id);
+    const description = typeof board?.description === "string" && board.description.trim() ? board.description.trim() : null;
+    boardsById.set(id.toLowerCase(), { title, description });
+  }
+  return {
+    positions: unwrapTrpcArray(positionsRaw),
+    boardsById
+  };
+}
+function buildCivitaiLeaderboardRanks(params) {
+  const boardsById = params.raw?.boardsById ?? /* @__PURE__ */ new Map();
+  const featuredKey = params.featuredLeaderboardId?.trim().toLowerCase() || null;
+  const byId = /* @__PURE__ */ new Map();
+  for (const row of params.raw?.positions ?? []) {
+    const leaderboardId = typeof row?.leaderboardId === "string" ? row.leaderboardId.trim() : "";
+    const position = toFiniteNumberOrNull(row?.position);
+    if (!leaderboardId || position === null || position <= 0) continue;
+    const key = leaderboardId.toLowerCase();
+    const existing = byId.get(key);
+    if (existing && existing.position <= position) continue;
+    const meta = boardsById.get(key);
+    byId.set(key, {
+      leaderboardId,
+      title: meta?.title || formatLeaderboardSlug(leaderboardId),
+      description: meta?.description ?? null,
+      position,
+      score: toFiniteNumberOrNull(row?.score),
+      isFeatured: Boolean(featuredKey && key === featuredKey),
+      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`
+    });
+  }
+  if (featuredKey && params.featuredLeaderboardId && params.featuredLeaderboardPosition !== null && params.featuredLeaderboardPosition !== void 0 && params.featuredLeaderboardPosition > 0 && !byId.has(featuredKey)) {
+    const leaderboardId = params.featuredLeaderboardId.trim();
+    const meta = boardsById.get(featuredKey);
+    byId.set(featuredKey, {
+      leaderboardId,
+      title: meta?.title || formatLeaderboardSlug(leaderboardId),
+      description: meta?.description ?? null,
+      position: params.featuredLeaderboardPosition,
+      score: null,
+      isFeatured: true,
+      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`
+    });
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.position !== b.position) return a.position - b.position;
+    if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+}
+var init_civitaiLeaderboardRanks = __esm({
+  "src/server/services/civitai/civitaiLeaderboardRanks.ts"() {
+  }
+});
+
 // src/server/services/civitai/civitaiUserProfileService.ts
 function getAppSetting2(key) {
   const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key);
@@ -24321,7 +24424,7 @@ function stripHtmlToText(raw) {
   const cleaned = raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\n{3,}/g, "\n\n").trim();
   return cleaned || null;
 }
-function toFiniteNumberOrNull(val) {
+function toFiniteNumberOrNull2(val) {
   if (val === null || val === void 0 || val === "") return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
@@ -24444,6 +24547,7 @@ async function getCivitaiUserProfile(options) {
       location: null,
       nameplate: null,
       badges: [],
+      leaderboardRanks: [],
       links: [],
       stats: {
         uploadCount: null,
@@ -24491,12 +24595,14 @@ async function getCivitaiUserProfile(options) {
     setAppSetting2("civitai_account_username", username);
     setAppSetting2("civitai_account_username_ts", String(Date.now()));
   }
-  const userId = toFiniteNumberOrNull(whoami?.userId) ?? toFiniteNumberOrNull(restMe?.id) ?? null;
+  const userId = toFiniteNumberOrNull2(whoami?.userId) ?? toFiniteNumberOrNull2(restMe?.id) ?? null;
   let richProfile = null;
   let creatorObj = null;
+  let rawLeaderboardData = null;
+  const leaderboardPromise = userId !== null ? fetchRawCivitaiLeaderboardData({ userId, headers, fetchFn }) : Promise.resolve(null);
   if (username) {
     const trpcInput = encodeURIComponent(JSON.stringify({ json: { username } }));
-    const [profileRaw, creatorRaw] = await Promise.all([
+    const [profileRaw, creatorRaw, lbData] = await Promise.all([
       fetchJsonWithTimeout(
         `https://civitai.com/api/trpc/userProfile.get?input=${trpcInput}`,
         headers,
@@ -24506,12 +24612,24 @@ async function getCivitaiUserProfile(options) {
         `https://civitai.com/api/trpc/user.getCreator?input=${trpcInput}`,
         headers,
         fetchFn
-      )
+      ),
+      leaderboardPromise
     ]);
     richProfile = unwrapTrpcPayload(profileRaw);
     creatorObj = unwrapTrpcPayload(creatorRaw);
+    rawLeaderboardData = lbData;
+  } else {
+    rawLeaderboardData = await leaderboardPromise;
   }
   const mergedProfile = richProfile || creatorObj || {};
+  const resolvedUserId = userId ?? toFiniteNumberOrNull2(mergedProfile?.id);
+  if (!rawLeaderboardData && resolvedUserId !== null) {
+    rawLeaderboardData = await fetchRawCivitaiLeaderboardData({
+      userId: resolvedUserId,
+      headers,
+      fetchFn
+    });
+  }
   const profileSub = mergedProfile?.profile || {};
   const statsObj = mergedProfile?.stats || creatorObj?.stats || {};
   const rankObj = mergedProfile?.rank || creatorObj?.rank || {};
@@ -24523,36 +24641,41 @@ async function getCivitaiUserProfile(options) {
   const tier = typeof restMe?.tier === "string" && restMe.tier.trim() || typeof whoami?.tier === "string" && whoami.tier.trim() || typeof mergedProfile?.tier === "string" && mergedProfile.tier.trim() || null;
   const connected = Boolean(whoami || restMe || richProfile || creatorObj);
   const stats = {
-    uploadCount: toFiniteNumberOrNull(
+    uploadCount: toFiniteNumberOrNull2(
       statsObj.uploadCountAllTime ?? statsObj.uploadCount ?? mergedProfile?._count?.models
     ),
-    followerCount: toFiniteNumberOrNull(
+    followerCount: toFiniteNumberOrNull2(
       statsObj.followerCountAllTime ?? statsObj.followerCount
     ),
-    followingCount: toFiniteNumberOrNull(
+    followingCount: toFiniteNumberOrNull2(
       statsObj.followingCountAllTime ?? statsObj.followingCount
     ),
-    downloadCount: toFiniteNumberOrNull(
+    downloadCount: toFiniteNumberOrNull2(
       statsObj.downloadCountAllTime ?? statsObj.downloadCount
     ),
-    thumbsUpCount: toFiniteNumberOrNull(
+    thumbsUpCount: toFiniteNumberOrNull2(
       statsObj.thumbsUpCountAllTime ?? statsObj.thumbsUpCount ?? statsObj.favoriteCountAllTime
     ),
-    generationCount: toFiniteNumberOrNull(
+    generationCount: toFiniteNumberOrNull2(
       statsObj.generationCountAllTime ?? statsObj.generationCount
     ),
-    tippedAmountCount: toFiniteNumberOrNull(
+    tippedAmountCount: toFiniteNumberOrNull2(
       statsObj.tippedAmountCountAllTime ?? statsObj.tippedAmountCount
     ),
-    leaderboardPosition: toFiniteNumberOrNull(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
+    leaderboardPosition: toFiniteNumberOrNull2(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
     leaderboardId: typeof rankObj.leaderboardId === "string" && rankObj.leaderboardId.trim() ? rankObj.leaderboardId.trim() : null
   };
+  const leaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData,
+    featuredLeaderboardId: stats.leaderboardId,
+    featuredLeaderboardPosition: stats.leaderboardPosition
+  });
   const response = {
     hasCivitaiKey: true,
     connected,
     error: connected ? null : "Could not reach Civitai right now. Verify your CIVITAI_API_KEY and internet access.",
     syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    userId: userId ?? toFiniteNumberOrNull(mergedProfile?.id),
+    userId: resolvedUserId,
     username,
     tier,
     status: typeof restMe?.status === "string" && restMe.status.trim() ? restMe.status.trim() : null,
@@ -24568,6 +24691,7 @@ async function getCivitaiUserProfile(options) {
     location: typeof profileSub?.location === "string" && profileSub.location.trim() ? profileSub.location.trim() : null,
     nameplate,
     badges,
+    leaderboardRanks,
     links,
     stats,
     profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,
@@ -24588,6 +24712,7 @@ var init_civitaiUserProfileService = __esm({
     init_civitaiHttpClient();
     init_civitaiMcpClient();
     init_civitaiEligibleCharacterStats();
+    init_civitaiLeaderboardRanks();
     PROFILE_CACHE_TTL_MS = 5 * 60 * 1e3;
     CIVITAI_IMAGE_CDN_BASE = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
     cachedProfile = null;

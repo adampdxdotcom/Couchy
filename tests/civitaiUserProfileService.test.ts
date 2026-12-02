@@ -78,6 +78,7 @@ describe('getCivitaiUserProfile', () => {
     assert.equal(profile.connected, false);
     assert.equal(profile.username, null);
     assert.deepEqual(profile.badges, []);
+    assert.deepEqual(profile.leaderboardRanks, []);
     assert.deepEqual(profile.couchySummary, {
       eligibleCharacterCount: 2,
       totalCharacterCount: 3,
@@ -221,6 +222,116 @@ describe('getCivitaiUserProfile', () => {
       leaderboardId: 'overall',
     });
     assert.equal(profile.profileUrl, 'https://civitai.com/user/StudioArtist');
+    // Fallback preserves featured profile rank even when leaderboard.getLeaderboardPositions returns 404
+    assert.deepEqual(profile.leaderboardRanks, [
+      {
+        leaderboardId: 'overall',
+        title: 'Overall',
+        description: null,
+        position: 19,
+        score: null,
+        isFeatured: true,
+        url: 'https://civitai.com/leaderboard/overall',
+      },
+    ]);
+  });
+
+  it('fetches and enriches all exposed leaderboard ranks sorted by best position', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === 'https://civitai.com/api/v1/me') {
+        return makeJsonResponse({ id: 7793894, username: 'maxBedroom', status: 'active' });
+      }
+      if (url.includes('/api/trpc/userProfile.get')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: {
+                id: 7793894,
+                username: 'maxBedroom',
+                rank: { leaderboardId: 'krea2', leaderboardRank: 93 },
+              },
+            },
+          },
+        });
+      }
+      if (url.includes('/api/trpc/leaderboard.getLeaderboardPositions')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { leaderboardId: 'overall', position: 412, score: 820 },
+                { leaderboardId: 'krea2', position: 93, score: 1540 },
+                { leaderboardId: 'character', position: 18, score: 3200 },
+                { leaderboardId: 'custom_slug2', position: 120, score: 450 },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes('/api/trpc/leaderboard.getLeaderboards')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { id: 'overall', title: 'Overall Creators', description: 'All-time creator score' },
+                { id: 'krea2', title: 'Krea 2', description: 'Top Krea 2 model creators' },
+                { id: 'character', title: 'Character', description: 'Top character creators' },
+              ],
+            },
+          },
+        });
+      }
+      return makeJsonResponse({ result: { data: { json: null } } });
+    };
+
+    const profile = await getCivitaiUserProfile({
+      forceRefresh: true,
+      deps: {
+        apiKey: 'test-civitai-api-key',
+        fetchFn: mockFetch,
+        whoamiFn: async () => ({ userId: 7793894, username: 'maxBedroom' }),
+      },
+    });
+
+    assert.deepEqual(profile.leaderboardRanks, [
+      {
+        leaderboardId: 'character',
+        title: 'Character',
+        description: 'Top character creators',
+        position: 18,
+        score: 3200,
+        isFeatured: false,
+        url: 'https://civitai.com/leaderboard/character',
+      },
+      {
+        leaderboardId: 'krea2',
+        title: 'Krea 2',
+        description: 'Top Krea 2 model creators',
+        position: 93,
+        score: 1540,
+        isFeatured: true,
+        url: 'https://civitai.com/leaderboard/krea2',
+      },
+      {
+        leaderboardId: 'custom_slug2',
+        title: 'Custom Slug 2',
+        description: null,
+        position: 120,
+        score: 450,
+        isFeatured: false,
+        url: 'https://civitai.com/leaderboard/custom_slug2',
+      },
+      {
+        leaderboardId: 'overall',
+        title: 'Overall Creators',
+        description: 'All-time creator score',
+        position: 412,
+        score: 820,
+        isFeatured: false,
+        url: 'https://civitai.com/leaderboard/overall',
+      },
+    ]);
   });
 
   it('degrades gracefully when tRPC enrichment fails while MCP + REST succeed', async () => {
