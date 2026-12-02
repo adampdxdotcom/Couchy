@@ -263,6 +263,12 @@ function mapRawUploadsWithLocalLinks(
     });
 
     const stats = extractCivitaiModelStats(model);
+    const mStats = model?.stats || {};
+    const collectedCount = Math.max(
+      0,
+      Number(mStats.collectedCount ?? mStats.favoriteCount ?? 0)
+    );
+    const generationCount = Math.max(0, Number(mStats.generationCount ?? 0));
     return {
       civitaiId: modelId,
       name: String(model.name || `Model #${modelId}`),
@@ -277,6 +283,8 @@ function mapRawUploadsWithLocalLinks(
         thumbsDownCount: stats.thumbsDownCount,
         commentCount: stats.commentCount,
         tippedAmountCount: stats.tippedAmountCount,
+        collectedCount,
+        generationCount,
       },
       versions,
     };

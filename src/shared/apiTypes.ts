@@ -311,6 +311,8 @@ export interface CivitaiMyUploadModelItem {
     thumbsDownCount: number;
     commentCount: number;
     tippedAmountCount: number;
+    collectedCount?: number;
+    generationCount?: number;
   };
   versions: CivitaiMyUploadVersionItem[];
 }
@@ -555,3 +557,4 @@ export interface CivitaiUserProfileResponse {
 }
 
 export * from './civitaiUploadTypes.ts';
+export * from './civitaiPerformanceTypes.ts';

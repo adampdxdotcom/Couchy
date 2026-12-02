@@ -39,15 +39,18 @@ import type {
 import type {
   CivitaiCommentRecord,
   CivitaiDraftModelItem,
+  CivitaiModelPerformanceHistoryResponse,
   CivitaiModelStatsSummary,
   CivitaiModelUploadContextResponse,
   CivitaiModelUploadJob,
   CivitaiModelUploadRequest,
   CivitaiMyUploadModelItem,
+  CivitaiPerformancePeriod,
   CivitaiPublishActionRequest,
   CivitaiShareDraftRequest,
   CivitaiShareDraftResponse,
   CivitaiShareEligibilityResponse,
+  CivitaiUploadedModelsPerformanceResponse,
   CivitaiUserProfileResponse,
   ComfyUiTestResponse,
   DatabaseBackupEntry,
@@ -1089,5 +1092,18 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }
+    ),
+
+  getCivitaiUploadedModelsPerformance: (opts?: { refresh?: boolean }) =>
+    requestJson<CivitaiUploadedModelsPerformanceResponse>(
+      opts?.refresh ? '/api/civitai/models/performance?refresh=1' : '/api/civitai/models/performance'
+    ),
+
+  getCivitaiModelPerformanceHistory: (
+    civitaiModelId: string,
+    period: CivitaiPerformancePeriod
+  ) =>
+    requestJson<CivitaiModelPerformanceHistoryResponse>(
+      `/api/civitai/models/${encodeURIComponent(civitaiModelId)}/history?period=${encodeURIComponent(period)}`
     ),
 };

@@ -17,7 +17,7 @@ import {
 import { api } from '../api/client.ts';
 import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
-import { CivitaiEligibleCharactersGallery } from './system/CivitaiEligibleCharactersGallery.tsx';
+import { CivitaiUploadedModelsPerformanceSection } from './civitai/CivitaiUploadedModelsPerformanceSection.tsx';
 import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
 
 interface CivitaiWorkspaceViewProps {
@@ -55,7 +55,7 @@ function formatLinkLabel(url: string, type: string): string {
 export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   characters,
   onOpenCharacter,
-  onOpenCharactersTab,
+  onOpenCharactersTab: _onOpenCharactersTab,
 }) => {
   const [profile, setProfile] = useState<CivitaiUserProfileResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -63,10 +63,15 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
   const [coverFailed, setCoverFailed] = useState<boolean>(false);
+  const [performanceRefreshToken, setPerformanceRefreshToken] = useState<number>(0);
 
   const loadProfile = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setIsRefreshing(true);
-    else setIsLoading(true);
+    if (forceRefresh) {
+      setIsRefreshing(true);
+      setPerformanceRefreshToken((t) => t + 1);
+    } else {
+      setIsLoading(true);
+    }
     setLoadError(null);
     try {
       const data = await api.getCivitaiUserProfile({ refresh: forceRefresh });
@@ -457,12 +462,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         onRefreshWorkspaceProfile={() => void loadProfile(true)}
       />
 
-      {/* CivitAI-Eligible Characters Portrait Gallery */}
-      <CivitaiEligibleCharactersGallery
+      {/* Two-Column Uploaded Models Performance Gallery & Trend Dashboard */}
+      <CivitaiUploadedModelsPerformanceSection
         characters={characters}
-        eligibleCharacterStats={profile?.eligibleCharacterStats ?? []}
+        refreshToken={performanceRefreshToken}
         onOpenCharacter={onOpenCharacter}
-        onOpenCharactersTab={onOpenCharactersTab}
       />
     </div>
   );

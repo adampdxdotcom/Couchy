@@ -11,6 +11,7 @@ import {
   autoMatchOwnCivitaiUploads,
   syncLinkedModelsCivitaiStats,
 } from './civitaiCreatorModelsService.ts';
+import { getCivitaiUploadedModelsPerformance } from './civitaiModelPerformanceService.ts';
 import type {
   CivitaiCommentRecord,
   CivitaiDraftRecord,
@@ -704,6 +705,19 @@ export async function syncAllCivitaiShareActivity(options?: {
       });
       checkedModels = modelStatsRes.checkedModels;
       changedModels = modelStatsRes.changedModels;
+
+      // Record local historical snapshots for all uploaded Civitai models
+      try {
+        await getCivitaiUploadedModelsPerformance({
+          forceRefresh: false,
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: options?.deps?.listCommentsFn,
+          },
+        });
+      } catch (snapErr) {
+        logger.warn('CivitaiSync', 'Failed to record uploaded model metric snapshots', snapErr);
+      }
     }
 
     if (

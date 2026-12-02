@@ -11,10 +11,32 @@ import {
   retryCivitaiModelUploadJob,
   startCivitaiModelUploadJob,
 } from '../services/civitai/civitaiModelUploadService.ts';
+import {
+  getCivitaiModelPerformanceHistory,
+  getCivitaiUploadedModelsPerformance,
+} from '../services/civitai/civitaiModelPerformanceService.ts';
 import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
+import type { CivitaiPerformancePeriod } from '../../shared/civitaiPerformanceTypes.ts';
 
 export const civitaiModelsRouter = Router();
+
+const VALID_PERIODS = new Set<CivitaiPerformancePeriod>(['day', 'week', 'month', 'year']);
+
+/**
+ * GET /api/civitai/models/performance
+ * Lists ALL of the user's uploaded Civitai models with separated model vs photo metrics
+ * and persists deduplicated local metric snapshots.
+ */
+civitaiModelsRouter.get('/performance', async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await getCivitaiUploadedModelsPerformance({ forceRefresh });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai model performance') });
+  }
+});
 
 /**
  * GET /api/civitai/models/upload-context
@@ -106,5 +128,25 @@ civitaiModelsRouter.post('/publish-action', async (req, res) => {
   } catch (err) {
     const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 400;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to publish or schedule release') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/:civitaiModelId/history?period=day|week|month|year
+ * Returns bucketed historical Downloads, Model Thumbs Up, and Photo Reactions snapshots.
+ */
+civitaiModelsRouter.get('/:civitaiModelId/history', (req, res) => {
+  try {
+    const modelId = String(req.params.civitaiModelId || '').trim();
+    if (!modelId) {
+      res.status(400).json({ error: 'Missing civitaiModelId' });
+      return;
+    }
+    const rawPeriod = String(req.query.period || 'month').toLowerCase() as CivitaiPerformancePeriod;
+    const period: CivitaiPerformancePeriod = VALID_PERIODS.has(rawPeriod) ? rawPeriod : 'month';
+    const history = getCivitaiModelPerformanceHistory(modelId, period);
+    res.json(history);
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai model history') });
   }
 });
