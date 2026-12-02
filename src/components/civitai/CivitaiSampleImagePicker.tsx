@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { api } from '../../api/client.ts';
-import type { ImageRecord } from '../../shared/types.ts';
+import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
 import type { CivitaiShareUploadMode } from '../../shared/apiTypes.ts';
-import type { CivitaiLocalLoraUploadCandidate } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiEditablePostImage,
+  CivitaiLocalLoraUploadCandidate,
+} from '../../shared/civitaiUploadTypes.ts';
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
 import { CivitaiRichTextEditor } from './CivitaiRichTextEditor.tsx';
 
@@ -17,6 +20,13 @@ interface CivitaiSampleImagePickerProps {
   samplePostDetail: string;
   sampleImageUploadMode: CivitaiShareUploadMode;
   disabled?: boolean;
+  /** Edit Existing mode options */
+  isEditMode?: boolean;
+  editLinkedCharacter?: { id: number; name: string } | null;
+  characters?: CharacterProfile[];
+  existingPostImages?: CivitaiEditablePostImage[];
+  existingPostUrl?: string | null;
+  hasExistingPost?: boolean;
   onChangeSelectedIds: (ids: number[]) => void;
   onChangePostTitle: (title: string) => void;
   onChangePostDetail: (detail: string) => void;
@@ -25,7 +35,7 @@ interface CivitaiSampleImagePickerProps {
 
 /**
  * Lets the user choose up to 20 ordered sample images (cover-first) strictly from
- * the selected LoRA's linked character gallery; stays empty when no character is selected.
+ * the selected LoRA's linked character gallery (or append new gallery images in Edit Existing mode).
  */
 export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> = ({
   selectedLora,
@@ -34,12 +44,22 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
   samplePostDetail,
   sampleImageUploadMode,
   disabled = false,
+  isEditMode = false,
+  editLinkedCharacter = null,
+  characters = [],
+  existingPostImages = [],
+  existingPostUrl = null,
+  hasExistingPost = false,
   onChangeSelectedIds,
   onChangePostTitle,
   onChangePostDetail,
   onChangeUploadMode,
 }) => {
-  const linkedCharacter = selectedLora?.linkedCharacter ?? null;
+  const [manualCharId, setManualCharId] = useState<number | null>(null);
+  const manualChar = manualCharId ? characters.find((c) => c.id === manualCharId) ?? null : null;
+  const linkedCharacter = isEditMode
+    ? editLinkedCharacter ?? (manualChar ? { id: manualChar.id, name: manualChar.name } : null)
+    : selectedLora?.linkedCharacter ?? null;
   const characterId = linkedCharacter?.id ?? null;
 
   const [images, setImages] = useState<ImageRecord[]>([]);
@@ -116,83 +136,158 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
         <div className="flex items-center gap-2">
           <ImageIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="text-xs font-medium text-zinc-200">
-            Sample Images for Initial Post
+            {isEditMode ? 'Model Post & Sample Images' : 'Sample Images for Initial Post'}
           </span>
           {linkedCharacter && (
             <span className="text-[11px] text-zinc-400">· {linkedCharacter.name}</span>
           )}
           <span className="font-mono tabular-nums text-[11px] text-zinc-400">
-            {selectedImageIds.length} / {MAX_SAMPLE_IMAGES}
+            {isEditMode ? `+${selectedImageIds.length} new` : `${selectedImageIds.length} / ${MAX_SAMPLE_IMAGES}`}
           </span>
         </div>
+
+        {/* Allow picking a character gallery in Edit Existing mode when the model isn't locally linked */}
+        {isEditMode && !editLinkedCharacter && characters.length > 0 && (
+          <select
+            disabled={disabled}
+            value={manualCharId ? String(manualCharId) : ''}
+            onChange={(e) => setManualCharId(e.target.value ? Number(e.target.value) : null)}
+            className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-indigo-500 focus:outline-none text-[11px] text-zinc-200"
+          >
+            <option value="">Browse character gallery to add images…</option>
+            {characters.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
-      {/* Selected ordered strip (cover-first) */}
-      {selectedImageIds.length > 0 && (
-        <div className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2.5">
+      {/* Existing remote post images (read-only preview in Edit Existing mode) */}
+      {isEditMode && existingPostImages.length > 0 && (
+        <div className="p-2.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
             <span>
-              Selected order <span className="text-zinc-500">(#1 is the cover image)</span>
+              Currently on Civitai ({existingPostImages.length}{' '}
+              {existingPostImages.length === 1 ? 'image' : 'images'})
             </span>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onChangeSelectedIds([])}
-              className="text-zinc-400 hover:text-rose-300 cursor-pointer disabled:opacity-50"
-            >
-              Clear selection
-            </button>
+            {existingPostUrl && (
+              <a
+                href={existingPostUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200"
+              >
+                <span>Remove or reorder on Civitai</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </div>
-
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {selectedImageIds.map((imgId, idx) => (
+            {existingPostImages.map((img, idx) => (
               <div
-                key={imgId}
-                className="relative group w-16 shrink-0 rounded-lg overflow-hidden border border-zinc-700 bg-zinc-900"
+                key={`${img.id}-${idx}`}
+                className="relative w-14 shrink-0 rounded-md overflow-hidden border border-zinc-800 bg-zinc-900"
               >
                 <img
-                  src={`/api/images/${imgId}/thumbnail`}
-                  alt={`Sample #${idx + 1}`}
-                  className="w-16 h-20 object-cover block"
+                  src={img.url}
+                  alt={`Existing sample #${idx + 1}`}
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  className="w-14 h-18 object-cover block"
                 />
-                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-zinc-950/85 font-mono text-[10px] font-semibold text-zinc-100 tabular-nums">
-                  {idx === 0 ? 'Cover' : idx + 1}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Selected ordered strip + Post Editor (always visible in Edit Existing mode) */}
+      {(isEditMode || selectedImageIds.length > 0) && (
+        <div className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2.5">
+          {selectedImageIds.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <span>
+                  {isEditMode ? (
+                    <>
+                      New images to append{' '}
+                      <span className="text-zinc-500">(added after existing post images)</span>
+                    </>
+                  ) : (
+                    <>
+                      Selected order <span className="text-zinc-500">(#1 is the cover image)</span>
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
                   disabled={disabled}
-                  onClick={() => toggleImage(imgId)}
-                  title="Remove sample image"
-                  className="absolute top-1 right-1 p-0.5 rounded bg-zinc-950/85 text-zinc-300 hover:text-rose-300 cursor-pointer"
+                  onClick={() => onChangeSelectedIds([])}
+                  className="text-zinc-400 hover:text-rose-300 cursor-pointer disabled:opacity-50"
                 >
-                  <X className="w-3 h-3" />
+                  Clear selection
                 </button>
-                <div className="flex items-center justify-between bg-zinc-950/90 px-1 py-0.5 border-t border-zinc-800">
-                  <button
-                    type="button"
-                    disabled={disabled || idx === 0}
-                    onClick={() => moveImage(idx, -1)}
-                    title="Move earlier"
-                    className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
-                  >
-                    <ArrowLeft className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled || idx === selectedImageIds.length - 1}
-                    onClick={() => moveImage(idx, 1)}
-                    title="Move later"
-                    className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
-                  >
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
               </div>
-            ))}
-          </div>
+
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {selectedImageIds.map((imgId, idx) => (
+                  <div
+                    key={imgId}
+                    className="relative group w-16 shrink-0 rounded-lg overflow-hidden border border-zinc-700 bg-zinc-900"
+                  >
+                    <img
+                      src={`/api/images/${imgId}/thumbnail`}
+                      alt={`Sample #${idx + 1}`}
+                      className="w-16 h-20 object-cover block"
+                    />
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-zinc-950/85 font-mono text-[10px] font-semibold text-zinc-100 tabular-nums">
+                      {!isEditMode && idx === 0 ? 'Cover' : `+${idx + 1}`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => toggleImage(imgId)}
+                      title="Remove sample image"
+                      className="absolute top-1 right-1 p-0.5 rounded bg-zinc-950/85 text-zinc-300 hover:text-rose-300 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                    <div className="flex items-center justify-between bg-zinc-950/90 px-1 py-0.5 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        disabled={disabled || idx === 0}
+                        onClick={() => moveImage(idx, -1)}
+                        title="Move earlier"
+                        className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled || idx === selectedImageIds.length - 1}
+                        onClick={() => moveImage(idx, 1)}
+                        title="Move later"
+                        className="text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
           {/* Post title, post body, & upload format */}
-          <div className="space-y-2.5 pt-2 border-t border-zinc-800/80">
+          <div className={`space-y-2.5 ${selectedImageIds.length > 0 ? 'pt-2 border-t border-zinc-800/80' : ''}`}>
+            {isEditMode && !hasExistingPost && selectedImageIds.length === 0 && (
+              <div className="text-[11px] text-amber-300/90">
+                This version has no sample post yet — select at least one gallery image below to create a showcase post with this title and content.
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] text-zinc-400 mb-1">
@@ -208,37 +303,39 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">
-                  Image Upload Format
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => onChangeUploadMode('jpeg_exif')}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
-                      sampleImageUploadMode === 'jpeg_exif'
-                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    JPEG + EXIF
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => onChangeUploadMode('original_png')}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
-                      sampleImageUploadMode === 'original_png'
-                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    Original PNG
-                  </button>
+              {selectedImageIds.length > 0 && (
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Image Upload Format
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onChangeUploadMode('jpeg_exif')}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                        sampleImageUploadMode === 'jpeg_exif'
+                          ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      JPEG + EXIF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onChangeUploadMode('original_png')}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                        sampleImageUploadMode === 'original_png'
+                          ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      Original PNG
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div>
@@ -249,7 +346,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
                 value={samplePostDetail}
                 disabled={disabled}
                 onChange={onChangePostDetail}
-                placeholder="Write a caption or notes for the initial sample post…"
+                placeholder="Write a caption or notes for the sample post…"
               />
             </div>
           </div>
@@ -257,13 +354,15 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
       )}
 
       {/* Character-only gallery grid */}
-      {!selectedLora ? (
+      {!isEditMode && !selectedLora ? (
         <div className="py-6 px-4 text-center rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-500">
           Select a LoRA linked to a character to browse their sample images.
         </div>
       ) : !characterId ? (
         <div className="py-6 px-4 text-center rounded-lg bg-zinc-950 border border-zinc-800/80 text-zinc-500">
-          This LoRA is not linked to a character. Link it to a character to choose sample images here, or upload without sample images.
+          {isEditMode
+            ? 'Choose a character from the dropdown above to browse and append gallery sample images.'
+            : 'This LoRA is not linked to a character. Link it to a character to choose sample images here, or upload without sample images.'}
         </div>
       ) : error ? (
         <div className="px-3 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200">

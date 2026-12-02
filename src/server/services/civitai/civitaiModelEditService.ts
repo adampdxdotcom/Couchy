@@ -1,0 +1,471 @@
+import { db } from '../../db.ts';
+import { appConfig } from '../../config.ts';
+import { resolveImageDiskPath } from '../scannerService.ts';
+import { prepareCivitaiImagePayload } from './civitaiImagePayload.ts';
+import {
+  CivitaiMcpClient,
+  CivitaiPayloadTooLargeError,
+  type CivitaiMcpClientDeps,
+} from './civitaiMcpClient.ts';
+import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
+import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
+import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
+import type {
+  CivitaiCommercialUseOption,
+  CivitaiEditablePostImage,
+  CivitaiEditableVersionDetails,
+  CivitaiModelEditDetailsResponse,
+  CivitaiModelUpdateRequest,
+  CivitaiModelUpdateResponse,
+} from '../../../shared/civitaiUploadTypes.ts';
+
+const ALLOWED_COMMERCIAL_SET = new Set<string>(CIVITAI_COMMERCIAL_USE_OPTIONS);
+const MAX_SAMPLE_IMAGES = 20;
+
+export interface CivitaiModelEditDeps extends CivitaiTrpcClientDeps {
+  apiKey?: string;
+  mcpDeps?: CivitaiMcpClientDeps;
+}
+
+export class CivitaiModelEditValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CivitaiModelEditValidationError';
+  }
+}
+
+/** Strips dangerous tags/event handlers from user-supplied rich-text HTML before sending to Civitai. */
+export function sanitizePostHtml(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return '';
+  return raw
+    .replace(/<(script|iframe|object|embed|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/href\s*=\s*(["'])\s*javascript:[^"']*\1/gi, 'href="#"')
+    .trim();
+}
+
+function normalizeStringList(items: unknown, maxItems: number): string[] {
+  if (!Array.isArray(items)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeModelType(raw: unknown): 'LORA' | 'LoCon' | 'DoRA' {
+  if (raw === 'LoCon' || raw === 'DoRA') return raw;
+  return 'LORA';
+}
+
+function normalizeCommercialUse(raw: unknown): CivitaiCommercialUseOption[] {
+  if (!Array.isArray(raw)) return ['Image', 'RentCivit'];
+  const filtered = raw.filter((v): v is CivitaiCommercialUseOption =>
+    ALLOWED_COMMERCIAL_SET.has(String(v))
+  );
+  return filtered.length > 0 ? filtered : ['None'];
+}
+
+function buildCivitaiImagePreviewUrl(rawUrl: string): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${encodeURIComponent(s)}/width=320`;
+}
+
+function lookupLinkedCharacterForModel(
+  civitaiModelId: number,
+  versionIds: number[]
+): CivitaiModelEditDetailsResponse['linkedCharacter'] {
+  const idStr = String(civitaiModelId);
+  const direct = db
+    .prepare(
+      `SELECT c.id, c.name, c.portrait_image_id
+       FROM models m
+       JOIN character_loras cl ON cl.model_id = m.id
+       JOIN characters c ON c.id = cl.character_id
+       WHERE m.civitai_id = ?
+       ORDER BY cl.id ASC
+       LIMIT 1`
+    )
+    .get(idStr) as { id: number; name: string; portrait_image_id: number | null } | undefined;
+
+  if (direct) {
+    return {
+      id: Number(direct.id),
+      name: String(direct.name),
+      portraitImageId: direct.portrait_image_id ? Number(direct.portrait_image_id) : null,
+    };
+  }
+
+  for (const vid of versionIds) {
+    const byVer = db
+      .prepare(
+        `SELECT c.id, c.name, c.portrait_image_id
+         FROM models m
+         JOIN character_loras cl ON cl.model_id = m.id
+         JOIN characters c ON c.id = cl.character_id
+         WHERE m.civitai_version_id = ?
+         ORDER BY cl.id ASC
+         LIMIT 1`
+      )
+      .get(String(vid)) as { id: number; name: string; portrait_image_id: number | null } | undefined;
+    if (byVer) {
+      return {
+        id: Number(byVer.id),
+        name: String(byVer.name),
+        portraitImageId: byVer.portrait_image_id ? Number(byVer.portrait_image_id) : null,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetches live editable model, version, and attached showcase post data from Civitai
+ * for any Draft, Scheduled, or Published model owned by the user.
+ */
+export async function getCivitaiModelEditDetails(
+  civitaiModelId: number,
+  requestedVersionId?: number | null,
+  deps?: CivitaiModelEditDeps
+): Promise<CivitaiModelEditDetailsResponse> {
+  if (!Number.isInteger(civitaiModelId) || civitaiModelId <= 0) {
+    throw new CivitaiModelEditValidationError('Valid Civitai model ID is required.');
+  }
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    throw new CivitaiModelEditValidationError('CIVITAI_API_KEY is not configured.');
+  }
+
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  const rawModel = await trpc.query<any>('model.getById', { id: civitaiModelId });
+  if (!rawModel || !rawModel.id) {
+    throw new CivitaiModelEditValidationError(`Civitai model #${civitaiModelId} was not found.`);
+  }
+
+  const rawVersions: any[] = Array.isArray(rawModel.modelVersions) ? rawModel.modelVersions : [];
+  const versions: CivitaiEditableVersionDetails[] = rawVersions.map((v) => {
+    const postFromPosts = Array.isArray(v.posts) && v.posts[0]?.id ? Number(v.posts[0].id) : null;
+    const postFromImg =
+      Array.isArray(v.images) && v.images[0]?.postId ? Number(v.images[0].postId) : null;
+    return {
+      id: Number(v.id),
+      name: String(v.name || 'v1.0'),
+      baseModel: String(v.baseModel || 'Krea 2'),
+      description: typeof v.description === 'string' ? v.description : '',
+      trainedWords: Array.isArray(v.trainedWords)
+        ? v.trainedWords.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [],
+      steps: v.steps !== undefined && v.steps !== null && Number.isFinite(Number(v.steps))
+        ? Number(v.steps)
+        : null,
+      clipSkip:
+        v.clipSkip !== undefined && v.clipSkip !== null && Number.isFinite(Number(v.clipSkip))
+          ? Number(v.clipSkip)
+          : null,
+      status: String(v.status || rawModel.status || 'Draft'),
+      publishedAt: v.publishedAt ? String(v.publishedAt) : null,
+      postId: postFromPosts || postFromImg || null,
+    };
+  });
+
+  const selectedVersion =
+    (requestedVersionId && versions.find((v) => v.id === requestedVersionId)) ||
+    versions[0] ||
+    null;
+
+  // Resolve attached post via post.getEdit when a postId is found (fallback to modelVersion.getById)
+  let postId = selectedVersion?.postId ?? null;
+  if (!postId && selectedVersion) {
+    const verDetail = await trpc
+      .query<any>('modelVersion.getById', { id: selectedVersion.id, withFiles: false })
+      .catch(() => null);
+    if (Array.isArray(verDetail?.posts) && verDetail.posts[0]?.id) {
+      postId = Number(verDetail.posts[0].id);
+      selectedVersion.postId = postId;
+    }
+  }
+
+  let post: CivitaiModelEditDetailsResponse['post'] = null;
+  if (postId) {
+    const rawPost = await trpc.query<any>('post.getEdit', { id: postId }).catch(() => null);
+    if (rawPost && rawPost.id) {
+      const images: CivitaiEditablePostImage[] = Array.isArray(rawPost.images)
+        ? rawPost.images
+            .map((img: any) => ({
+              id: Number(img?.id || 0),
+              url: buildCivitaiImagePreviewUrl(String(img?.url || '')),
+              width: Number.isFinite(Number(img?.width)) ? Number(img.width) : null,
+              height: Number.isFinite(Number(img?.height)) ? Number(img.height) : null,
+            }))
+            .filter((img: CivitaiEditablePostImage) => Boolean(img.url))
+        : [];
+      post = {
+        id: Number(rawPost.id),
+        title: typeof rawPost.title === 'string' ? rawPost.title : '',
+        detail: typeof rawPost.detail === 'string' ? rawPost.detail : '',
+        publishedAt: rawPost.publishedAt ? String(rawPost.publishedAt) : null,
+        url: `https://civitai.com/posts/${Number(rawPost.id)}`,
+        images,
+      };
+    }
+  }
+
+  const tags: string[] = Array.isArray(rawModel.tagsOnModels)
+    ? rawModel.tagsOnModels
+        .map((t: any) => String(t?.tag?.name ?? t?.name ?? '').trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    civitaiModelId: Number(rawModel.id),
+    name: String(rawModel.name || ''),
+    type: normalizeModelType(rawModel.type),
+    status: String(rawModel.status || 'Draft'),
+    description: typeof rawModel.description === 'string' ? rawModel.description : '',
+    tags,
+    nsfw: Boolean(rawModel.nsfw),
+    sfwOnly: Boolean(rawModel.sfwOnly),
+    poi: Boolean(rawModel.poi),
+    minor: Boolean(rawModel.minor),
+    allowNoCredit: rawModel.allowNoCredit !== undefined ? Boolean(rawModel.allowNoCredit) : true,
+    allowCommercialUse: normalizeCommercialUse(rawModel.allowCommercialUse),
+    allowDerivatives:
+      rawModel.allowDerivatives !== undefined ? Boolean(rawModel.allowDerivatives) : true,
+    allowDifferentLicense:
+      rawModel.allowDifferentLicense !== undefined
+        ? Boolean(rawModel.allowDifferentLicense)
+        : true,
+    modelUrl: `https://civitai.com/models/${Number(rawModel.id)}`,
+    wizardUrl: `https://civitai.com/models/${Number(rawModel.id)}/wizard`,
+    versions,
+    selectedVersionId: selectedVersion?.id ?? null,
+    post,
+    linkedCharacter: lookupLinkedCharacterForModel(
+      Number(rawModel.id),
+      versions.map((v) => v.id)
+    ),
+  };
+}
+
+/**
+ * Saves updates to an existing Civitai model, version, and attached showcase post,
+ * optionally uploading and appending additional local gallery sample images.
+ * Never deletes models, posts, images, or swaps model weight files.
+ */
+export async function updateCivitaiExistingModel(
+  raw: CivitaiModelUpdateRequest,
+  deps?: CivitaiModelEditDeps
+): Promise<CivitaiModelUpdateResponse> {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    throw new CivitaiModelEditValidationError('CIVITAI_API_KEY is not configured.');
+  }
+
+  const modelId = Number(raw.civitaiModelId);
+  const versionId = Number(raw.civitaiVersionId);
+  if (!Number.isInteger(modelId) || modelId <= 0) {
+    throw new CivitaiModelEditValidationError('Valid Civitai model ID is required.');
+  }
+  if (!Number.isInteger(versionId) || versionId <= 0) {
+    throw new CivitaiModelEditValidationError('Valid Civitai version ID is required.');
+  }
+
+  const modelName = String(raw.modelName || '').trim();
+  const versionName = String(raw.versionName || '').trim();
+  const baseModel = String(raw.baseModel || '').trim();
+  if (!modelName) throw new CivitaiModelEditValidationError('Model name is required.');
+  if (!versionName) throw new CivitaiModelEditValidationError('Version name is required.');
+  if (!baseModel) throw new CivitaiModelEditValidationError('Base model is required.');
+
+  const addSampleImageIds = Array.isArray(raw.addSampleImageIds)
+    ? Array.from(
+        new Set(raw.addSampleImageIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
+      )
+    : [];
+  if (addSampleImageIds.length > MAX_SAMPLE_IMAGES) {
+    throw new CivitaiModelEditValidationError(
+      `You can append at most ${MAX_SAMPLE_IMAGES} sample images at once.`
+    );
+  }
+
+  const steps =
+    raw.steps !== undefined && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0
+      ? Math.round(Number(raw.steps))
+      : null;
+  const clipSkip =
+    raw.clipSkip !== undefined && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip))
+      ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip))))
+      : null;
+
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  const warnings: string[] = [];
+
+  // 1. Update model metadata (upsert with existing ID preserves current publish status)
+  await trpc.mutate('model.upsert', {
+    id: modelId,
+    name: modelName,
+    description: raw.modelDescription ?? '',
+    type: normalizeModelType(raw.modelType),
+    tagsOnModels: normalizeStringList(raw.tags, 20).map((name) => ({ name })),
+    nsfw: Boolean(raw.nsfw),
+    sfwOnly: Boolean(raw.sfwOnly),
+    poi: Boolean(raw.poi),
+    minor: Boolean(raw.minor),
+    allowNoCredit: raw.allowNoCredit !== undefined ? Boolean(raw.allowNoCredit) : true,
+    allowCommercialUse: normalizeCommercialUse(raw.allowCommercialUse),
+    allowDerivatives: raw.allowDerivatives !== undefined ? Boolean(raw.allowDerivatives) : true,
+    allowDifferentLicense:
+      raw.allowDifferentLicense !== undefined ? Boolean(raw.allowDifferentLicense) : true,
+  });
+
+  // 2. Update version metadata
+  const versionPayload: Record<string, unknown> = {
+    id: versionId,
+    modelId,
+    name: versionName,
+    baseModel,
+    description: raw.versionDescription ?? '',
+    trainedWords: normalizeStringList(raw.trainedWords, 30),
+  };
+  if (steps !== null) versionPayload.steps = steps;
+  if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
+  if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
+  await trpc.mutate('modelVersion.upsert', versionPayload);
+
+  // 3. Update existing post title/content and/or append new gallery sample images
+  let postId =
+    raw.civitaiPostId && Number.isInteger(Number(raw.civitaiPostId)) && Number(raw.civitaiPostId) > 0
+      ? Number(raw.civitaiPostId)
+      : null;
+  const cleanTitle = typeof raw.samplePostTitle === 'string' ? raw.samplePostTitle.trim() : '';
+  const cleanDetail = sanitizePostHtml(raw.samplePostDetail);
+  const uploadMode = raw.sampleImageUploadMode === 'original_png' ? 'original_png' : 'jpeg_exif';
+  let addedImageCount = 0;
+
+  if (postId && (raw.samplePostTitle !== undefined || raw.samplePostDetail !== undefined)) {
+    await trpc.mutate('post.update', {
+      id: postId,
+      title: cleanTitle || null,
+      detail: cleanDetail || null,
+    });
+  }
+
+  if (addSampleImageIds.length > 0) {
+    const mcpClient = new CivitaiMcpClient(apiKey, {
+      fetchFn: deps?.fetchFn,
+      ...deps?.mcpDeps,
+    });
+    await mcpClient.initialize();
+    await mcpClient.verifyAccountReady();
+
+    const imgLookup = db.prepare(
+      `SELECT id, filename, relative_path, width, height FROM images WHERE id = ?`
+    );
+    const uploadedImages: Array<{ uuid: string; width: number; height: number; name: string }> = [];
+
+    for (const imgId of addSampleImageIds) {
+      const imgRow = imgLookup.get(imgId) as
+        | { id: number; filename: string; relative_path: string; width: number | null; height: number | null }
+        | undefined;
+      if (!imgRow) {
+        throw new CivitaiModelEditValidationError(`Selected gallery image #${imgId} was not found.`);
+      }
+
+      const diskPath = resolveImageDiskPath(imgRow);
+      let prepared = await prepareCivitaiImagePayload(
+        imgRow.id,
+        diskPath,
+        Number(imgRow.width || 0),
+        Number(imgRow.height || 0),
+        uploadMode
+      );
+
+      let uploaded: { uuid: string; width?: number; height?: number };
+      try {
+        uploaded = await mcpClient.uploadImage({
+          base64Data: prepared.base64Data,
+          contentType: prepared.contentType,
+        });
+      } catch (err) {
+        if (err instanceof CivitaiPayloadTooLargeError && uploadMode !== 'jpeg_exif') {
+          prepared = await prepareCivitaiImagePayload(
+            imgRow.id,
+            diskPath,
+            Number(imgRow.width || 0),
+            Number(imgRow.height || 0),
+            'jpeg_exif'
+          );
+          uploaded = await mcpClient.uploadImage({
+            base64Data: prepared.base64Data,
+            contentType: prepared.contentType,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      uploadedImages.push({
+        uuid: uploaded.uuid,
+        width: uploaded.width || prepared.width || 1024,
+        height: uploaded.height || prepared.height || 1024,
+        name: imgRow.filename || `image-${imgRow.id}.jpg`,
+      });
+    }
+
+    if (postId) {
+      // Append uploaded images after existing post images
+      const existingPost = await trpc.query<any>('post.getEdit', { id: postId }).catch(() => null);
+      let nextIndex = Array.isArray(existingPost?.images) ? existingPost.images.length : 0;
+      for (const img of uploadedImages) {
+        await trpc.mutate('post.addImage', {
+          postId,
+          url: img.uuid,
+          name: img.name,
+          width: img.width,
+          height: img.height,
+          index: nextIndex,
+          type: 'image',
+        });
+        nextIndex += 1;
+        addedImageCount += 1;
+      }
+    } else {
+      // No post existed for this version yet — create a draft showcase post with the new images
+      const created = await mcpClient.createDraftPost({
+        title: cleanTitle || `${modelName} — ${versionName}`,
+        detail: cleanDetail || undefined,
+        modelVersionId: versionId,
+        images: uploadedImages.map(({ uuid, width, height }) => ({ uuid, width, height })),
+      });
+      postId = created.postId;
+      addedImageCount = uploadedImages.length;
+    }
+  } else if (!postId && (cleanTitle || cleanDetail)) {
+    warnings.push(
+      'Model and version changes were saved, but this version has no sample post yet. Select at least one sample image to create a post.'
+    );
+  }
+
+  clearCivitaiUserProfileCache();
+
+  return {
+    ok: true,
+    civitaiModelId: modelId,
+    civitaiVersionId: versionId,
+    civitaiPostId: postId,
+    addedImageCount,
+    modelUrl: `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`,
+    postUrl: postId ? `https://civitai.com/posts/${postId}` : null,
+    warnings,
+  };
+}

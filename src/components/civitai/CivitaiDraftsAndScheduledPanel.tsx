@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Pencil,
   RefreshCw,
   Send,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface CivitaiDraftsAndScheduledPanelProps {
   onRefresh: () => void;
   onActionSuccess: () => void;
   onOpenUploader: () => void;
+  onEditModel?: (modelId: number, versionId?: number | null) => void;
 }
 
 interface ScheduleEditorState {
@@ -46,6 +48,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
   onRefresh,
   onActionSuccess,
   onOpenUploader,
+  onEditModel,
 }) => {
   const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditorState | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -301,6 +304,16 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {onEditModel && (
+                      <button
+                        type="button"
+                        onClick={() => onEditModel(item.id, item.versions[0]?.id ?? null)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 font-medium cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                    )}
                     <a
                       href={item.wizardUrl}
                       target="_blank"

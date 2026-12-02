@@ -1,0 +1,246 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
+
+let ctx: TempDbContext;
+let testOutputDir: string;
+let sampleImageId: number;
+
+let sanitizePostHtml: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').sanitizePostHtml;
+let getCivitaiModelEditDetails: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').getCivitaiModelEditDetails;
+let updateCivitaiExistingModel: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').updateCivitaiExistingModel;
+
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b0AAAAASUVORK5CYII=',
+  'base64'
+);
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+before(async () => {
+  testOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchy-edit-output-'));
+  process.env.COMFYUI_OUTPUT_DIR = testOutputDir;
+  ctx = await initTempDb('couchy-civitai-model-edit-test');
+
+  const pngPath = path.join(testOutputDir, 'sample1.png');
+  fs.writeFileSync(pngPath, TINY_PNG);
+
+  sampleImageId = Number(
+    ctx.db
+      .prepare(
+        `INSERT INTO images (filename, relative_path, content_hash, file_size, width, height, file_mtime)
+         VALUES ('sample1.png', 'sample1.png', 'hash-edit-1', ?, 512, 512, '2026-12-01T00:00:00.000Z')`
+      )
+      .run(TINY_PNG.length).lastInsertRowid
+  );
+
+  const charId = Number(
+    ctx.db
+      .prepare(`INSERT INTO characters (name, portrait_image_id) VALUES ('Nova', ?)`)
+      .run(sampleImageId).lastInsertRowid
+  );
+  const localModelId = Number(
+    ctx.db
+      .prepare(
+        `INSERT INTO models (name, filename, model_type, civitai_id, civitai_version_id)
+         VALUES ('Nova LoRA', 'nova.safetensors', 'lora', '4100', '5100')`
+      )
+      .run().lastInsertRowid
+  );
+  ctx.db
+    .prepare(
+      `INSERT INTO character_loras (character_id, model_id, lora_name) VALUES (?, ?, 'nova.safetensors')`
+    )
+    .run(charId, localModelId);
+
+  ({ sanitizePostHtml, getCivitaiModelEditDetails, updateCivitaiExistingModel } = await import(
+    '../src/server/services/civitai/civitaiModelEditService.ts'
+  ));
+});
+
+after(() => {
+  ctx.cleanup();
+  fs.rmSync(testOutputDir, { recursive: true, force: true });
+});
+
+describe('civitaiModelEditService', () => {
+  it('sanitizes unsafe HTML tags and handlers while keeping TipTap formatting', () => {
+    const dirty =
+      '<h2>Notes</h2><p><strong>Bold</strong> <a href="javascript:alert(1)" onclick="evil()">bad</a></p><script>alert(1)</script><iframe src="https://evil.test"></iframe>';
+    const clean = sanitizePostHtml(dirty);
+    assert.ok(clean.includes('<h2>Notes</h2>'));
+    assert.ok(clean.includes('<strong>Bold</strong>'));
+    assert.ok(!clean.includes('<script'));
+    assert.ok(!clean.includes('<iframe'));
+    assert.ok(!clean.includes('onclick='));
+    assert.ok(!clean.includes('javascript:'));
+  });
+
+  it('fetches live model, version, attached post details, and linked local character', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/api/trpc/model.getById')) {
+        return jsonRes({
+          result: {
+            data: {
+              json: {
+                id: 4100,
+                name: 'Nova Draft',
+                type: 'LORA',
+                status: 'Draft',
+                description: 'Draft description',
+                tagsOnModels: [{ tag: { name: 'character' } }, { tag: { name: 'portrait' } }],
+                nsfw: false,
+                sfwOnly: true,
+                poi: false,
+                minor: false,
+                allowNoCredit: true,
+                allowCommercialUse: ['Image', 'RentCivit'],
+                allowDerivatives: true,
+                allowDifferentLicense: false,
+                modelVersions: [
+                  {
+                    id: 5100,
+                    name: 'v1.0',
+                    baseModel: 'Krea 2',
+                    description: 'Initial version',
+                    trainedWords: ['nova_char'],
+                    steps: 1800,
+                    clipSkip: 2,
+                    status: 'Draft',
+                    posts: [{ id: 8800 }],
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (url.includes('/api/trpc/post.getEdit')) {
+        return jsonRes({
+          result: {
+            data: {
+              json: {
+                id: 8800,
+                title: 'Nova Showcase',
+                detail: '<p>Sample notes</p>',
+                publishedAt: null,
+                images: [{ id: 901, url: 'uuid-existing-1', width: 512, height: 768 }],
+              },
+            },
+          },
+        });
+      }
+      return jsonRes({ error: { message: `Unexpected URL ${url}` } }, 404);
+    };
+
+    const details = await getCivitaiModelEditDetails(4100, null, {
+      apiKey: 'test-key',
+      fetchFn: mockFetch,
+    });
+
+    assert.equal(details.civitaiModelId, 4100);
+    assert.equal(details.name, 'Nova Draft');
+    assert.equal(details.status, 'Draft');
+    assert.deepEqual(details.tags, ['character', 'portrait']);
+    assert.equal(details.selectedVersionId, 5100);
+    assert.equal(details.post?.id, 8800);
+    assert.equal(details.post?.title, 'Nova Showcase');
+    assert.equal(details.post?.detail, '<p>Sample notes</p>');
+    assert.equal(details.post?.images.length, 1);
+    assert.equal(details.linkedCharacter?.name, 'Nova');
+  });
+
+  it('updates model, version, post content, and appends new gallery sample images', async () => {
+    const calls: Array<{ procedure: string; body: any }> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+
+      // MCP calls for uploading the new sample image
+      if (url.includes('mcp.civitai.com')) {
+        const rpc = JSON.parse(String(init?.body || '{}'));
+        if (rpc.method === 'initialize') {
+          return jsonRes({ id: rpc.id, result: { protocolVersion: '2025-03-26' } });
+        }
+        if (rpc.method === 'tools/call' && rpc.params?.name === 'whoami') {
+          return jsonRes({
+            id: rpc.id,
+            result: { structuredContent: { username: 'creator1', muted: false, isOnboarded: true } },
+          });
+        }
+        if (rpc.method === 'tools/call' && rpc.params?.name === 'upload_image') {
+          return jsonRes({
+            id: rpc.id,
+            result: { structuredContent: { uuid: 'uuid-new-sample', width: 512, height: 512 } },
+          });
+        }
+        return jsonRes({ id: rpc.id, result: {} });
+      }
+
+      // tRPC queries & mutations
+      if (url.includes('/api/trpc/post.getEdit')) {
+        return jsonRes({
+          result: { data: { json: { id: 8800, images: [{ id: 901 }, { id: 902 }] } } },
+        });
+      }
+
+      const procMatch = url.match(/\/api\/trpc\/([^?]+)/);
+      const procedure = procMatch ? procMatch[1] : url;
+      const body = init?.body ? JSON.parse(String(init.body)).json : null;
+      calls.push({ procedure, body });
+      return jsonRes({ result: { data: { json: { id: body?.id ?? 1 } } } });
+    };
+
+    const res = await updateCivitaiExistingModel(
+      {
+        civitaiModelId: 4100,
+        civitaiVersionId: 5100,
+        civitaiPostId: 8800,
+        modelName: 'Nova Updated',
+        modelType: 'LORA',
+        modelDescription: 'Updated overview',
+        tags: ['character', 'sci-fi'],
+        versionName: 'v1.1',
+        baseModel: 'Krea 2',
+        versionDescription: 'Refined notes',
+        trainedWords: ['nova_char', 'nova_v2'],
+        steps: 2000,
+        clipSkip: 2,
+        samplePostTitle: 'Updated Showcase',
+        samplePostDetail: '<p>Hello <strong>world</strong></p><script>bad()</script>',
+        addSampleImageIds: [sampleImageId],
+        sampleImageUploadMode: 'original_png',
+      },
+      { apiKey: 'test-key', fetchFn: mockFetch }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.addedImageCount, 1);
+    assert.equal(res.civitaiPostId, 8800);
+
+    const modelCall = calls.find((c) => c.procedure === 'model.upsert');
+    const verCall = calls.find((c) => c.procedure === 'modelVersion.upsert');
+    const postCall = calls.find((c) => c.procedure === 'post.update');
+    const addImgCall = calls.find((c) => c.procedure === 'post.addImage');
+
+    assert.equal(modelCall?.body.id, 4100);
+    assert.equal(modelCall?.body.name, 'Nova Updated');
+    assert.equal(verCall?.body.id, 5100);
+    assert.equal(verCall?.body.name, 'v1.1');
+    assert.equal(postCall?.body.id, 8800);
+    assert.equal(postCall?.body.title, 'Updated Showcase');
+    assert.equal(postCall?.body.detail, '<p>Hello <strong>world</strong></p>');
+    assert.equal(addImgCall?.body.postId, 8800);
+    assert.equal(addImgCall?.body.url, 'uuid-new-sample');
+    assert.equal(addImgCall?.body.index, 2); // Appended after 2 existing images
+  });
+});

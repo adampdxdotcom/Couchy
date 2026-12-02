@@ -1,6 +1,6 @@
 import type { CivitaiMyUploadModelItem, CivitaiShareUploadMode } from './apiTypes.ts';
 
-export type CivitaiModelUploadMode = 'new_model' | 'new_version';
+export type CivitaiModelUploadMode = 'new_model' | 'new_version' | 'edit_existing';
 export type CivitaiModelPublishMode = 'draft' | 'schedule' | 'publish';
 
 export type CivitaiCommercialUseOption =
@@ -174,4 +174,98 @@ export interface CivitaiPublishActionRequest {
   versionIds?: number[];
   action: 'publish' | 'schedule';
   scheduledAt?: string | null;
+}
+
+export interface CivitaiEditablePostImage {
+  id: number;
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+export interface CivitaiEditableVersionDetails {
+  id: number;
+  name: string;
+  baseModel: string;
+  description: string;
+  trainedWords: string[];
+  steps: number | null;
+  clipSkip: number | null;
+  status: string;
+  publishedAt: string | null;
+  postId: number | null;
+}
+
+export interface CivitaiModelEditDetailsResponse {
+  civitaiModelId: number;
+  name: string;
+  type: 'LORA' | 'LoCon' | 'DoRA';
+  status: string;
+  description: string;
+  tags: string[];
+  nsfw: boolean;
+  sfwOnly: boolean;
+  poi: boolean;
+  minor: boolean;
+  allowNoCredit: boolean;
+  allowCommercialUse: CivitaiCommercialUseOption[];
+  allowDerivatives: boolean;
+  allowDifferentLicense: boolean;
+  modelUrl: string;
+  wizardUrl: string;
+  versions: CivitaiEditableVersionDetails[];
+  selectedVersionId: number | null;
+  post: {
+    id: number;
+    title: string;
+    detail: string;
+    publishedAt: string | null;
+    url: string;
+    images: CivitaiEditablePostImage[];
+  } | null;
+  linkedCharacter: {
+    id: number;
+    name: string;
+    portraitImageId: number | null;
+  } | null;
+}
+
+export interface CivitaiModelUpdateRequest {
+  civitaiModelId: number;
+  civitaiVersionId: number;
+  civitaiPostId?: number | null;
+  modelName: string;
+  modelType: 'LORA' | 'LoCon' | 'DoRA';
+  modelDescription?: string | null;
+  tags?: string[];
+  nsfw?: boolean;
+  sfwOnly?: boolean;
+  poi?: boolean;
+  minor?: boolean;
+  allowNoCredit?: boolean;
+  allowCommercialUse?: CivitaiCommercialUseOption[];
+  allowDerivatives?: boolean;
+  allowDifferentLicense?: boolean;
+  versionName: string;
+  baseModel: string;
+  versionDescription?: string | null;
+  trainedWords?: string[];
+  steps?: number | null;
+  clipSkip?: number | null;
+  confirmBaseModelAttestation?: boolean;
+  samplePostTitle?: string | null;
+  samplePostDetail?: string | null;
+  addSampleImageIds?: number[];
+  sampleImageUploadMode?: CivitaiShareUploadMode;
+}
+
+export interface CivitaiModelUpdateResponse {
+  ok: true;
+  civitaiModelId: number;
+  civitaiVersionId: number;
+  civitaiPostId: number | null;
+  addedImageCount: number;
+  modelUrl: string;
+  postUrl: string | null;
+  warnings: string[];
 }

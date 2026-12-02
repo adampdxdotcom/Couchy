@@ -123,8 +123,8 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
         </div>
       )}
 
-      {/* Model Details (New Model mode) */}
-      {mode === 'new_model' && (
+      {/* Model Details (New Model and Edit Existing modes) */}
+      {(mode === 'new_model' || mode === 'edit_existing') && (
         <div className="space-y-3 pt-3 border-t border-zinc-800/80">
           <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
             Model Details

@@ -39,8 +39,11 @@ import type {
 import type {
   CivitaiCommentRecord,
   CivitaiDraftModelItem,
+  CivitaiModelEditDetailsResponse,
   CivitaiModelPerformanceHistoryResponse,
   CivitaiModelStatsSummary,
+  CivitaiModelUpdateRequest,
+  CivitaiModelUpdateResponse,
   CivitaiModelUploadContextResponse,
   CivitaiModelUploadJob,
   CivitaiModelUploadRequest,
@@ -1105,5 +1108,24 @@ export const api = {
   ) =>
     requestJson<CivitaiModelPerformanceHistoryResponse>(
       `/api/civitai/models/${encodeURIComponent(civitaiModelId)}/history?period=${encodeURIComponent(period)}`
+    ),
+
+  getCivitaiModelEditDetails: (civitaiModelId: number, versionId?: number | null) => {
+    const qs = versionId ? `?versionId=${encodeURIComponent(String(versionId))}` : '';
+    return requestJson<CivitaiModelEditDetailsResponse>(
+      `/api/civitai/models/${encodeURIComponent(String(civitaiModelId))}/edit-details${qs}`
+    );
+  },
+
+  updateCivitaiExistingModel: (
+    civitaiModelId: number,
+    payload: Omit<CivitaiModelUpdateRequest, 'civitaiModelId'>
+  ) =>
+    requestJson<CivitaiModelUpdateResponse>(
+      `/api/civitai/models/${encodeURIComponent(String(civitaiModelId))}/update`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
     ),
 };

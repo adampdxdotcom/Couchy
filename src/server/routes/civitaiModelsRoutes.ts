@@ -15,6 +15,11 @@ import {
   getCivitaiModelPerformanceHistory,
   getCivitaiUploadedModelsPerformance,
 } from '../services/civitai/civitaiModelPerformanceService.ts';
+import {
+  CivitaiModelEditValidationError,
+  getCivitaiModelEditDetails,
+  updateCivitaiExistingModel,
+} from '../services/civitai/civitaiModelEditService.ts';
 import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 import type { CivitaiPerformancePeriod } from '../../shared/civitaiPerformanceTypes.ts';
@@ -148,5 +153,50 @@ civitaiModelsRouter.get('/:civitaiModelId/history', (req, res) => {
     res.json(history);
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai model history') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/:civitaiModelId/edit-details?versionId=...
+ * Fetches live editable model, version, and showcase post details for Edit Existing mode.
+ */
+civitaiModelsRouter.get('/:civitaiModelId/edit-details', async (req, res) => {
+  try {
+    const modelId = Number(req.params.civitaiModelId);
+    const rawVer = req.query.versionId ? Number(req.query.versionId) : null;
+    const versionId = rawVer && Number.isInteger(rawVer) && rawVer > 0 ? rawVer : null;
+    const data = await getCivitaiModelEditDetails(modelId, versionId);
+    res.json(data);
+  } catch (err) {
+    const status =
+      err instanceof CivitaiModelEditValidationError
+        ? 400
+        : err instanceof CivitaiTrpcError
+        ? Math.min(502, Math.max(400, err.status))
+        : 500;
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to load Civitai model details') });
+  }
+});
+
+/**
+ * POST /api/civitai/models/:civitaiModelId/update
+ * Updates an existing Civitai model, version, and attached post (including optional new sample images).
+ */
+civitaiModelsRouter.post('/:civitaiModelId/update', async (req, res) => {
+  try {
+    const modelId = Number(req.params.civitaiModelId);
+    const result = await updateCivitaiExistingModel({
+      ...(req.body || {}),
+      civitaiModelId: modelId,
+    });
+    res.json(result);
+  } catch (err) {
+    const status =
+      err instanceof CivitaiModelEditValidationError
+        ? 400
+        : err instanceof CivitaiTrpcError
+        ? Math.min(502, Math.max(400, err.status))
+        : 500;
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to save Civitai model updates') });
   }
 });
