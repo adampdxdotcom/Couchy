@@ -29222,6 +29222,364 @@ var init_civitaiModelsRoutes = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiArticlesService.ts
+function sanitizeArticleHtml(raw) {
+  if (!raw || !raw.trim()) return "";
+  return raw.replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<(script|iframe|object|embed|style|form|svg|math|base|meta)\b[^>]*\/?>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/href\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'href="#"').replace(/src\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data):[^"']*\1|(?:javascript|vbscript|data):[^\s>]+)/gi, 'src=""').trim();
+}
+function buildCivitaiCdnImageUrl(raw, width) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  const suffix = width ? `width=${width}` : "original=true";
+  return `${CIVITAI_IMAGE_CDN_BASE2}/${encodeURIComponent(s)}/${suffix}`;
+}
+function extractArticleStats(raw) {
+  const s = raw?.stats || {};
+  const likes = Math.max(0, Number(s.likeCountAllTime ?? s.likeCount ?? 0));
+  const hearts = Math.max(0, Number(s.heartCountAllTime ?? s.heartCount ?? 0));
+  const laughs = Math.max(0, Number(s.laughCountAllTime ?? s.laughCount ?? 0));
+  const cries = Math.max(0, Number(s.cryCountAllTime ?? s.cryCount ?? 0));
+  return {
+    viewCount: Math.max(0, Number(s.viewCountAllTime ?? s.viewCount ?? 0)),
+    reactionCount: likes + hearts + laughs + cries,
+    commentCount: Math.max(0, Number(s.commentCountAllTime ?? s.commentCount ?? 0)),
+    collectedCount: Math.max(0, Number(s.collectedCountAllTime ?? s.collectedCount ?? s.favoriteCount ?? 0)),
+    tippedAmountCount: Math.max(0, Number(s.tippedAmountCountAllTime ?? s.tippedAmountCount ?? 0))
+  };
+}
+function normalizeArticleStatus(raw) {
+  const statusStr = String(raw?.status || "").toLowerCase();
+  if (statusStr === "unpublished") return "Unpublished";
+  if (statusStr === "published") return "Published";
+  if (statusStr === "draft") return "Draft";
+  return raw?.publishedAt ? "Published" : "Draft";
+}
+function extractCoverImage(raw) {
+  const covObj = raw?.coverImage;
+  const rawUrl = typeof covObj?.url === "string" && covObj.url.trim() || typeof raw?.cover === "string" && raw.cover.trim() || "";
+  if (!rawUrl) return null;
+  const isFullUrl = /^https?:\/\//i.test(rawUrl);
+  return {
+    url: buildCivitaiCdnImageUrl(rawUrl, 512) || rawUrl,
+    uuid: isFullUrl ? null : rawUrl,
+    width: Number.isFinite(Number(covObj?.width)) ? Number(covObj.width) : null,
+    height: Number.isFinite(Number(covObj?.height)) ? Number(covObj.height) : null
+  };
+}
+function mapRawArticleSummary(raw, forceStatus) {
+  const id = Number(raw.id);
+  const status = forceStatus ?? normalizeArticleStatus(raw);
+  const cover = extractCoverImage(raw);
+  return {
+    id,
+    title: String(raw.title || `Article #${id}`),
+    status,
+    coverImageUrl: cover?.url ?? null,
+    publishedAt: raw.publishedAt ? String(raw.publishedAt) : null,
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : null,
+    url: `https://civitai.com/articles/${id}`,
+    editUrl: `https://civitai.com/articles/${id}/edit`,
+    stats: extractArticleStats(raw)
+  };
+}
+function normalizeTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of tags) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+async function uploadLocalGalleryImageToCivitai(localImageId, deps) {
+  if (!Number.isInteger(localImageId) || localImageId <= 0) {
+    throw new CivitaiArticleValidationError("Valid local image ID is required.");
+  }
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    throw new CivitaiArticleValidationError("CIVITAI_API_KEY is not configured.");
+  }
+  const imgRow = db.prepare(`SELECT id, relative_path, width, height FROM images WHERE id = ?`).get(localImageId);
+  if (!imgRow) {
+    throw new CivitaiArticleValidationError(`Gallery image #${localImageId} was not found.`);
+  }
+  const diskPath = resolveImageDiskPath(imgRow);
+  const mcpClient = new CivitaiMcpClient(apiKey, {
+    fetchFn: deps?.fetchFn,
+    ...deps?.mcpDeps
+  });
+  await mcpClient.initialize();
+  await mcpClient.verifyAccountReady();
+  let prepared = await prepareCivitaiImagePayload(
+    imgRow.id,
+    diskPath,
+    Number(imgRow.width || 0),
+    Number(imgRow.height || 0),
+    "jpeg_exif"
+  );
+  let uploaded;
+  try {
+    uploaded = await mcpClient.uploadImage({
+      base64Data: prepared.base64Data,
+      contentType: prepared.contentType
+    });
+  } catch (err) {
+    if (err instanceof CivitaiPayloadTooLargeError) {
+      prepared = await prepareCivitaiImagePayload(
+        imgRow.id,
+        diskPath,
+        Number(imgRow.width || 0),
+        Number(imgRow.height || 0),
+        "jpeg_exif"
+      );
+      uploaded = await mcpClient.uploadImage({
+        base64Data: prepared.base64Data,
+        contentType: prepared.contentType
+      });
+    } else {
+      throw err;
+    }
+  }
+  const width = uploaded.width || prepared.width || 1024;
+  const height = uploaded.height || prepared.height || 1024;
+  return {
+    ok: true,
+    uuid: uploaded.uuid,
+    url: buildCivitaiCdnImageUrl(uploaded.uuid) || uploaded.uuid,
+    width,
+    height
+  };
+}
+async function listMyCivitaiArticles(deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    return { hasCivitaiKey: false, username: null, items: [] };
+  }
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  const username = await resolveAuthenticatedCivitaiUsername({
+    deps: { apiKey, fetchFn: deps?.fetchFn, whoAmIFn: deps?.whoAmIFn }
+  }).catch(() => null);
+  const [draftsRes, publishedRes] = await Promise.all([
+    trpc.query("article.getMyDraftArticles", { page: 1, limit: 50 }).catch(() => null),
+    username ? trpc.query("article.getInfinite", {
+      username,
+      limit: 50,
+      sort: "Newest",
+      period: "AllTime",
+      browsingLevel: 31
+    }).catch(() => null) : Promise.resolve(null)
+  ]);
+  const byId = /* @__PURE__ */ new Map();
+  const draftItems = Array.isArray(draftsRes?.items) ? draftsRes.items : Array.isArray(draftsRes) ? draftsRes : [];
+  for (const raw of draftItems) {
+    const id = Number(raw?.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    byId.set(id, mapRawArticleSummary(raw, "Draft"));
+  }
+  const pubItems = Array.isArray(publishedRes?.items) ? publishedRes.items : Array.isArray(publishedRes) ? publishedRes : [];
+  for (const raw of pubItems) {
+    const id = Number(raw?.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    if (!byId.has(id)) {
+      byId.set(id, mapRawArticleSummary(raw));
+    }
+  }
+  const items = Array.from(byId.values()).sort((a, b) => {
+    const aDraft = a.status !== "Published" ? 0 : 1;
+    const bDraft = b.status !== "Published" ? 0 : 1;
+    if (aDraft !== bDraft) return aDraft - bDraft;
+    return b.id - a.id;
+  });
+  return { hasCivitaiKey: true, username, items };
+}
+async function getCivitaiArticleDetail(articleId, deps) {
+  if (!Number.isInteger(articleId) || articleId <= 0) {
+    throw new CivitaiArticleValidationError("Valid Civitai article ID is required.");
+  }
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    throw new CivitaiArticleValidationError("CIVITAI_API_KEY is not configured.");
+  }
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  const raw = await trpc.query("article.getById", { id: articleId });
+  if (!raw || !raw.id) {
+    throw new CivitaiArticleValidationError(`Civitai article #${articleId} was not found.`);
+  }
+  const id = Number(raw.id);
+  const tags = Array.isArray(raw.tags) ? raw.tags.map((t) => String(t?.name ?? t?.tag?.name ?? t ?? "").trim()).filter(Boolean) : [];
+  return {
+    id,
+    title: String(raw.title || ""),
+    content: typeof raw.content === "string" ? sanitizeArticleHtml(raw.content) : "",
+    status: normalizeArticleStatus(raw),
+    nsfw: Boolean(raw.nsfw || Number(raw.userNsfwLevel || raw.nsfwLevel || 0) >= 4),
+    coverImage: extractCoverImage(raw),
+    tags,
+    publishedAt: raw.publishedAt ? String(raw.publishedAt) : null,
+    url: `https://civitai.com/articles/${id}`,
+    editUrl: `https://civitai.com/articles/${id}/edit`,
+    stats: extractArticleStats(raw)
+  };
+}
+async function upsertCivitaiArticle(raw, deps) {
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    throw new CivitaiArticleValidationError("CIVITAI_API_KEY is not configured.");
+  }
+  const title = String(raw.title || "").trim();
+  const cleanContent = sanitizeArticleHtml(raw.content);
+  if (!title) throw new CivitaiArticleValidationError("Article title is required.");
+  if (title.length > 200) throw new CivitaiArticleValidationError("Article title must be 200 characters or fewer.");
+  if (!cleanContent) throw new CivitaiArticleValidationError("Article body content is required.");
+  if (cleanContent.length > 5e5) {
+    throw new CivitaiArticleValidationError("Article body content exceeds the maximum allowed size.");
+  }
+  const existingId = raw.id !== void 0 && raw.id !== null && Number.isInteger(Number(raw.id)) && Number(raw.id) > 0 ? Number(raw.id) : null;
+  const status = raw.status === "Published" ? "Published" : "Draft";
+  const tags = normalizeTags(raw.tags);
+  let coverImagePayload;
+  let coverUuid;
+  if (raw.coverImageId && Number.isInteger(Number(raw.coverImageId)) && Number(raw.coverImageId) > 0) {
+    const uploaded = await uploadLocalGalleryImageToCivitai(Number(raw.coverImageId), deps);
+    coverUuid = uploaded.uuid;
+    coverImagePayload = {
+      url: uploaded.uuid,
+      width: uploaded.width,
+      height: uploaded.height,
+      type: "image"
+    };
+  } else if (raw.existingCoverImage?.url) {
+    const refUrl = String(raw.existingCoverImage.uuid || raw.existingCoverImage.url).trim();
+    if (refUrl && (!refUrl.includes(":") || /^https:\/\//i.test(refUrl))) {
+      coverUuid = refUrl;
+      coverImagePayload = {
+        url: refUrl,
+        ...raw.existingCoverImage.width ? { width: raw.existingCoverImage.width } : {},
+        ...raw.existingCoverImage.height ? { height: raw.existingCoverImage.height } : {},
+        type: "image"
+      };
+    }
+  }
+  const payload = {
+    ...existingId ? { id: existingId } : {},
+    title,
+    content: cleanContent,
+    tags: tags.map((name) => ({ name })),
+    nsfw: Boolean(raw.nsfw),
+    userNsfwLevel: raw.nsfw ? 4 : 1,
+    status,
+    ...coverImagePayload ? { coverImage: coverImagePayload } : {},
+    ...coverUuid ? { cover: coverUuid } : {}
+  };
+  let superjsonMeta;
+  if (status === "Published") {
+    payload.publishedAt = (/* @__PURE__ */ new Date()).toISOString();
+    superjsonMeta = { values: { publishedAt: ["Date"] } };
+  }
+  const trpc = new CivitaiTrpcClient(apiKey, deps);
+  const res = await trpc.mutate("article.upsert", payload, superjsonMeta);
+  const savedId = Number(res?.id ?? existingId);
+  if (!Number.isInteger(savedId) || savedId <= 0) {
+    throw new Error("Civitai article.upsert did not return a valid article ID.");
+  }
+  return {
+    ok: true,
+    id: savedId,
+    status,
+    url: `https://civitai.com/articles/${savedId}`,
+    editUrl: `https://civitai.com/articles/${savedId}/edit`
+  };
+}
+var CIVITAI_IMAGE_CDN_BASE2, CivitaiArticleValidationError;
+var init_civitaiArticlesService = __esm({
+  "src/server/services/civitai/civitaiArticlesService.ts"() {
+    init_db();
+    init_config();
+    init_scannerService();
+    init_civitaiImagePayload();
+    init_civitaiMcpClient();
+    init_civitaiTrpcClient();
+    init_civitaiCreatorModelsService();
+    CIVITAI_IMAGE_CDN_BASE2 = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
+    CivitaiArticleValidationError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "CivitaiArticleValidationError";
+      }
+    };
+  }
+});
+
+// src/server/routes/civitaiArticlesRoutes.ts
+var civitaiArticlesRoutes_exports = {};
+__export(civitaiArticlesRoutes_exports, {
+  civitaiArticlesRouter: () => civitaiArticlesRouter
+});
+import { Router as Router13 } from "express";
+function statusForError(err) {
+  if (err instanceof CivitaiArticleValidationError) return 400;
+  if (err instanceof CivitaiTrpcError) return Math.min(502, Math.max(400, err.status));
+  return 500;
+}
+var civitaiArticlesRouter;
+var init_civitaiArticlesRoutes = __esm({
+  "src/server/routes/civitaiArticlesRoutes.ts"() {
+    init_civitaiArticlesService();
+    init_civitaiTrpcClient();
+    init_httpError();
+    civitaiArticlesRouter = Router13();
+    civitaiArticlesRouter.get("/", async (_req, res) => {
+      try {
+        const data = await listMyCivitaiArticles();
+        res.json(data);
+      } catch (err) {
+        res.status(statusForError(err)).json({
+          error: getErrorMessage(err, "Failed to load Civitai articles")
+        });
+      }
+    });
+    civitaiArticlesRouter.post("/upload-image", async (req, res) => {
+      try {
+        const localImageId = Number(req.body?.localImageId);
+        const result = await uploadLocalGalleryImageToCivitai(localImageId);
+        res.json(result);
+      } catch (err) {
+        res.status(statusForError(err)).json({
+          error: getErrorMessage(err, "Failed to upload gallery image to Civitai")
+        });
+      }
+    });
+    civitaiArticlesRouter.post("/upsert", async (req, res) => {
+      try {
+        const result = await upsertCivitaiArticle(req.body || {});
+        res.json(result);
+      } catch (err) {
+        res.status(statusForError(err)).json({
+          error: getErrorMessage(err, "Failed to save Civitai article")
+        });
+      }
+    });
+    civitaiArticlesRouter.get("/:articleId", async (req, res) => {
+      try {
+        const articleId = Number(req.params.articleId);
+        const detail = await getCivitaiArticleDetail(articleId);
+        res.json({ article: detail });
+      } catch (err) {
+        res.status(statusForError(err)).json({
+          error: getErrorMessage(err, "Failed to load Civitai article details")
+        });
+      }
+    });
+  }
+});
+
 // server.ts
 init_config();
 init_logger();
@@ -29246,6 +29604,7 @@ async function startServer() {
       { generationRouter: generationRouter2 },
       { presetsRouter: presetsRouter2 },
       { civitaiModelsRouter: civitaiModelsRouter2 },
+      { civitaiArticlesRouter: civitaiArticlesRouter2 },
       { notifyWorkspaceDataChanged: notifyWorkspaceDataChanged2 },
       viteInstance
     ] = await Promise.all([
@@ -29257,6 +29616,7 @@ async function startServer() {
       Promise.resolve().then(() => (init_generationRoutes(), generationRoutes_exports)),
       Promise.resolve().then(() => (init_presetsRoutes(), presetsRoutes_exports)),
       Promise.resolve().then(() => (init_civitaiModelsRoutes(), civitaiModelsRoutes_exports)),
+      Promise.resolve().then(() => (init_civitaiArticlesRoutes(), civitaiArticlesRoutes_exports)),
       Promise.resolve().then(() => (init_comfyuiLiveMonitor(), comfyuiLiveMonitor_exports)),
       process.env.NODE_ENV !== "production" ? import("vite").then(
         ({ createServer: createViteServer }) => createViteServer({
@@ -29297,6 +29657,7 @@ async function startServer() {
     innerApp.use("/api/generation", generationRouter2);
     innerApp.use("/api/presets", presetsRouter2);
     innerApp.use("/api/civitai/models", civitaiModelsRouter2);
+    innerApp.use("/api/civitai/articles", civitaiArticlesRouter2);
     innerApp.use("/api", modelsAndWorkflowsRouter2);
     innerApp.use("/api", systemRouter2);
     if (viteInstance) {

@@ -5,6 +5,7 @@ import { TextStyle } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { Placeholder } from '@tiptap/extension-placeholder';
+import Image from '@tiptap/extension-image';
 import {
   AlignCenter,
   AlignLeft,
@@ -12,11 +13,13 @@ import {
   Bold,
   Code,
   Code2,
+  ImagePlus,
   Italic,
   Link2,
   Link2Off,
   List,
   ListOrdered,
+  Loader2,
   Minus,
   Palette,
   Quote,
@@ -30,6 +33,14 @@ interface CivitaiRichTextEditorProps {
   placeholder?: string;
   disabled?: boolean;
   onChange: (html: string) => void;
+  /** Optional callback to open a local gallery picker for inline image insertion */
+  onRequestInsertImage?: () => void;
+  /** Shows upload progress spinner on the Insert Gallery Image toolbar button */
+  isUploadingImage?: boolean;
+  /** Incrementing signal that inserts an uploaded https:// image at the editor cursor */
+  insertImageSignal?: { url: string; alt?: string; nonce: number } | null;
+  /** Optional extra class applied to the editor container (e.g. taller surface for Articles) */
+  editorClassName?: string;
 }
 
 const COLOR_SWATCHES = [
@@ -68,6 +79,10 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
   placeholder = 'Write a caption or notes for the initial sample post…',
   disabled = false,
   onChange,
+  onRequestInsertImage,
+  isUploadingImage = false,
+  insertImageSignal = null,
+  editorClassName = '',
 }) => {
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showLinkInput, setShowLinkInput] = useState(false);
@@ -92,6 +107,13 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       Color,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Placeholder.configure({ placeholder }),
+      // Block inline base64 data URIs so only hosted https:// images are embedded
+      Image.configure({
+        allowBase64: false,
+        HTMLAttributes: {
+          referrerpolicy: 'no-referrer',
+        },
+      }),
     ],
     content: value || '',
     editable: !disabled,
@@ -107,7 +129,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
     }
   }, [editor, disabled]);
 
-  // Sync external clears/resets (e.g. switching LoRA or starting a new upload)
+  // Sync external clears/resets (e.g. switching LoRA or loading an existing article)
   useEffect(() => {
     if (!editor) return;
     const currentHtml = editor.isEmpty ? '' : editor.getHTML();
@@ -115,6 +137,20 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       editor.commands.setContent(value || '', { emitUpdate: false });
     }
   }, [editor, value]);
+
+  // Insert uploaded gallery images when parent dispatches a new insertImageSignal
+  useEffect(() => {
+    if (!editor || !insertImageSignal?.url) return;
+    if (!/^https:\/\//i.test(insertImageSignal.url)) return;
+    editor
+      .chain()
+      .focus()
+      .setImage({
+        src: insertImageSignal.url,
+        alt: insertImageSignal.alt || 'Gallery image',
+      })
+      .run();
+  }, [editor, insertImageSignal?.nonce]);
 
   const openLinkPopover = () => {
     if (!editor || disabled) return;
@@ -380,6 +416,26 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
             <Link2Off className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {/* Optional gallery image insertion (used by Civitai Articles editor) */}
+        {onRequestInsertImage && (
+          <div className={groupClass}>
+            <button
+              type="button"
+              disabled={!editor || disabled || isUploadingImage}
+              title="Upload and insert an image from your Couchy gallery"
+              onClick={onRequestInsertImage}
+              className="inline-flex items-center gap-1.5 h-7 px-2 rounded text-[11px] font-medium text-indigo-200 hover:bg-indigo-600/25 border border-transparent hover:border-indigo-500/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {isUploadingImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-300" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5 text-indigo-300" />
+              )}
+              <span>{isUploadingImage ? 'Uploading…' : 'Insert Gallery Image'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Inline link URL bar (avoids window.prompt inside iframe) */}
@@ -426,7 +482,10 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       )}
 
       {/* Rich text surface */}
-      <EditorContent editor={editor} className="civitai-rich-editor" />
+      <EditorContent
+        editor={editor}
+        className={`civitai-rich-editor ${editorClassName}`.trim()}
+      />
     </div>
   );
 };

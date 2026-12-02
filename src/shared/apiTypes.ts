@@ -558,3 +558,4 @@ export interface CivitaiUserProfileResponse {
 
 export * from './civitaiUploadTypes.ts';
 export * from './civitaiPerformanceTypes.ts';
+export * from './civitaiArticleTypes.ts';

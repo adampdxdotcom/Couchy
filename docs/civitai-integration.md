@@ -1,6 +1,6 @@
 # Civitai Integration
 
-Couchy connects to both **`civitai.com`** and **`civitai.red`** using a hybrid of Civitai's public/authenticated REST APIs, **Civitai MCP** (`whoami`, `upload_image`, `create_post`, and `list_comments`), and Civitai's authenticated **tRPC** / multipart upload endpoints for model releases and editing. All API requests run server-side using your optional `CIVITAI_API_KEY` in `.env`—your key is never sent to the browser.
+Couchy connects to both **`civitai.com`** and **`civitai.red`** using a hybrid of Civitai's public/authenticated REST APIs, **Civitai MCP** (`whoami`, `upload_image`, `create_post`, and `list_comments`), and Civitai's authenticated **tRPC** / multipart upload endpoints for model releases, editing, and articles. All API requests run server-side using your optional `CIVITAI_API_KEY` in `.env`—your key is never sent to the browser.
 
 ## The On / Off Switch (`Civitai Activity Notifications`)
 
@@ -38,9 +38,9 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Civitai Workspace Tab (Uploader, Editing & Performance)
+## Civitai Workspace Tab (Uploader, Editing, Articles & Performance)
 
-When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with three sections:
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with four sections:
 
 ### 1. Creator Profile Card
 Displays your connected Civitai account summary—avatar, cover banner, bio, social links, equipped badges, leaderboard ranks, and creator-wide totals (uploaded models, followers, downloads, reactions, generations, and Buzz tipped)—with a **Refresh** button and direct links to edit your profile on Civitai.
@@ -54,7 +54,15 @@ Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and
   - **Edit Existing**: Pick any of your **Draft**, **Scheduled**, or **Published** Civitai models and versions (or click **Edit** on a card in **Drafts & Scheduled**) to load its live metadata and attached showcase post into the same workspace. Update model details, version metadata, and rich-text **Post** title/content, and optionally **append new local gallery sample images** to the showcase post (picking from the linked character or any character gallery). Saving preserves the model's current publish status; destructive actions (deleting models or posts, swapping `.safetensors` files, or removing/reordering existing images) remain restricted with direct **Open on Civitai** links.
 - **Drafts & Scheduled**: Lists your Draft models, Scheduled models, and Published models with Draft/Scheduled versions—offering inline **Edit**, **Schedule / Reschedule**, **Publish Now**, and direct Civitai Wizard links.
 
-### 3. My Uploaded Models (Two-Column Performance Dashboard)
+### 3. Articles (`New Article` | `Edit Existing`)
+Draft and edit Civitai articles directly from Couchy using the same rich-text editor:
+
+- **New Article & Edit Existing**: Switch between drafting a new article or loading any of your existing **Draft** or **Published** Civitai articles (with live **Views**, **Reactions**, **Comments**, **Saves**, and **Buzz Tipped** counts shown inline).
+- **Rich Formatting & Inline Gallery Images**: Format articles with headings (`H1`–`H3`), bold/italic/underline/strikethrough, text colors, lists, blockquotes, code blocks, alignment, links, and an **Insert Gallery Image** toolbar button that uploads a chosen Couchy gallery photo to Civitai's CDN and inserts it directly into the article body.
+- **Cover Image Picker**: Select an optional cover image directly from your Couchy gallery (with optional character filtering) or keep an article's existing Civitai cover when editing.
+- **Draft-First Workflow**: New articles default to **Save Draft** (with optional **Publish on Civitai** and direct **Open Article** / **Edit on Civitai** links) so you can preview or add Civitai-specific widgets—such as Model embeds or Image Carousels—on Civitai before publishing.
+
+### 4. My Uploaded Models (Two-Column Performance Dashboard)
 - **Left Column (Uploaded Models Gallery)**: Displays **all models uploaded to your Civitai account** (both character-linked and standalone models), searchable and ordered by downloads, model thumbs-up, and photo reactions.
 - **Right Column (Detailed Stats, D/W/M/Y Trends & Versions)**: Selecting a model shows separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Buzz Tipped**, **Generations**, and a per-version breakdown table.
 - **Local Historical Trend Chart (`D` / `W` / `M` / `Y`)**: Because Civitai does not expose day-by-day historical time-series data, Couchy records deduplicated snapshots locally in SQLite (`civitai_model_metric_snapshots`) whenever you refresh stats or during the 15-minute background sync—powering toggleable **Growth (+)** and **Total** charts across **Downloads**, **Model Thumbs Up**, and **Photo Reactions**.
@@ -62,6 +70,6 @@ Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and
 ## Privacy & Safety Guardrails
 
 - **Draft-Only Image Sharing**: **Share to Civitai** from the Image Inspector always creates private drafts (`publish: false`)—Couchy never auto-publishes Inspector shares or replies to comments.
-- **Non-Destructive Model Management**: **Model Uploader & Releases** only performs explicit user-initiated uploads, metadata/post edits, additive sample image appends, and publish/schedule actions. Couchy never deletes models, versions, posts, or images, and never overwrites uploaded weight files—directing you to Civitai for those actions.
+- **Non-Destructive Model & Article Management**: **Model Uploader & Releases** and **Articles** only perform explicit user-initiated uploads, metadata/content edits, additive image uploads, and draft/publish/schedule actions. Couchy never deletes models, versions, posts, articles, or images, and never overwrites uploaded weight files—directing you to Civitai for those actions.
 - **Strict Opt-In Sharing**: Per-character **`Share on CivitAI`** toggles and **Share 0-Character Images (Civitai)** in **System** default to **Off**.
-- **Public vs. Keyed Features**: Public REST lookups (linking by public URL/Version ID and refreshing public model stats) work without an API key; private draft uploads, MCP comment threads, `whoami`, the **Civitai** workspace tab (uploader, editing, drafts, and performance tracking), and **My Civitai Uploads** require `CIVITAI_API_KEY`.
+- **Public vs. Keyed Features**: Public REST lookups (linking by public URL/Version ID and refreshing public model stats) work without an API key; private draft uploads, MCP comment threads, `whoami`, the **Civitai** workspace tab (uploader, editing, articles, drafts, and performance tracking), and **My Civitai Uploads** require `CIVITAI_API_KEY`.

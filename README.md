@@ -34,7 +34,7 @@ Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read 
 | [Gallery, Inspector & Series Stacks](./docs/gallery-and-inspector.md) | Filters, bulk curation, Iterative Stacks vs. Multi-Shot Sets, chronological arrow nav, Loupe & Split Compare |
 | [Characters & Generation Studio](./docs/characters-and-studio.md) | Character roster, portrait framing, portrait analysis, Assisted Identification & batch studio |
 | [LoRAs, Models, Presets & Downloader](./docs/loras-models-and-downloader.md) | LoRA & Base Model explorers, LoRA Presets, metadata enrichment, Civitai/HF downloader & Early Access |
-| [Civitai Integration](./docs/civitai-integration.md) | Civitai workspace tab (LoRA uploader, **Edit Existing**, drafts/scheduling, uploaded model performance & D/W/M/Y trends), draft sharing, activity sync & manual linking |
+| [Civitai Integration](./docs/civitai-integration.md) | Civitai workspace tab (LoRA uploader, **Edit Existing**, **Articles** composer/editor, drafts/scheduling, uploaded model performance & D/W/M/Y trends), draft sharing, activity sync & manual linking |
 | [Workflows & System Administration](./docs/workflows-and-system.md) | Structured Krea 2 Node Editor, validation tests, System & export metadata switches & all 8 System tabs |
 | [Keyboard Shortcuts & Hotkeys](./docs/keyboard-shortcuts.md) | Inspector, Gallery, and Quick Gen Box hotkeys |
 | [Troubleshooting](./docs/troubleshooting.md) | Common runtime issues such as missing live render progress percentages after restarting ComfyUI & Couchy |

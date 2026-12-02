@@ -37,6 +37,11 @@ import type {
   WorkflowLibraryItem,
 } from '../shared/types.ts';
 import type {
+  CivitaiArticleDetail,
+  CivitaiArticlesListResponse,
+  CivitaiArticleUploadImageResponse,
+  CivitaiArticleUpsertRequest,
+  CivitaiArticleUpsertResponse,
   CivitaiCommentRecord,
   CivitaiDraftModelItem,
   CivitaiModelEditDetailsResponse,
@@ -1128,4 +1133,25 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Civitai Articles
+  listCivitaiArticles: () =>
+    requestJson<CivitaiArticlesListResponse>('/api/civitai/articles'),
+
+  getCivitaiArticleDetail: (articleId: number) =>
+    requestJson<{ article: CivitaiArticleDetail }>(
+      `/api/civitai/articles/${encodeURIComponent(String(articleId))}`
+    ),
+
+  uploadCivitaiArticleImage: (localImageId: number) =>
+    requestJson<CivitaiArticleUploadImageResponse>('/api/civitai/articles/upload-image', {
+      method: 'POST',
+      body: JSON.stringify({ localImageId }),
+    }),
+
+  upsertCivitaiArticle: (payload: CivitaiArticleUpsertRequest) =>
+    requestJson<CivitaiArticleUpsertResponse>('/api/civitai/articles/upsert', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

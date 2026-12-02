@@ -19,6 +19,7 @@ import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
 import { CivitaiUploadedModelsPerformanceSection } from './civitai/CivitaiUploadedModelsPerformanceSection.tsx';
 import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
+import { CivitaiArticlesSection } from './civitai/CivitaiArticlesSection.tsx';
 
 interface CivitaiWorkspaceViewProps {
   characters: CharacterProfile[];
@@ -461,6 +462,9 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         characters={characters}
         onRefreshWorkspaceProfile={() => void loadProfile(true)}
       />
+
+      {/* Civitai Articles Composer & Editor */}
+      <CivitaiArticlesSection characters={characters} />
 
       {/* Two-Column Uploaded Models Performance Gallery & Trend Dashboard */}
       <CivitaiUploadedModelsPerformanceSection
