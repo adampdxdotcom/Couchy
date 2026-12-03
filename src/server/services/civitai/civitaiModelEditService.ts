@@ -29,6 +29,16 @@ import type {
 } from '../../../shared/civitaiUploadTypes.ts';
 
 const ALLOWED_COMMERCIAL_SET = new Set<string>(CIVITAI_COMMERCIAL_USE_OPTIONS);
+const ALLOWED_MODEL_STATUSES = new Set<string>([
+  'Draft',
+  'Training',
+  'Published',
+  'Scheduled',
+  'Unpublished',
+  'UnpublishedViolation',
+  'GatherInterest',
+  'Deleted',
+]);
 const MAX_SAMPLE_IMAGES = 20;
 
 export interface CivitaiModelEditDeps extends CivitaiTrpcClientDeps {
@@ -351,10 +361,26 @@ export async function updateCivitaiExistingModel(
   );
   const uploadType =
     typeof raw.uploadType === 'string' && raw.uploadType.trim() ? raw.uploadType.trim() : 'Created';
+  let resolvedModelStatus =
+    typeof raw.modelStatus === 'string' && ALLOWED_MODEL_STATUSES.has(raw.modelStatus.trim())
+      ? raw.modelStatus.trim()
+      : '';
+  if (!resolvedModelStatus) {
+    // Look up current status from Civitai if caller omitted it so we never downgrade a Published model
+    const currentModel = await trpc
+      .query<any>('model.getById', { id: modelId })
+      .catch(() => null);
+    const liveStatus = typeof currentModel?.status === 'string' ? currentModel.status.trim() : '';
+    resolvedModelStatus = ALLOWED_MODEL_STATUSES.has(liveStatus) ? liveStatus : 'Draft';
+  }
+  const resolvedVersionStatus =
+    typeof raw.versionStatus === 'string' && ALLOWED_MODEL_STATUSES.has(raw.versionStatus.trim())
+      ? raw.versionStatus.trim()
+      : null;
 
   logger.info(
     'CivitaiModelEdit',
-    `Saving model #${modelId} (version #${versionId}) — description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
+    `Saving model #${modelId} (version #${versionId}, status=${resolvedModelStatus}) — description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
   );
 
   await runMutationStep('model.upsert', {
@@ -363,6 +389,7 @@ export async function updateCivitaiExistingModel(
     description: finalModelDescription,
     type: normalizeModelType(raw.modelType),
     uploadType,
+    status: resolvedModelStatus,
     tagsOnModels: normalizeStringList(raw.tags, 20).map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     sfwOnly: Boolean(raw.sfwOnly),
@@ -384,6 +411,7 @@ export async function updateCivitaiExistingModel(
     description: raw.versionDescription ?? '',
     trainedWords: normalizeStringList(raw.trainedWords, 30),
   };
+  if (resolvedVersionStatus) versionPayload.status = resolvedVersionStatus;
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
   if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;

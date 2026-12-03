@@ -302,10 +302,12 @@ describe('civitaiModelEditService', () => {
         civitaiPostId: 8800,
         modelName: 'Nova Draft',
         modelType: 'LORA',
+        modelStatus: details.status,
         modelDescription: `${details.description}<script>evil()</script>`,
         descriptionPreservedBlocks: details.descriptionPreservedBlocks,
         tags: [],
         versionName: 'v1.0',
+        versionStatus: 'Draft',
         baseModel: 'Krea 2',
         samplePostTitle: 'Renamed Showcase',
         // samplePostDetail intentionally omitted
@@ -314,16 +316,20 @@ describe('civitaiModelEditService', () => {
     );
 
     const modelCall = calls.find((c) => c.procedure === 'model.upsert');
+    const verCall = calls.find((c) => c.procedure === 'modelVersion.upsert');
     const postCall = calls.find((c) => c.procedure === 'post.update');
 
     assert.equal(modelCall?.body.uploadType, 'Created');
+    assert.equal(modelCall?.body.status, 'Draft');
+    assert.equal(verCall?.body.status, 'Draft');
     assert.ok(modelCall?.body.description.includes('<h2>Model Post</h2>'));
     assert.ok(modelCall?.body.description.includes('https://strawpoll.com/embed/abc'));
     assert.ok(!modelCall?.body.description.includes('<script'));
     assert.equal(postCall?.body.title, 'Renamed Showcase');
     assert.equal('detail' in (postCall?.body ?? {}), false);
 
-    // When neither samplePostTitle nor samplePostDetail is sent, post.update should not run at all
+    // When neither samplePostTitle nor samplePostDetail is sent, post.update should not run at all,
+    // and omitted modelStatus falls back to live model.getById status.
     calls.length = 0;
     await updateCivitaiExistingModel(
       {
@@ -339,6 +345,8 @@ describe('civitaiModelEditService', () => {
       },
       { apiKey: 'test-key', fetchFn: mockFetch }
     );
+    const fallbackModelCall = calls.find((c) => c.procedure === 'model.upsert');
+    assert.equal(fallbackModelCall?.body.status, 'Draft');
     assert.equal(calls.some((c) => c.procedure === 'post.update'), false);
   });
 });

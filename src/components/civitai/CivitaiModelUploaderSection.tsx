@@ -343,6 +343,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       const savedClipSkip =
         clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null;
 
+      const selectedEditVersion =
+        editDetails.versions.find((v) => v.id === editVersionId) ?? null;
+
       setIsSubmitting(true);
       try {
         const res = await api.updateCivitaiExistingModel(editModelId, {
@@ -351,6 +354,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           modelName: form.modelName.trim(),
           modelType: form.modelType,
           uploadType: editDetails.uploadType,
+          modelStatus: editDetails.status,
           modelDescription: savedModelDescription,
           descriptionPreservedBlocks,
           tags: savedTags,
@@ -363,6 +367,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           allowDerivatives: form.allowDerivatives,
           allowDifferentLicense: form.allowDifferentLicense,
           versionName: form.versionName.trim(),
+          versionStatus: selectedEditVersion?.status,
           baseModel: form.baseModel,
           versionDescription: form.versionDescription.trim() || '',
           trainedWords: savedTrainedWords,

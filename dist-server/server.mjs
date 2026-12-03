@@ -29604,9 +29604,16 @@ async function updateCivitaiExistingModel(raw, deps) {
     raw.descriptionPreservedBlocks
   );
   const uploadType = typeof raw.uploadType === "string" && raw.uploadType.trim() ? raw.uploadType.trim() : "Created";
+  let resolvedModelStatus = typeof raw.modelStatus === "string" && ALLOWED_MODEL_STATUSES.has(raw.modelStatus.trim()) ? raw.modelStatus.trim() : "";
+  if (!resolvedModelStatus) {
+    const currentModel = await trpc.query("model.getById", { id: modelId }).catch(() => null);
+    const liveStatus = typeof currentModel?.status === "string" ? currentModel.status.trim() : "";
+    resolvedModelStatus = ALLOWED_MODEL_STATUSES.has(liveStatus) ? liveStatus : "Draft";
+  }
+  const resolvedVersionStatus = typeof raw.versionStatus === "string" && ALLOWED_MODEL_STATUSES.has(raw.versionStatus.trim()) ? raw.versionStatus.trim() : null;
   logger.info(
     "CivitaiModelEdit",
-    `Saving model #${modelId} (version #${versionId}) \u2014 description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
+    `Saving model #${modelId} (version #${versionId}, status=${resolvedModelStatus}) \u2014 description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
   );
   await runMutationStep("model.upsert", {
     id: modelId,
@@ -29614,6 +29621,7 @@ async function updateCivitaiExistingModel(raw, deps) {
     description: finalModelDescription,
     type: normalizeModelType(raw.modelType),
     uploadType,
+    status: resolvedModelStatus,
     tagsOnModels: normalizeStringList2(raw.tags, 20).map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     sfwOnly: Boolean(raw.sfwOnly),
@@ -29632,6 +29640,7 @@ async function updateCivitaiExistingModel(raw, deps) {
     description: raw.versionDescription ?? "",
     trainedWords: normalizeStringList2(raw.trainedWords, 30)
   };
+  if (resolvedVersionStatus) versionPayload.status = resolvedVersionStatus;
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
   if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
@@ -29752,7 +29761,7 @@ async function updateCivitaiExistingModel(raw, deps) {
     warnings
   };
 }
-var ALLOWED_COMMERCIAL_SET2, MAX_SAMPLE_IMAGES, CivitaiModelEditValidationError;
+var ALLOWED_COMMERCIAL_SET2, ALLOWED_MODEL_STATUSES, MAX_SAMPLE_IMAGES, CivitaiModelEditValidationError;
 var init_civitaiModelEditService = __esm({
   "src/server/services/civitai/civitaiModelEditService.ts"() {
     init_db();
@@ -29766,6 +29775,16 @@ var init_civitaiModelEditService = __esm({
     init_civitaiModelDraftsService();
     init_civitaiArticleHtmlPreservation();
     ALLOWED_COMMERCIAL_SET2 = new Set(CIVITAI_COMMERCIAL_USE_OPTIONS);
+    ALLOWED_MODEL_STATUSES = /* @__PURE__ */ new Set([
+      "Draft",
+      "Training",
+      "Published",
+      "Scheduled",
+      "Unpublished",
+      "UnpublishedViolation",
+      "GatherInterest",
+      "Deleted"
+    ]);
     MAX_SAMPLE_IMAGES = 20;
     CivitaiModelEditValidationError = class extends Error {
       constructor(message) {

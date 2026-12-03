@@ -123,10 +123,10 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
     },
   });
 
-  // Sync editable flag when submission starts/ends
+  // Sync editable flag when submission starts/ends without firing a spurious onUpdate
   useEffect(() => {
     if (editor && editor.isEditable !== !disabled) {
-      editor.setEditable(!disabled);
+      editor.setEditable(!disabled, false);
     }
   }, [editor, disabled]);
 

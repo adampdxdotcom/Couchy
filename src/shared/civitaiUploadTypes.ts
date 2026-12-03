@@ -240,6 +240,7 @@ export interface CivitaiModelUpdateRequest {
   modelName: string;
   modelType: 'LORA' | 'LoCon' | 'DoRA';
   uploadType?: string;
+  modelStatus?: string;
   modelDescription?: string | null;
   descriptionPreservedBlocks?: Record<string, string>;
   tags?: string[];
@@ -252,6 +253,7 @@ export interface CivitaiModelUpdateRequest {
   allowDerivatives?: boolean;
   allowDifferentLicense?: boolean;
   versionName: string;
+  versionStatus?: string;
   baseModel: string;
   versionDescription?: string | null;
   trainedWords?: string[];
