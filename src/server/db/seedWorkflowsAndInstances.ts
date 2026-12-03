@@ -1,14 +1,19 @@
-import fs from 'fs';
 import type Database from 'better-sqlite3';
 import { appConfig } from '../config.ts';
-import { resolveServerWorkflowPath } from '../workflows/workflowPaths.ts';
-
-const PRIMARY_WORKFLOW_PATH = resolveServerWorkflowPath('primary_workflow.json');
+import {
+  BUILT_IN_WORKFLOWS,
+  applyPreferencesToGraph,
+  extractPreferencesFromGraph,
+  getBuiltInWorkflowPreferences,
+  loadBuiltInWorkflowDiskGraph,
+  saveBuiltInWorkflowPreferences,
+  validateBuiltInWorkflows,
+} from '../workflows/builtInWorkflowRegistry.ts';
 
 /**
- * Idempotently seeds the default ComfyUI instance, primary Krea2_turbo workflow
- * (upgrading legacy rows to include inline upscale nodes #51-#54), node mappings,
- * default workflow flag, and fallback diffusion model entry.
+ * Idempotently seeds the default ComfyUI instance and all registered built-in studio
+ * workflows from disk JSON, migrating any legacy DB user preferences into `app_settings`
+ * and running startup `COUCHY:*` tag validation.
  */
 export function seedWorkflowsAndInstances(db: Database.Database): void {
   // Ensure default ComfyUI instance record exists
@@ -20,97 +25,71 @@ export function seedWorkflowsAndInstances(db: Database.Database): void {
     );
   }
 
-  // Load primary Krea2_turbo workflow directly from src/server/workflows/primary_workflow.json
-  const krea2TurboApiWorkflow: Record<string, any> = JSON.parse(
-    fs.readFileSync(PRIMARY_WORKFLOW_PATH, 'utf-8')
-  );
+  // Startup sanity check: verify every built-in workflow JSON on disk has its required COUCHY:* tags
+  validateBuiltInWorkflows();
 
-  // Replace old placeholder default workflow if present or insert/upgrade Krea2_turbo primary workflow
-  const legacyDefault = db
-    .prepare("SELECT id FROM workflows WHERE workflow_hash = 'default-couchy-character-lora-workflow'")
-    .get() as { id: number } | undefined;
-  const kreaDefault = db
-    .prepare("SELECT id, api_workflow_json FROM workflows WHERE workflow_hash = 'default-krea2-turbo-workflow'")
-    .get() as { id: number; api_workflow_json?: string } | undefined;
+  let primaryWorkflowId: number | null = null;
 
-  let kreaWorkflowId: number | null = kreaDefault?.id ?? null;
+  for (const def of BUILT_IN_WORKFLOWS) {
+    const diskGraph = loadBuiltInWorkflowDiskGraph(def);
+    if (!diskGraph) continue;
 
-  if (legacyDefault && !kreaDefault) {
-    db.prepare(`
-      UPDATE workflows
-      SET name = ?, description = ?, api_workflow_json = ?, workflow_hash = 'default-krea2-turbo-workflow', updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      'Krea2_turbo Studio Workflow (Default)',
-      'Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).',
-      JSON.stringify(krea2TurboApiWorkflow, null, 2),
-      legacyDefault.id
+    // Migrate ancient placeholder row to the primary Krea 2 workflow hash if present
+    const legacyPlaceholder =
+      def.workflowHash === 'default-krea2-turbo-workflow'
+        ? (db
+            .prepare("SELECT id FROM workflows WHERE workflow_hash = 'default-couchy-character-lora-workflow'")
+            .get() as { id: number } | undefined)
+        : undefined;
+
+    const existingRow = db
+      .prepare('SELECT id, api_workflow_json FROM workflows WHERE workflow_hash = ?')
+      .get(def.workflowHash) as { id: number; api_workflow_json?: string | null } | undefined;
+
+    // One-time migration: preserve any user-chosen UNET/settings from legacy DB JSON into app_settings
+    const hasSavedPrefs = Boolean(
+      db
+        .prepare('SELECT 1 FROM app_settings WHERE key = ?')
+        .get(`workflow_prefs:${def.workflowHash}`)
     );
-    kreaWorkflowId = legacyDefault.id;
-  } else if (!kreaDefault) {
-    const info = db.prepare(`
-      INSERT INTO workflows (name, description, is_saved_library, api_workflow_json, workflow_hash)
-      VALUES (?, ?, 1, ?, 'default-krea2-turbo-workflow')
-    `).run(
-      'Krea2_turbo Studio Workflow (Default)',
-      'Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).',
-      JSON.stringify(krea2TurboApiWorkflow, null, 2)
-    );
-    kreaWorkflowId = Number(info.lastInsertRowid);
-  } else if (kreaDefault.api_workflow_json) {
-    // Upgrade older default-krea2-turbo-workflow DB rows that predate inline upscale nodes #51-#54
-    try {
-      const currentGraph = JSON.parse(kreaDefault.api_workflow_json) as Record<string, any>;
-      if (!currentGraph['51'] || currentGraph['51']?.class_type !== 'ComfySwitchNode') {
-        const upgradedGraph = JSON.parse(JSON.stringify(krea2TurboApiWorkflow)) as Record<string, any>;
-        if (currentGraph['49']?.inputs && upgradedGraph['49']?.inputs) {
-          if (currentGraph['49'].inputs.aspect_ratio) {
-            upgradedGraph['49'].inputs.aspect_ratio = currentGraph['49'].inputs.aspect_ratio;
-          }
-          if (typeof currentGraph['49'].inputs.megapixels === 'number') {
-            upgradedGraph['49'].inputs.megapixels = currentGraph['49'].inputs.megapixels;
+    if (existingRow?.api_workflow_json && !hasSavedPrefs) {
+      try {
+        const legacyGraph = JSON.parse(existingRow.api_workflow_json);
+        if (legacyGraph && typeof legacyGraph === 'object' && !Array.isArray(legacyGraph.nodes)) {
+          const extracted = extractPreferencesFromGraph(legacyGraph);
+          if (Object.keys(extracted).length > 0) {
+            saveBuiltInWorkflowPreferences(def.workflowHash, extracted, db);
           }
         }
-        if (currentGraph['30_10']?.inputs?.unet_name && upgradedGraph['30_10']?.inputs) {
-          upgradedGraph['30_10'].inputs.unet_name = currentGraph['30_10'].inputs.unet_name;
-        }
-        if (currentGraph['29']?.inputs?.filename_prefix && upgradedGraph['29']?.inputs) {
-          upgradedGraph['29'].inputs.filename_prefix = currentGraph['29'].inputs.filename_prefix;
-        }
-        db.prepare(`
-          UPDATE workflows
-          SET description = ?, api_workflow_json = ?, updated_at = datetime('now')
-          WHERE id = ?
-        `).run(
-          'Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).',
-          JSON.stringify(upgradedGraph, null, 2),
-          kreaDefault.id
-        );
+      } catch {
+        // Ignore unparseable legacy JSON
       }
-    } catch {
-      // ignore parse failures
     }
-  }
 
-  if (kreaWorkflowId) {
-    const existingMap = db
-      .prepare('SELECT workflow_id FROM workflow_mappings WHERE workflow_id = ?')
-      .get(kreaWorkflowId);
-    if (!existingMap) {
+    const prefs = getBuiltInWorkflowPreferences(def.workflowHash, db);
+    const hydratedJson = JSON.stringify(applyPreferencesToGraph(diskGraph, prefs), null, 2);
+
+    if (legacyPlaceholder && !existingRow) {
       db.prepare(`
-        INSERT INTO workflow_mappings (
-          workflow_id,
-          positive_prompt_node_id, positive_prompt_field,
-          negative_prompt_node_id, negative_prompt_field,
-          trigger_word_node_id, trigger_word_field,
-          seed_node_id, seed_field,
-          steps_node_id, cfg_node_id, sampler_node_id,
-          latent_node_id, aspect_ratio_field, megapixels_field,
-          checkpoint_node_id, checkpoint_field,
-          enable_lora_node_id, enable_lora_field,
-          lora_node_ids_json
-        ) VALUES (?, '30_19', 'value', NULL, 'text', '30_27', 'string_b', '30_3', 'seed', '30_3', '30_3', '30_3', '49', 'aspect_ratio', 'megapixels', '30_10', 'unet_name', '30_23', 'value', '["50"]')
-      `).run(kreaWorkflowId);
+        UPDATE workflows
+        SET name = ?, description = ?, api_workflow_json = ?, workflow_hash = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(def.name, def.description, hydratedJson, def.workflowHash, legacyPlaceholder.id);
+      if (primaryWorkflowId === null) primaryWorkflowId = legacyPlaceholder.id;
+    } else if (!existingRow) {
+      const info = db.prepare(`
+        INSERT INTO workflows (name, description, is_saved_library, api_workflow_json, workflow_hash)
+        VALUES (?, ?, 1, ?, ?)
+      `).run(def.name, def.description, hydratedJson, def.workflowHash);
+      if (primaryWorkflowId === null) primaryWorkflowId = Number(info.lastInsertRowid);
+    } else {
+      // Keep the DB mirror synced with the disk JSON structure + saved user preferences
+      db.prepare(`
+        UPDATE workflows
+        SET description = ?, api_workflow_json = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(def.description, hydratedJson, existingRow.id);
+      if (primaryWorkflowId === null) primaryWorkflowId = existingRow.id;
     }
   }
 
@@ -124,7 +103,7 @@ export function seedWorkflowsAndInstances(db: Database.Database): void {
         "SELECT id FROM workflows WHERE workflow_hash = 'default-krea2-turbo-workflow' OR id = 1 LIMIT 1"
       )
       .get() as { id: number } | undefined;
-    const targetDefaultId = defaultWf?.id ?? kreaWorkflowId ?? 1;
+    const targetDefaultId = defaultWf?.id ?? primaryWorkflowId ?? 1;
     db.prepare('UPDATE workflows SET is_default = 1 WHERE id = ?').run(targetDefaultId);
   }
 }

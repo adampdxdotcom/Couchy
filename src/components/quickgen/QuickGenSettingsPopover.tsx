@@ -42,7 +42,7 @@ export const QuickGenSettingsPopover: React.FC<QuickGenSettingsPopoverProps> = (
     <div className="mx-3 mb-2 md:mx-0 md:ml-auto w-[calc(100%-1.5rem)] md:w-72 max-h-[55dvh] overflow-y-auto overscroll-contain bg-zinc-950/98 backdrop-blur-2xl border border-zinc-800 rounded-2xl p-3.5 shadow-2xl space-y-3.5 text-xs shrink-0">
       <div>
         <span className="block text-[11px] font-medium text-zinc-400 mb-1.5">
-          Aspect Ratio (Node #49)
+          Aspect Ratio
         </span>
         <div className="grid grid-cols-4 gap-1.5">
           {ASPECT_RATIO_PRESETS.map((opt) => (
@@ -66,7 +66,7 @@ export const QuickGenSettingsPopover: React.FC<QuickGenSettingsPopoverProps> = (
       <div>
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <span className="text-[11px] font-medium text-zinc-400">
-            Resolution (Node #49)
+            Resolution
           </span>
           <div className="flex items-center gap-1.5">
             {megapixels > 3.0 && (

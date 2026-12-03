@@ -323,7 +323,7 @@ export default function App() {
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                 <span className="truncate">
                   {!readiness.defaultUnetName
-                    ? 'First-run Krea 2 setup: pick your default base model (Node #30_10) to enable generation.'
+                    ? 'First-run Krea 2 setup: pick your default base model to enable generation.'
                     : 'Krea 2 setup needs attention: one or more required ComfyUI nodes or default weights are missing.'}
                 </span>
               </div>

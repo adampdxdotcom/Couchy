@@ -9,7 +9,7 @@
     },
     "class_type": "SaveImage",
     "_meta": {
-      "title": "Save Image",
+      "title": "COUCHY:SAVE_IMAGE",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -22,7 +22,7 @@
     },
     "class_type": "ResolutionSelector",
     "_meta": {
-      "title": "Resolution Selector",
+      "title": "COUCHY:RESOLUTION",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -44,7 +44,7 @@
     },
     "class_type": "Power Lora Loader (rgthree)",
     "_meta": {
-      "title": "Power Lora Loader (rgthree)",
+      "title": "COUCHY:LORAS",
       "cnr_id": "rgthree-comfy",
       "ver": "1.0.0"
     }
@@ -63,7 +63,7 @@
     },
     "class_type": "ComfySwitchNode",
     "_meta": {
-      "title": "If/Else Switch",
+      "title": "COUCHY:UPSCALE_SWITCH",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -80,7 +80,7 @@
     },
     "class_type": "ImageScaleToTotalPixels",
     "_meta": {
-      "title": "Scale Image to Total Pixels",
+      "title": "COUCHY:UPSCALE_SCALE",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -109,7 +109,7 @@
     },
     "class_type": "UpscaleModelLoader",
     "_meta": {
-      "title": "Load Upscale Model",
+      "title": "COUCHY:UPSCALE_MODEL",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -122,7 +122,7 @@
     },
     "class_type": "CLIPLoader",
     "_meta": {
-      "title": "Load CLIP",
+      "title": "COUCHY:CLIP",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -133,7 +133,7 @@
     },
     "class_type": "VAELoader",
     "_meta": {
-      "title": "Load VAE",
+      "title": "COUCHY:VAE",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -155,7 +155,7 @@
     },
     "class_type": "PrimitiveStringMultiline",
     "_meta": {
-      "title": "Text String (User Prompt)",
+      "title": "COUCHY:PROMPT",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -166,7 +166,7 @@
     },
     "class_type": "PrimitiveBoolean",
     "_meta": {
-      "title": "Boolean (Enable LoRA?)",
+      "title": "COUCHY:ENABLE_LORA",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -177,7 +177,7 @@
     },
     "class_type": "PrimitiveBoolean",
     "_meta": {
-      "title": "Boolean (Refine Prompt?)",
+      "title": "COUCHY:REFINE_PROMPT",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -189,7 +189,7 @@
     },
     "class_type": "UNETLoader",
     "_meta": {
-      "title": "Load Diffusion Model",
+      "title": "COUCHY:MODEL",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -227,7 +227,7 @@
     },
     "class_type": "StringConcatenate",
     "_meta": {
-      "title": "Concatenate Text",
+      "title": "Concatenate Text (System + User Prompt)",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -301,7 +301,7 @@
     },
     "class_type": "ComfySwitchNode",
     "_meta": {
-      "title": "If/Else Switch",
+      "title": "Switch (Refine Prompt?)",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -331,7 +331,7 @@
     },
     "class_type": "StringConcatenate",
     "_meta": {
-      "title": "Concatenate Text (LoRA Trigger Word)",
+      "title": "COUCHY:TRIGGER",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -353,7 +353,7 @@
     },
     "class_type": "ComfySwitchNode",
     "_meta": {
-      "title": "If/Else Switch",
+      "title": "Switch (Append Trigger Word?)",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }
@@ -417,7 +417,7 @@
     },
     "class_type": "KSampler",
     "_meta": {
-      "title": "KSampler",
+      "title": "COUCHY:SAMPLER",
       "cnr_id": "comfy-core",
       "ver": "0.43.0"
     }

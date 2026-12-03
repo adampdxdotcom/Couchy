@@ -320,9 +320,13 @@ function resolvePromptTextFromNode(
     const partA = resolveSide(inputs.string_a);
     const partB = resolveSide(inputs.string_b);
 
-    // If this concatenation node is specifically appending the LoRA trigger word (Node #30_27),
+    // If this concatenation node is specifically appending the LoRA trigger word (COUCHY:TRIGGER),
     // return the primary user prompt (partA) so the user's original prompt is displayed cleanly.
-    if (title.includes('trigger word') || title.includes('lora')) {
+    if (
+      title.includes('couchy:trigger') ||
+      title.includes('trigger word') ||
+      title.includes('lora')
+    ) {
       return partA || partB || null;
     }
 
@@ -569,13 +573,17 @@ function extractFromApiGraph(graph: Record<string, any>, result: ParsedImageMeta
     }
   }
 
-  // 2. Fallback: look for explicit "User Prompt" primitive string nodes (e.g. Node #30_19 in Krea2_turbo)
+  // 2. Fallback: look for explicit COUCHY:PROMPT or "User Prompt" primitive string nodes
   if (!result.positivePrompt) {
     for (const [, node] of Object.entries(graph)) {
       if (!node || typeof node !== 'object') continue;
       const title = String(node._meta?.title || '').toLowerCase();
       const val = node.inputs?.value ?? node.inputs?.text ?? node.inputs?.string;
-      if (title.includes('user prompt') && typeof val === 'string' && val.trim().length > 0) {
+      if (
+        (title.includes('couchy:prompt') || title.includes('user prompt')) &&
+        typeof val === 'string' &&
+        val.trim().length > 0
+      ) {
         result.positivePrompt = val.trim();
         result.provenance.positivePrompt = 'embedded_api';
         break;

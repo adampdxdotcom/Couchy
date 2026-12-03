@@ -11,7 +11,7 @@ export interface ResolutionSelectorPanelProps {
 }
 
 /**
- * Resolution & batch dimension panel targeting ComfyUI ResolutionSelector (Node #49).
+ * Resolution & batch dimension panel targeting the workflow's COUCHY:RESOLUTION node.
  */
 export const ResolutionSelectorPanel: React.FC<ResolutionSelectorPanelProps> = ({
   aspectRatio,
@@ -25,7 +25,7 @@ export const ResolutionSelectorPanel: React.FC<ResolutionSelectorPanelProps> = (
     <section className="p-5 bg-zinc-900/60 border border-zinc-800/90 rounded-xl space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-display font-semibold text-zinc-100">
-          02. Resolution Selector (Node #49) & Batch Size
+          02. Resolution Selector &amp; Batch Size
         </h2>
         <span className="text-xs font-mono text-zinc-400 tabular-nums">
           {megapixels.toFixed(1)} MP · {generationCount} shot
@@ -72,7 +72,7 @@ export const ResolutionSelectorPanel: React.FC<ResolutionSelectorPanelProps> = (
           <div className="flex-1">
             <div className="flex items-center justify-between text-xs mb-1">
               <span className="font-medium text-zinc-300">
-                Megapixels (Node #49 <code className="text-indigo-300">megapixels</code>: 0.1 – 10.0)
+                Megapixels (<code className="text-indigo-300">megapixels</code>: 0.1 – 10.0)
               </span>
               <span className="font-mono font-semibold text-indigo-400 tabular-nums">
                 {megapixels.toFixed(1)} MP
@@ -137,7 +137,7 @@ export const ResolutionSelectorPanel: React.FC<ResolutionSelectorPanelProps> = (
       <div className="grid grid-cols-2 gap-3 pt-1">
         <div>
           <label className="block text-[11px] text-zinc-400 mb-1">
-            Exact <code className="text-indigo-300">aspect_ratio</code> Sent to Node #49
+            Exact <code className="text-indigo-300">aspect_ratio</code> Value
           </label>
           <input
             type="text"

@@ -370,8 +370,8 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
             Generation Studio & Photo Set Director
           </h1>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Configure multi-LoRA stacks (Node #50), Resolution Selector dimensions (Node #49), and
-            script photo sets using a Local LLM before sending batches to ComfyUI.
+            Configure multi-LoRA stacks, resolution dimensions, and script photo sets using a Local
+            LLM before sending batches to ComfyUI.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -404,7 +404,7 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
             loras={loras}
           />
 
-          {/* STEP 2: ResolutionSelector (Node #49) */}
+          {/* STEP 2: ResolutionSelector (COUCHY:RESOLUTION) */}
           <ResolutionSelectorPanel
             aspectRatio={aspectRatio}
             onChangeAspectRatio={setAspectRatio}
@@ -414,7 +414,7 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
             onChangeGenerationCount={setGenerationCount}
           />
 
-          {/* STEP 3: Diffusion Model (Node #30_10) */}
+          {/* STEP 3: Diffusion Model (COUCHY:MODEL) */}
           <WorkflowSelectionPanel
             selectedCheckpoint={selectedCheckpoint}
             onChangeCheckpoint={setSelectedCheckpoint}

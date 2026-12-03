@@ -18,8 +18,8 @@ export interface CharacterLoraStackPanelProps {
 }
 
 /**
- * Character selector, character trigger word injector (Node #30_27 string_b),
- * and multi-LoRA stack manager for Node #50 Power Lora Loader.
+ * Character selector, character trigger word injector (COUCHY:TRIGGER),
+ * and multi-LoRA stack manager for the workflow's COUCHY:LORAS node.
  */
 export const CharacterLoraStackPanel: React.FC<CharacterLoraStackPanelProps> = ({
   characters,
@@ -94,12 +94,11 @@ export const CharacterLoraStackPanel: React.FC<CharacterLoraStackPanelProps> = (
         </select>
       </div>
 
-      {/* Editable Trigger Word for Node #30_27 string_b */}
+      {/* Editable Trigger Word for COUCHY:TRIGGER */}
       <div>
         <div className="flex items-center justify-between mb-1">
           <label className="text-xs font-medium text-zinc-300">
-            Character / LoRA Trigger Word (Injected into Node #30_27{' '}
-            <code className="text-indigo-300">string_b</code>)
+            Character / LoRA Trigger Word (Appended to Workflow Prompt)
           </label>
           <span className="text-[11px] font-mono text-zinc-500">
             {triggerWord.trim() ? `"${triggerWord.trim()}"` : 'Empty'}
@@ -118,8 +117,7 @@ export const CharacterLoraStackPanel: React.FC<CharacterLoraStackPanelProps> = (
       <div className="space-y-2">
         {activeLoras.length === 0 ? (
           <div className="p-3 bg-zinc-950/60 border border-zinc-800/80 rounded-lg text-xs text-zinc-400">
-            No LoRAs active. Node #30_23 (Enable LoRA) will be set to{' '}
-            <code className="text-zinc-300">false</code>. Choose a character or add a LoRA below.
+            No LoRAs active — LoRA loading will be bypassed for this run. Choose a character or add a LoRA below.
           </div>
         ) : (
           activeLoras.map((item, idx) => (
@@ -211,7 +209,7 @@ export const CharacterLoraStackPanel: React.FC<CharacterLoraStackPanelProps> = (
             onChange={(e) => setExtraLoraToAdd(e.target.value)}
             className="flex-1 px-2.5 py-1.5 text-xs bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-300"
           >
-            <option value="">+ Add another LoRA to Power Lora Loader (#50)...</option>
+            <option value="">+ Add another LoRA to the stack...</option>
             {loras
               .filter((l) => l.isInstalled)
               .map((l) => (

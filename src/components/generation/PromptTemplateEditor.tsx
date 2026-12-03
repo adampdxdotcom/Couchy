@@ -121,7 +121,7 @@ export const PromptTemplateEditor: React.FC<PromptTemplateEditorProps> = ({
 
       {generationMode === 'single' ? (
         <div className="p-2.5 bg-zinc-950 border border-zinc-800/80 rounded-lg text-xs text-zinc-400">
-          <strong>Verbatim Mode:</strong> Local LLM is bypassed. Your prompt below is injected verbatim into Node #30_19 {generationCount} time{generationCount === 1 ? '' : 's'} with unique 64-bit seeds in Node #30_3.
+          <strong>Verbatim Mode:</strong> Local LLM is bypassed. Your prompt below is injected verbatim into the workflow {generationCount} time{generationCount === 1 ? '' : 's'} with unique 64-bit sampler seeds.
         </div>
       ) : (
         <div className="p-2.5 bg-indigo-950/30 border border-indigo-800/50 rounded-lg text-xs text-indigo-200">
@@ -178,7 +178,7 @@ export const PromptTemplateEditor: React.FC<PromptTemplateEditorProps> = ({
         <div>
           <label className="block text-xs font-medium text-zinc-300 mb-1">
             {generationMode === 'single'
-              ? 'User Prompt (Sent Verbatim to Node #30_19 value)'
+              ? 'User Prompt (Sent Verbatim to Workflow)'
               : 'Base Positive Style Prompt (Passed to Local LLM)'}
           </label>
           <textarea

@@ -2,6 +2,13 @@ import crypto from 'crypto';
 import { db } from '../db.ts';
 import { getExecutableApiGraph, getWorkflowDefaults } from './workflowCompilerService.ts';
 import { getOrBuildStampedCatalog } from './stampedCatalogCache.ts';
+import {
+  applyPreferencesToGraph,
+  extractPreferencesFromGraph,
+  getBuiltInWorkflowByHash,
+  loadBuiltInWorkflowDiskGraph,
+  saveBuiltInWorkflowPreferences,
+} from '../workflows/builtInWorkflowRegistry.ts';
 import type { WorkflowLibraryItem } from '../../shared/types.ts';
 
 export class WorkflowServiceError extends Error {
@@ -154,17 +161,19 @@ export function listWorkflowLibraryItems(options?: { savedOnly?: boolean }): Wor
 }
 
 /**
- * Fetches a single workflow record and resolves the executable API graph for the primary default workflow.
+ * Fetches a single workflow record. Built-in studio workflows always return the live
+ * disk JSON overlaid with saved user preferences so the Workflow Tab stays in sync with disk.
  */
 export function getWorkflowRecordById(wfId: number): any {
   const wf = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as any;
   if (!wf) {
     throw new WorkflowServiceError(404, 'Workflow not found');
   }
-  if (!wf.api_workflow_json) {
-    const fallbackGraph = getExecutableApiGraph(wf);
-    if (fallbackGraph) {
-      wf.api_workflow_json = JSON.stringify(fallbackGraph, null, 2);
+  const isBuiltIn = Boolean(getBuiltInWorkflowByHash(wf.workflow_hash));
+  if (isBuiltIn || !wf.api_workflow_json) {
+    const liveGraph = getExecutableApiGraph(wf);
+    if (liveGraph) {
+      wf.api_workflow_json = JSON.stringify(liveGraph, null, 2);
     }
   }
   return wf;
@@ -217,9 +226,10 @@ export function saveOrUpdateWorkflow(input: {
       visualWorkflowJson !== undefined ? visualWorkflowJson : current.visual_workflow_json;
     const nextApi = apiWorkflowJson !== undefined ? apiWorkflowJson : current.api_workflow_json;
 
+    let parsedApiGraph: Record<string, any> | null = null;
     if (typeof nextApi === 'string' && nextApi.trim()) {
       try {
-        JSON.parse(nextApi);
+        parsedApiGraph = JSON.parse(nextApi);
       } catch {
         throw new WorkflowServiceError(400, 'API Workflow JSON is not valid JSON');
       }
@@ -229,6 +239,19 @@ export function saveOrUpdateWorkflow(input: {
         JSON.parse(nextVisual);
       } catch {
         throw new WorkflowServiceError(400, 'Visual Workflow JSON is not valid JSON');
+      }
+    }
+
+    // For built-in workflows, persist user parameter overrides into app_settings
+    // and re-hydrate from disk JSON so the file on disk remains structural source of truth.
+    const builtInDef = getBuiltInWorkflowByHash(current.workflow_hash);
+    let finalApiJson = nextApi;
+    if (builtInDef && parsedApiGraph && typeof parsedApiGraph === 'object') {
+      const extractedPrefs = extractPreferencesFromGraph(parsedApiGraph);
+      const savedPrefs = saveBuiltInWorkflowPreferences(builtInDef.workflowHash, extractedPrefs);
+      const diskGraph = loadBuiltInWorkflowDiskGraph(builtInDef);
+      if (diskGraph) {
+        finalApiJson = JSON.stringify(applyPreferencesToGraph(diskGraph, savedPrefs), null, 2);
       }
     }
 
@@ -248,12 +271,12 @@ export function saveOrUpdateWorkflow(input: {
              is_default = ?,
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(nextName, nextDesc, nextVisual, nextApi, nextDefault, wfId);
+      ).run(nextName, nextDesc, nextVisual, finalApiJson, nextDefault, wfId);
     });
     tx();
     invalidateWorkflowDefaultsCache(wfId);
 
-    return db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId);
+    return getWorkflowRecordById(wfId);
   }
 
   if (!visualWorkflowJson && !apiWorkflowJson) {

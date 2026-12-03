@@ -9,7 +9,7 @@ export interface WorkflowSelectionPanelProps {
 }
 
 /**
- * Step 3 diffusion model selector for the primary System Workflow (Node #30_10).
+ * Step 3 diffusion model selector for the active studio workflow (COUCHY:MODEL).
  */
 export const WorkflowSelectionPanel: React.FC<WorkflowSelectionPanelProps> = ({
   selectedCheckpoint,
@@ -22,7 +22,7 @@ export const WorkflowSelectionPanel: React.FC<WorkflowSelectionPanelProps> = ({
     <section className="p-5 bg-zinc-900/60 border border-zinc-800/90 rounded-xl space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-display font-semibold text-zinc-100">
-          03. Diffusion Model (Node #30_10)
+          03. Diffusion Model
         </h2>
         {workflowDefaultCheckpoint && (
           <button

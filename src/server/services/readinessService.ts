@@ -5,6 +5,12 @@ import { getExecutableApiGraph } from './workflowCompilerService.ts';
 import { checkLmStudioStatus } from './llm/llmClientService.ts';
 import { extractComfyObjectInfoChoices } from './modelInventoryService.ts';
 import { invalidateWorkflowDefaultsCache } from './workflowLibraryService.ts';
+import {
+  COUCHY_NODE_TAGS,
+  getBuiltInWorkflowByHash,
+  resolveWorkflowNodeEntry,
+  saveBuiltInWorkflowPreferences,
+} from '../workflows/builtInWorkflowRegistry.ts';
 import type { GenerationReadinessResponse, ReadinessCheckItem } from '../../shared/apiTypes.ts';
 
 const REQUIRED_KREA2_NODES = [
@@ -58,24 +64,36 @@ export async function getGenerationReadiness(): Promise<GenerationReadinessRespo
   const wfRow = getDefaultWorkflowRecord();
   const apiGraph = wfRow ? getExecutableApiGraph(wfRow) : null;
 
-  const ckptNode =
-    apiGraph?.['30_10'] ||
-    (apiGraph
-      ? Object.values(apiGraph).find(
-          (n: any) =>
-            n &&
-            typeof n === 'object' &&
-            (String(n.class_type || '').includes('UNETLoader') ||
-              String(n.class_type || '').includes('CheckpointLoader'))
-        )
-      : null);
+  const builtInDef = getBuiltInWorkflowByHash(wfRow?.workflow_hash);
+  const ckptNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) =>
+      String(n.class_type || '').includes('UNETLoader') ||
+      String(n.class_type || '').includes('CheckpointLoader')
+  )?.[1];
+  const clipNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.CLIP,
+    (n) => String(n.class_type || '').includes('CLIPLoader')
+  )?.[1];
+  const vaeNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.VAE,
+    (n) => String(n.class_type || '').includes('VAELoader')
+  )?.[1];
+  const upscalerNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.UPSCALE_MODEL,
+    (n) => n.class_type === 'UpscaleModelLoader'
+  )?.[1];
 
   const defaultUnetName = String(
     ckptNode?.inputs?.unet_name ?? ckptNode?.inputs?.ckpt_name ?? ''
   ).trim();
-  const defaultClipName = String(apiGraph?.['30_11']?.inputs?.clip_name ?? '').trim();
-  const defaultVaeName = String(apiGraph?.['30_12']?.inputs?.vae_name ?? '').trim();
-  const defaultUpscalerName = String(apiGraph?.['54']?.inputs?.model_name ?? '').trim();
+  const defaultClipName = String(clipNode?.inputs?.clip_name ?? '').trim();
+  const defaultVaeName = String(vaeNode?.inputs?.vae_name ?? '').trim();
+  const defaultUpscalerName = String(upscalerNode?.inputs?.model_name ?? '').trim();
 
   // Fetch ComfyUI /object_info (2.5s timeout) and Local LLM status in parallel
   let objectInfo: Record<string, any> | null = null;
@@ -149,8 +167,9 @@ export async function getGenerationReadiness(): Promise<GenerationReadinessRespo
   };
 
   // 2. Required custom & core nodes check
+  const requiredNodes = builtInDef?.requiredComfyNodes ?? REQUIRED_KREA2_NODES;
   const missingNodes = comfyuiOnline
-    ? REQUIRED_KREA2_NODES.filter((nodeName) => !objectInfo?.[nodeName])
+    ? requiredNodes.filter((nodeName) => !objectInfo?.[nodeName])
     : [];
   const nodesCheck: ReadinessCheckItem = {
     id: 'nodes',
@@ -171,7 +190,7 @@ export async function getGenerationReadiness(): Promise<GenerationReadinessRespo
       : dbUnets.length === 0 || matchesFilename(dbUnets, defaultUnetName));
   const defaultUnetCheck: ReadinessCheckItem = {
     id: 'default_unet',
-    label: 'Default Krea 2 Base Model (#30_10)',
+    label: 'Default Krea 2 Base Model',
     ok: Boolean(defaultUnetName) && unetInstalled,
     detail: !defaultUnetName
       ? 'No default UNET selected in the default workflow yet'
@@ -283,7 +302,8 @@ export async function getGenerationReadiness(): Promise<GenerationReadinessRespo
 }
 
 /**
- * Updates Node #30_10 (or fallback loader node) on the active default workflow to the chosen UNET filename.
+ * Updates the `COUCHY:MODEL` (or fallback loader) node on the active default workflow
+ * to the chosen UNET/checkpoint filename, storing preferences in `app_settings` for built-in workflows.
  */
 export async function setDefaultWorkflowUnet(
   unetFilename: string
@@ -303,16 +323,13 @@ export async function setDefaultWorkflowUnet(
     throw new Error('Default workflow API graph is missing or invalid.');
   }
 
-  const ckptNode =
-    graph['30_10']?.inputs
-      ? graph['30_10']
-      : Object.values(graph).find(
-          (n: any) =>
-            n &&
-            typeof n === 'object' &&
-            (String(n.class_type || '').includes('UNETLoader') ||
-              String(n.class_type || '').includes('CheckpointLoader'))
-        );
+  const ckptNode = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) =>
+      String(n.class_type || '').includes('UNETLoader') ||
+      String(n.class_type || '').includes('CheckpointLoader')
+  )?.[1];
 
   if (!ckptNode?.inputs) {
     throw new Error('Could not find UNET/Checkpoint loader node in the default workflow.');
@@ -320,6 +337,11 @@ export async function setDefaultWorkflowUnet(
 
   const field = 'unet_name' in ckptNode.inputs ? 'unet_name' : 'ckpt_name';
   ckptNode.inputs[field] = cleanName;
+
+  const builtInDef = getBuiltInWorkflowByHash(wfRow.workflow_hash);
+  if (builtInDef) {
+    saveBuiltInWorkflowPreferences(builtInDef.workflowHash, { modelName: cleanName });
+  }
 
   db.prepare(
     `UPDATE workflows

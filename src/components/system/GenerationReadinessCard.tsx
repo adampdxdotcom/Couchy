@@ -17,7 +17,7 @@ interface GenerationReadinessCardProps {
 
 /**
  * Displays First-Run & Generation Readiness checks for ComfyUI, Krea 2 custom/core nodes,
- * default workflow weights (#30_10 UNET, CLIP, VAE, 4x-ESRGAN), and optional Local LLM.
+ * default workflow weights (UNET, CLIP, VAE, 4x-ESRGAN), and optional Local LLM.
  */
 export const GenerationReadinessCard: React.FC<GenerationReadinessCardProps> = ({
   onRefreshAll,
@@ -148,8 +148,7 @@ export const GenerationReadinessCard: React.FC<GenerationReadinessCardProps> = (
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 mb-1">
               <Cpu className="w-3.5 h-3.5 text-indigo-400" />
               <span>
-                Default Krea 2 Base Model ({readiness.defaultWorkflowName || 'Default Workflow'} ·
-                Node #30_10)
+                Default Krea 2 Base Model ({readiness.defaultWorkflowName || 'Default Workflow'})
               </span>
             </label>
 
