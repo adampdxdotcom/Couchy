@@ -27609,8 +27609,303 @@ var init_presetsRoutes = __esm({
   }
 });
 
-// src/server/services/civitai/civitaiTrpcClient.ts
+// src/server/services/civitai/civitaiMultipartUploader.ts
 import fs35 from "fs";
+import http from "http";
+import https from "https";
+function getSafeHostLabel(rawUrl) {
+  try {
+    return new URL(rawUrl).hostname;
+  } catch {
+    return "storage-host";
+  }
+}
+function formatNetworkError(err, fallback) {
+  if (!err || typeof err !== "object") {
+    return typeof err === "string" && err.trim() ? err.trim() : fallback;
+  }
+  const root = err;
+  const messages = [];
+  const codes = [];
+  let cursor = root;
+  const seen = /* @__PURE__ */ new Set();
+  while (cursor && typeof cursor === "object" && !seen.has(cursor)) {
+    seen.add(cursor);
+    if (typeof cursor.code === "string" && cursor.code.trim() && !codes.includes(cursor.code.trim())) {
+      codes.push(cursor.code.trim());
+    }
+    if (typeof cursor.message === "string" && cursor.message.trim()) {
+      const msg = cursor.message.trim();
+      if (!messages.includes(msg)) messages.push(msg);
+    }
+    cursor = cursor.cause;
+  }
+  const specificMsg = messages.find((m) => m.toLowerCase() !== "fetch failed") || messages[0] || fallback;
+  if (codes.length > 0 && !specificMsg.includes(codes[0])) {
+    return `${specificMsg} (${codes[0]})`;
+  }
+  return specificMsg;
+}
+function resolveMultipartChunkSize(fileSize, sessionChunkSize, partCount) {
+  if (typeof sessionChunkSize === "number" && Number.isFinite(sessionChunkSize) && sessionChunkSize > 0) {
+    return Math.floor(sessionChunkSize);
+  }
+  if (partCount <= 1) {
+    return Math.max(1, fileSize);
+  }
+  if (Math.ceil(fileSize / CIVITAI_STANDARD_CHUNK_SIZE) === partCount) {
+    return CIVITAI_STANDARD_CHUNK_SIZE;
+  }
+  if (Math.ceil(fileSize / DEFAULT_CHUNK_SIZE) === partCount) {
+    return DEFAULT_CHUNK_SIZE;
+  }
+  return Math.ceil(fileSize / partCount);
+}
+function extractStorageErrorSnippet(body) {
+  const trimmed = body.trim();
+  if (!trimmed) return "";
+  const xmlMsg = trimmed.match(/<Message>([^<]+)<\/Message>/i)?.[1]?.trim();
+  const xmlCode = trimmed.match(/<Code>([^<]+)<\/Code>/i)?.[1]?.trim();
+  if (xmlCode && xmlMsg) return `${xmlCode}: ${xmlMsg}`;
+  if (xmlMsg) return xmlMsg;
+  return trimmed.replace(/\s+/g, " ").slice(0, 180);
+}
+function putPartViaNodeStream(options) {
+  const {
+    url,
+    filePath,
+    offset,
+    length,
+    partNumber,
+    totalParts,
+    forceIpv4 = false,
+    connectTimeoutMs = 3e4,
+    inactivityTimeoutMs = 6e4,
+    responseTimeoutMs = 6e4,
+    onPartBytesSent
+  } = options;
+  const parsed = new URL(url);
+  const hostLabel = parsed.hostname;
+  const transport = parsed.protocol === "http:" ? http : https;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let bytesReadFromDisk = 0;
+    let baselineSocketBytes = 0;
+    let lastReportedBytes = 0;
+    let lastReportTime = 0;
+    let streamFinished = false;
+    let connectTimer = null;
+    let inactivityTimer = null;
+    let responseTimer = null;
+    let fileStream = null;
+    const clearAllTimers = () => {
+      if (connectTimer) clearTimeout(connectTimer);
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      if (responseTimer) clearTimeout(responseTimer);
+      connectTimer = null;
+      inactivityTimer = null;
+      responseTimer = null;
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearAllTimers();
+      fileStream?.destroy();
+      req.destroy();
+      reject(err);
+    };
+    const reportProgress = (sentBytes, force = false) => {
+      const clamped = Math.max(0, Math.min(length, sentBytes));
+      const now = Date.now();
+      if (force || clamped > lastReportedBytes && now - lastReportTime >= PROGRESS_THROTTLE_MS) {
+        lastReportedBytes = clamped;
+        lastReportTime = now;
+        onPartBytesSent?.(clamped);
+      }
+    };
+    const resetInactivityTimer = () => {
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        const sentMb = (lastReportedBytes / (1024 * 1024)).toFixed(1);
+        fail(
+          new Error(
+            `Part ${partNumber}/${totalParts} stalled uploading to ${hostLabel} (no socket activity for ${Math.round(
+              inactivityTimeoutMs / 1e3
+            )}s after ${sentMb} MB sent)`
+          )
+        );
+      }, inactivityTimeoutMs);
+    };
+    const req = transport.request(
+      parsed,
+      {
+        method: "PUT",
+        ...forceIpv4 ? { family: 4 } : { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 1e3 },
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(length)
+        }
+      },
+      (res) => {
+        if (responseTimer) clearTimeout(responseTimer);
+        if (inactivityTimer) clearTimeout(inactivityTimer);
+        const chunks = [];
+        let collectedBytes = 0;
+        res.on("data", (chunk) => {
+          if (collectedBytes < 4096) {
+            chunks.push(chunk);
+            collectedBytes += chunk.length;
+          }
+        });
+        res.on("end", () => {
+          if (settled) return;
+          const status = res.statusCode || 0;
+          if (status < 200 || status >= 300) {
+            const snippet = extractStorageErrorSnippet(Buffer.concat(chunks).toString("utf8"));
+            fail(
+              new Error(
+                `Part ${partNumber}/${totalParts} rejected by ${hostLabel} (HTTP ${status}${snippet ? `: ${snippet}` : ""})`
+              )
+            );
+            return;
+          }
+          const rawEtag = res.headers.etag;
+          const etag = Array.isArray(rawEtag) ? rawEtag[0] : rawEtag;
+          if (!etag) {
+            fail(new Error(`Part ${partNumber}/${totalParts} did not return an ETag header`));
+            return;
+          }
+          settled = true;
+          clearAllTimers();
+          reportProgress(length, true);
+          resolve({ etag, bytesSent: length });
+        });
+        res.on("error", (err) => {
+          fail(
+            new Error(
+              `Part ${partNumber}/${totalParts} response error from ${hostLabel}: ${formatNetworkError(
+                err,
+                "socket error"
+              )}`
+            )
+          );
+        });
+      }
+    );
+    connectTimer = setTimeout(() => {
+      fail(
+        new Error(
+          `Timed out connecting to ${hostLabel} for part ${partNumber}/${totalParts} after ${Math.round(
+            connectTimeoutMs / 1e3
+          )}s`
+        )
+      );
+    }, connectTimeoutMs);
+    const startFileStreaming = () => {
+      if (settled || fileStream) return;
+      fileStream = fs35.createReadStream(filePath, {
+        start: offset,
+        end: offset + length - 1,
+        highWaterMark: STREAM_SLICE_BYTES
+      });
+      fileStream.on("data", (chunk) => {
+        if (settled) return;
+        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        bytesReadFromDisk += buf.length;
+        resetInactivityTimer();
+        const canContinue = req.write(buf);
+        reportProgress(bytesReadFromDisk);
+        if (!canContinue) {
+          fileStream?.pause();
+          req.once("drain", () => {
+            if (!settled) {
+              resetInactivityTimer();
+              fileStream?.resume();
+            }
+          });
+        }
+      });
+      fileStream.on("end", () => {
+        if (settled) return;
+        streamFinished = true;
+        reportProgress(bytesReadFromDisk, true);
+        req.once("finish", () => {
+          if (settled) return;
+          if (inactivityTimer) {
+            clearTimeout(inactivityTimer);
+            inactivityTimer = null;
+          }
+          responseTimer = setTimeout(() => {
+            fail(
+              new Error(
+                `Timed out waiting for ${hostLabel} confirmation after uploading part ${partNumber}/${totalParts}`
+              )
+            );
+          }, responseTimeoutMs);
+        });
+        req.end();
+      });
+      fileStream.on("error", (err) => {
+        fail(
+          new Error(
+            `Failed reading local model file for part ${partNumber}/${totalParts}: ${formatNetworkError(
+              err,
+              "read error"
+            )}`
+          )
+        );
+      });
+    };
+    req.on("socket", (socket) => {
+      const onConnected = () => {
+        if (settled) return;
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        baselineSocketBytes = socket.bytesWritten || 0;
+        resetInactivityTimer();
+        startFileStreaming();
+      };
+      const readyEvent = parsed.protocol === "https:" ? "secureConnect" : "connect";
+      if (!socket.connecting) {
+        onConnected();
+      } else {
+        socket.once(readyEvent, onConnected);
+      }
+      socket.on("drain", () => {
+        if (!settled && !streamFinished) {
+          const flushed = Math.max(0, (socket.bytesWritten || 0) - baselineSocketBytes);
+          reportProgress(Math.min(bytesReadFromDisk, flushed));
+          resetInactivityTimer();
+        }
+      });
+    });
+    req.on("error", (err) => {
+      const sentMb = (lastReportedBytes / (1024 * 1024)).toFixed(1);
+      fail(
+        new Error(
+          `Part ${partNumber}/${totalParts} upload to ${hostLabel} failed after ${sentMb} MB: ${formatNetworkError(
+            err,
+            "network error"
+          )}`
+        )
+      );
+    });
+  });
+}
+var DEFAULT_CHUNK_SIZE, CIVITAI_STANDARD_CHUNK_SIZE, STREAM_SLICE_BYTES, PROGRESS_THROTTLE_MS;
+var init_civitaiMultipartUploader = __esm({
+  "src/server/services/civitai/civitaiMultipartUploader.ts"() {
+    DEFAULT_CHUNK_SIZE = 25 * 1024 * 1024;
+    CIVITAI_STANDARD_CHUNK_SIZE = 100 * 1024 * 1024;
+    STREAM_SLICE_BYTES = 256 * 1024;
+    PROGRESS_THROTTLE_MS = 250;
+  }
+});
+
+// src/server/services/civitai/civitaiTrpcClient.ts
+import fs36 from "fs";
 function assertSafePresignedUploadUrl(rawUrl) {
   let parsed;
   try {
@@ -27653,12 +27948,13 @@ function unwrapTrpcResult(raw) {
   }
   return data;
 }
-var CIVITAI_BASE_URL, DEFAULT_CHUNK_SIZE, CivitaiTrpcError, CivitaiTrpcClient;
+var CIVITAI_BASE_URL, UPLOAD_CONTROL_TIMEOUT_MS, CivitaiTrpcError, CivitaiTrpcClient;
 var init_civitaiTrpcClient = __esm({
   "src/server/services/civitai/civitaiTrpcClient.ts"() {
     init_civitaiHttpClient();
+    init_civitaiMultipartUploader();
     CIVITAI_BASE_URL = "https://civitai.com";
-    DEFAULT_CHUNK_SIZE = 25 * 1024 * 1024;
+    UPLOAD_CONTROL_TIMEOUT_MS = 3e4;
     CivitaiTrpcError = class extends Error {
       constructor(message, status = 500) {
         super(message);
@@ -27673,7 +27969,9 @@ var init_civitaiTrpcClient = __esm({
           throw new CivitaiTrpcError("CIVITAI_API_KEY is not configured.", 400);
         }
         this.apiKey = cleanKey;
+        this.hasCustomFetchFn = Boolean(deps?.fetchFn);
         this.fetchFn = deps?.fetchFn ?? fetch;
+        this.putPartFn = deps?.putPartFn;
         this.timeoutMs = deps?.timeoutMs ?? 2e4;
       }
       buildHeaders(extra) {
@@ -27684,53 +27982,98 @@ var init_civitaiTrpcClient = __esm({
           ...extra || {}
         };
       }
+      async fetchWithTimeout(url, init, timeoutMs, contextLabel) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          return await this.fetchFn(url, { ...init, signal: controller.signal });
+        } catch (err) {
+          if (err?.name === "AbortError" || controller.signal.aborted) {
+            throw new CivitaiTrpcError(
+              `${contextLabel} timed out after ${Math.round(timeoutMs / 1e3)}s.`,
+              504
+            );
+          }
+          throw new CivitaiTrpcError(
+            `${contextLabel} failed: ${formatNetworkError(err, "network error")}`,
+            502
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       async query(procedure, input = {}, superjsonMeta) {
         const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
         const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}?input=${encodeURIComponent(
           JSON.stringify(envelope)
         )}`;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-        try {
-          const res = await this.fetchFn(url, {
-            method: "GET",
-            headers: this.buildHeaders(),
-            signal: controller.signal
-          });
-          const parsed = await res.json().catch(() => null);
-          if (!res.ok || parsed?.error) {
-            throw new CivitaiTrpcError(
-              extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
-              res.status
-            );
-          }
-          return unwrapTrpcResult(parsed);
-        } finally {
-          clearTimeout(timer);
+        const res = await this.fetchWithTimeout(
+          url,
+          { method: "GET", headers: this.buildHeaders() },
+          this.timeoutMs,
+          `Civitai ${procedure}`
+        );
+        const parsed = await res.json().catch(() => null);
+        if (!res.ok || parsed?.error) {
+          throw new CivitaiTrpcError(
+            extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
+            res.status
+          );
         }
+        return unwrapTrpcResult(parsed);
       }
       async mutate(procedure, input, superjsonMeta) {
         const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
         const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}`;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-        try {
-          const res = await this.fetchFn(url, {
+        const res = await this.fetchWithTimeout(
+          url,
+          {
             method: "POST",
             headers: this.buildHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify(envelope),
-            signal: controller.signal
+            body: JSON.stringify(envelope)
+          },
+          this.timeoutMs,
+          `Civitai ${procedure}`
+        );
+        const parsed = await res.json().catch(() => null);
+        if (!res.ok || parsed?.error) {
+          throw new CivitaiTrpcError(
+            extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
+            res.status
+          );
+        }
+        return unwrapTrpcResult(parsed);
+      }
+      /** Fallback part PUT using an injected mock fetchFn during unit tests. */
+      async putPartViaMockFetch(params) {
+        const { partUrl, filePath, offset, length, partNumber, totalParts } = params;
+        const fh = await fs36.promises.open(filePath, "r");
+        try {
+          const buffer = Buffer.allocUnsafe(length);
+          const { bytesRead } = await fh.read(buffer, 0, length, offset);
+          const slice = bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+          const putRes = await this.fetchFn(partUrl, {
+            method: "PUT",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: slice
           });
-          const parsed = await res.json().catch(() => null);
-          if (!res.ok || parsed?.error) {
-            throw new CivitaiTrpcError(
-              extractTrpcErrorMessage(parsed, `Civitai ${procedure} failed (HTTP ${res.status})`),
-              res.status
-            );
+          if (!putRes.ok) {
+            throw new Error(`Part ${partNumber}/${totalParts} failed (HTTP ${putRes.status})`);
           }
-          return unwrapTrpcResult(parsed);
+          const etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
+          if (!etag) {
+            throw new Error(`Part ${partNumber}/${totalParts} did not return an ETag header`);
+          }
+          return { etag, bytesSent: bytesRead };
+        } catch (err) {
+          throw new Error(
+            `Part ${partNumber}/${totalParts} upload to ${getSafeHostLabel(partUrl)} failed: ${formatNetworkError(
+              err,
+              "network error"
+            )}`
+          );
         } finally {
-          clearTimeout(timer);
+          await fh.close();
         }
       }
       /**
@@ -27738,101 +28081,138 @@ var init_civitaiTrpcClient = __esm({
        * and finalizes via `/api/upload/complete`, aborting cleanly on any part error.
        */
       async uploadModelFileMultipart(params) {
-        const { filePath, filename, fileSize, onProgress } = params;
+        const { filePath, filename, fileSize, onProgress, onStatus } = params;
         if (!Number.isFinite(fileSize) || fileSize <= 0) {
           throw new CivitaiTrpcError("Model file is empty or unreadable.", 400);
         }
-        const startRes = await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload`, {
-          method: "POST",
-          headers: this.buildHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            filename: encodeURIComponent(filename),
-            type: "model",
-            size: fileSize,
-            mimeType: "application/octet-stream"
-          })
-        });
+        onStatus?.(`Requesting upload session for ${filename}`);
+        const startRes = await this.fetchWithTimeout(
+          `${CIVITAI_BASE_URL}/api/upload`,
+          {
+            method: "POST",
+            headers: this.buildHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              filename: encodeURIComponent(filename),
+              type: "model",
+              size: fileSize,
+              mimeType: "application/octet-stream"
+            })
+          },
+          UPLOAD_CONTROL_TIMEOUT_MS,
+          "Civitai /api/upload session request"
+        );
         const session = await startRes.json().catch(() => null);
-        if (!startRes.ok || !session || session.error || !Array.isArray(session.urls) || !session.bucket || !session.key) {
+        if (!startRes.ok || !session || session.error || !Array.isArray(session.urls) || session.urls.length === 0 || !session.bucket || !session.key) {
           throw new CivitaiTrpcError(
             session?.error || `Failed to start Civitai model file upload (HTTP ${startRes.status}).`,
             startRes.status
           );
         }
         const { bucket, key, uploadId, backend } = session;
-        const chunkSize = typeof session.chunkSize === "number" && session.chunkSize > 0 ? session.chunkSize : DEFAULT_CHUNK_SIZE;
         const sortedParts = [...session.urls].sort((a, b) => a.partNumber - b.partNumber);
+        const chunkSize = resolveMultipartChunkSize(fileSize, session.chunkSize, sortedParts.length);
+        const activeParts = sortedParts.filter((p) => (p.partNumber - 1) * chunkSize < fileSize);
+        const totalParts = activeParts.length;
+        const firstHost = activeParts[0] ? getSafeHostLabel(activeParts[0].url) : "unknown";
+        console.info(
+          `[CivitaiModelUpload] Multipart session ready for "${filename}": ${totalParts} part(s), ${(chunkSize / (1024 * 1024)).toFixed(1)} MB chunks, host=${firstHost}, backend=${backend || "default"}`
+        );
         const completedParts = [];
-        const fh = await fs35.promises.open(filePath, "r");
-        let bytesUploaded = 0;
+        const useMockFetchForParts = this.hasCustomFetchFn && !this.putPartFn;
+        const partUploader = this.putPartFn ?? putPartViaNodeStream;
+        let completedBytes = 0;
         try {
-          for (const part of sortedParts) {
+          for (let idx = 0; idx < activeParts.length; idx++) {
+            const part = activeParts[idx];
             const partUrl = assertSafePresignedUploadUrl(part.url);
             const offset = (part.partNumber - 1) * chunkSize;
-            if (offset >= fileSize) break;
             const length = Math.min(chunkSize, fileSize - offset);
-            const buffer = Buffer.allocUnsafe(length);
-            const { bytesRead } = await fh.read(buffer, 0, length, offset);
-            const slice = bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
-            let etag = null;
+            const partIndex = idx + 1;
+            onStatus?.(`Uploading ${filename} \u2014 part ${partIndex}/${totalParts}`);
+            let result = null;
             let lastErr = null;
             for (let attempt = 1; attempt <= 3; attempt++) {
               try {
-                const putRes = await this.fetchFn(partUrl, {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/octet-stream" },
-                  body: slice
+                if (attempt > 1) {
+                  onProgress?.(completedBytes, fileSize);
+                  onStatus?.(
+                    `Retrying ${filename} \u2014 part ${partIndex}/${totalParts} (attempt ${attempt}/3)`
+                  );
+                }
+                result = useMockFetchForParts ? await this.putPartViaMockFetch({
+                  partUrl,
+                  filePath,
+                  offset,
+                  length,
+                  partNumber: partIndex,
+                  totalParts
+                }) : await partUploader({
+                  url: partUrl,
+                  filePath,
+                  offset,
+                  length,
+                  partNumber: partIndex,
+                  totalParts,
+                  forceIpv4: attempt >= 2,
+                  onPartBytesSent: (sentInPart) => {
+                    onProgress?.(completedBytes + sentInPart, fileSize);
+                  }
                 });
-                if (!putRes.ok) {
-                  throw new Error(`Part ${part.partNumber} failed (HTTP ${putRes.status})`);
-                }
-                etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
-                if (!etag) {
-                  throw new Error(`Part ${part.partNumber} did not return an ETag header`);
-                }
                 break;
               } catch (err) {
-                lastErr = err instanceof Error ? err : new Error(String(err));
+                lastErr = err instanceof Error ? err : new Error(formatNetworkError(err, "upload error"));
+                console.warn(
+                  `[CivitaiModelUpload] Part ${partIndex}/${totalParts} attempt ${attempt}/3 failed: ${lastErr.message}`
+                );
                 if (attempt < 3) {
-                  await new Promise((r) => setTimeout(r, attempt * 400));
+                  await new Promise((r) => setTimeout(r, attempt * 1e3));
                 }
               }
             }
-            if (!etag) {
+            if (!result) {
               throw new CivitaiTrpcError(
                 lastErr?.message || `Failed to upload file chunk #${part.partNumber}.`,
                 502
               );
             }
-            completedParts.push({ ETag: etag, PartNumber: part.partNumber });
-            bytesUploaded += bytesRead;
-            onProgress?.(bytesUploaded, fileSize);
+            completedParts.push({ ETag: result.etag, PartNumber: part.partNumber });
+            completedBytes += result.bytesSent;
+            onProgress?.(completedBytes, fileSize);
           }
         } catch (err) {
           if (uploadId) {
-            await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload/abort`, {
-              method: "POST",
-              headers: this.buildHeaders({ "Content-Type": "application/json" }),
-              body: JSON.stringify({ bucket, key, uploadId, backend })
-            }).catch(() => {
+            await this.fetchWithTimeout(
+              `${CIVITAI_BASE_URL}/api/upload/abort`,
+              {
+                method: "POST",
+                headers: this.buildHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ bucket, key, uploadId, backend })
+              },
+              15e3,
+              "Civitai /api/upload/abort"
+            ).catch(() => {
             });
           }
           throw err;
-        } finally {
-          await fh.close();
         }
-        const completeRes = await this.fetchFn(`${CIVITAI_BASE_URL}/api/upload/complete`, {
-          method: "POST",
-          headers: this.buildHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            bucket,
-            key,
-            type: "model",
-            uploadId,
-            parts: completedParts,
-            backend
-          })
-        });
+        onStatus?.(`Finalizing upload for ${filename}`);
+        const completeRes = await this.fetchWithTimeout(
+          `${CIVITAI_BASE_URL}/api/upload/complete`,
+          {
+            method: "POST",
+            headers: this.buildHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              bucket,
+              key,
+              type: "model",
+              uploadId,
+              parts: completedParts,
+              backend
+            })
+          },
+          UPLOAD_CONTROL_TIMEOUT_MS,
+          "Civitai /api/upload/complete"
+        );
         const completePayload = await completeRes.json().catch(() => null);
         if (!completeRes.ok) {
           const msg = completePayload && typeof completePayload === "object" && completePayload.error || `Failed to finalize Civitai file upload (HTTP ${completeRes.status}).`;
@@ -27866,7 +28246,7 @@ var init_civitaiTrpcClient = __esm({
 });
 
 // src/server/services/civitai/civitaiModelDraftsService.ts
-import fs36 from "fs";
+import fs37 from "fs";
 import path35 from "path";
 function resolveConfinedLocalModelPath(filePath, downloadFilePath, explicitRoots) {
   const rawRoots = explicitRoots ?? [
@@ -27882,7 +28262,7 @@ function resolveConfinedLocalModelPath(filePath, downloadFilePath, explicitRoots
     );
     if (!insideAllowedRoot) continue;
     try {
-      const stat = fs36.statSync(candidate);
+      const stat = fs37.statSync(candidate);
       if (stat.isFile() && stat.size > 0) {
         return { resolvedPath: candidate, fileSize: stat.size };
       }
@@ -28473,16 +28853,22 @@ async function executeUploadPipeline(state) {
     } else {
       let uploadedFile = state.uploadedFile;
       if (!uploadedFile) {
-        setStepStatus(job, "file", "running", `Uploading ${localFile.filename}`);
+        setStepStatus(job, "file", "running", `Requesting upload session for ${localFile.filename}`);
+        let currentPartLabel = `Uploading ${localFile.filename}`;
         uploadedFile = await trpc.uploadModelFileMultipart({
           filePath: localFile.resolvedPath,
           filename: localFile.filename,
           fileSize: localFile.fileSize,
+          onStatus: (detail) => {
+            currentPartLabel = detail;
+            setStepStatus(job, "file", "running", detail);
+          },
           onProgress: (bytesUploaded, totalBytes) => {
             job.bytesUploaded = bytesUploaded;
             job.totalBytes = totalBytes;
             const pct = totalBytes > 0 ? Math.min(100, Math.round(bytesUploaded / totalBytes * 100)) : 0;
-            setStepStatus(job, "file", "running", `Uploading ${localFile.filename} (${pct}%)`);
+            const labelBase = currentPartLabel.replace(/\s*\(\d+%\)$/, "");
+            setStepStatus(job, "file", "running", `${labelBase} (${pct}%)`);
           }
         });
         state.uploadedFile = uploadedFile;

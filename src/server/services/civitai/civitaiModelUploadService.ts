@@ -515,16 +515,23 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
     } else {
       let uploadedFile = state.uploadedFile;
       if (!uploadedFile) {
-        setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename}`);
+        setStepStatus(job, 'file', 'running', `Requesting upload session for ${localFile.filename}`);
+        let currentPartLabel = `Uploading ${localFile.filename}`;
         uploadedFile = await trpc.uploadModelFileMultipart({
           filePath: localFile.resolvedPath,
           filename: localFile.filename,
           fileSize: localFile.fileSize,
+          onStatus: (detail) => {
+            currentPartLabel = detail;
+            setStepStatus(job, 'file', 'running', detail);
+          },
           onProgress: (bytesUploaded, totalBytes) => {
             job.bytesUploaded = bytesUploaded;
             job.totalBytes = totalBytes;
-            const pct = totalBytes > 0 ? Math.min(100, Math.round((bytesUploaded / totalBytes) * 100)) : 0;
-            setStepStatus(job, 'file', 'running', `Uploading ${localFile.filename} (${pct}%)`);
+            const pct =
+              totalBytes > 0 ? Math.min(100, Math.round((bytesUploaded / totalBytes) * 100)) : 0;
+            const labelBase = currentPartLabel.replace(/\s*\(\d+%\)$/, '');
+            setStepStatus(job, 'file', 'running', `${labelBase} (${pct}%)`);
           },
         });
         state.uploadedFile = uploadedFile;
