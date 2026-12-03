@@ -72,6 +72,14 @@ const INITIAL_FORM_FIELDS: CivitaiUploadFormFieldsState = {
   confirmBaseModelAttestation: false,
 };
 
+/** Treat TipTap's empty paragraph markup (<p></p>, <p><br></p>) as empty text. */
+function normalizeRichTextHtml(html: string): string {
+  const trimmed = html.trim();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(/<p>(?:\s|<br\s*\/?>|&nbsp;)*<\/p>/gi, '').trim();
+  return stripped ? trimmed : '';
+}
+
 /**
  * Unified single-page Civitai Model & Version Uploader + Drafts & Scheduled Releases
  * section embedded on the Civitai workspace tab.
@@ -94,7 +102,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   const [form, setForm] = useState<CivitaiUploadFormFieldsState>(INITIAL_FORM_FIELDS);
   const [sampleImageIds, setSampleImageIds] = useState<number[]>([]);
   const [samplePostTitle, setSamplePostTitle] = useState('');
-  const [samplePostDetail, setSamplePostDetail] = useState('');
+  const [descriptionPreservedBlocks, setDescriptionPreservedBlocks] = useState<
+    Record<string, string>
+  >({});
   const [sampleImageUploadMode, setSampleImageUploadMode] =
     useState<CivitaiShareUploadMode>('jpeg_exif');
   const [publishMode, setPublishMode] = useState<CivitaiModelPublishMode>('draft');
@@ -192,13 +202,13 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     setValidationError(null);
   }, []);
 
-  // Auto-prefill model & version metadata when the user picks a local LoRA
+  // Auto-prefill model & version metadata when the user picks a local LoRA (keep Model Post empty)
   const handleSelectLora = useCallback(
     (lora: CivitaiLocalLoraUploadCandidate) => {
       setSelectedLoraId(lora.modelId);
       setSampleImageIds([]);
       setSamplePostTitle('');
-      setSamplePostDetail('');
+      setDescriptionPreservedBlocks({});
       setValidationError(null);
 
       const supportedBases = context?.baseModels ?? ['Krea 2'];
@@ -209,13 +219,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
 
       const inferredModelName = deriveDefaultModelName(lora);
       const inferredVersionName = deriveDefaultVersionName(lora);
-      const descriptionParts: string[] = [];
-      if (lora.linkedCharacter?.description?.trim()) {
-        descriptionParts.push(lora.linkedCharacter.description.trim());
-      }
-      if (lora.recommendedWeight !== null && Number.isFinite(lora.recommendedWeight)) {
-        descriptionParts.push(`Recommended weight: ${lora.recommendedWeight}`);
-      }
 
       const tags: string[] = [];
       if (lora.loraCategory?.trim()) tags.push(lora.loraCategory.trim().toLowerCase());
@@ -228,7 +231,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
             ? String(lora.civitaiId)
             : prev.existingCivitaiModelId,
         modelName: inferredModelName,
-        modelDescription: descriptionParts.join('\n\n'),
+        modelDescription: '',
         tagsText: Array.from(new Set(tags)).join(', '),
         versionName: inferredVersionName,
         baseModel: matchedBase,
@@ -281,7 +284,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       });
       setSampleImageIds([]);
       setSamplePostTitle(details.post?.title ?? '');
-      setSamplePostDetail(details.post?.detail ?? '');
+      setDescriptionPreservedBlocks(details.descriptionPreservedBlocks ?? {});
     } catch (err: any) {
       setEditDetails(null);
       setEditLoadError(err?.message || 'Failed to load Civitai model details.');
@@ -336,7 +339,8 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           civitaiPostId: editDetails.post?.id ?? null,
           modelName: form.modelName.trim(),
           modelType: form.modelType,
-          modelDescription: form.modelDescription.trim() || '',
+          modelDescription: normalizeRichTextHtml(form.modelDescription),
+          descriptionPreservedBlocks,
           tags: parseCommaList(form.tagsText),
           nsfw: form.nsfw,
           sfwOnly: form.sfwOnly,
@@ -354,7 +358,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           clipSkip: clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null,
           confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
           samplePostTitle: samplePostTitle.trim() || null,
-          samplePostDetail: samplePostDetail.trim() || null,
           addSampleImageIds: sampleImageIds,
           sampleImageUploadMode,
         });
@@ -429,7 +432,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       modelName: uploadMode === 'new_model' ? form.modelName.trim() : undefined,
       modelType: uploadMode === 'new_model' ? form.modelType : undefined,
       modelDescription:
-        uploadMode === 'new_model' ? form.modelDescription.trim() || null : undefined,
+        uploadMode === 'new_model'
+          ? normalizeRichTextHtml(form.modelDescription) || null
+          : undefined,
       tags: uploadMode === 'new_model' ? parseCommaList(form.tagsText) : undefined,
       nsfw: uploadMode === 'new_model' ? form.nsfw : undefined,
       sfwOnly: uploadMode === 'new_model' ? form.sfwOnly : undefined,
@@ -448,7 +453,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
       sampleImageIds,
       samplePostTitle: samplePostTitle.trim() || null,
-      samplePostDetail: samplePostDetail.trim() || null,
       sampleImageUploadMode,
       publishMode,
       scheduledAt: scheduledIso,
@@ -471,7 +475,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     setForm(INITIAL_FORM_FIELDS);
     setSampleImageIds([]);
     setSamplePostTitle('');
-    setSamplePostDetail('');
+    setDescriptionPreservedBlocks({});
     setValidationError(null);
     setScheduleLocalValue(getDefaultScheduleLocalValue());
   };
@@ -611,6 +615,10 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                     disabled={isSubmitting}
                     onClick={() => {
                       setUploadMode('new_model');
+                      setDescriptionPreservedBlocks({});
+                      if (uploadMode === 'edit_existing') {
+                        setForm((prev) => ({ ...prev, modelDescription: '' }));
+                      }
                       setValidationError(null);
                       setEditSaveSuccess(null);
                     }}
@@ -627,6 +635,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                     disabled={isSubmitting}
                     onClick={() => {
                       setUploadMode('new_version');
+                      setDescriptionPreservedBlocks({});
                       setValidationError(null);
                       setEditSaveSuccess(null);
                     }}
@@ -709,13 +718,14 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   onPatch={patchForm}
                 />
 
-                {/* Character / LoRA Sample Image Picker & Post Rich-Text Editor */}
+                {/* Character / LoRA Sample Image Picker & Model Post Rich-Text Editor */}
                 <div className="pt-3 border-t border-zinc-800/80">
                   <CivitaiSampleImagePicker
                     selectedLora={uploadMode === 'edit_existing' ? null : selectedLora}
                     selectedImageIds={sampleImageIds}
                     samplePostTitle={samplePostTitle}
-                    samplePostDetail={samplePostDetail}
+                    modelDescription={form.modelDescription}
+                    showModelPostEditor={uploadMode !== 'new_version'}
                     sampleImageUploadMode={sampleImageUploadMode}
                     disabled={isSubmitting || isLoadingEditDetails}
                     isEditMode={uploadMode === 'edit_existing'}
@@ -726,7 +736,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                     hasExistingPost={Boolean(editDetails?.post)}
                     onChangeSelectedIds={setSampleImageIds}
                     onChangePostTitle={setSamplePostTitle}
-                    onChangePostDetail={setSamplePostDetail}
+                    onChangeModelDescription={(val) => patchForm({ modelDescription: val })}
                     onChangeUploadMode={setSampleImageUploadMode}
                   />
                 </div>

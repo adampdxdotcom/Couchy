@@ -10,6 +10,10 @@ import {
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
+import {
+  prepareArticleHtmlForEditor,
+  restorePreservedBlocks,
+} from './civitaiArticleHtmlPreservation.ts';
 import type {
   CivitaiCommercialUseOption,
   CivitaiEditablePostImage,
@@ -226,12 +230,17 @@ export async function getCivitaiModelEditDetails(
         .filter(Boolean)
     : [];
 
+  const preparedDescription = prepareArticleHtmlForEditor(
+    typeof rawModel.description === 'string' ? rawModel.description : ''
+  );
+
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ''),
     type: normalizeModelType(rawModel.type),
     status: String(rawModel.status || 'Draft'),
-    description: typeof rawModel.description === 'string' ? rawModel.description : '',
+    description: preparedDescription.editorHtml,
+    descriptionPreservedBlocks: preparedDescription.preservedBlocks,
     tags,
     nsfw: Boolean(rawModel.nsfw),
     sfwOnly: Boolean(rawModel.sfwOnly),
@@ -311,10 +320,14 @@ export async function updateCivitaiExistingModel(
   const warnings: string[] = [];
 
   // 1. Update model metadata (upsert with existing ID preserves current publish status)
+  const finalModelDescription = restorePreservedBlocks(
+    raw.modelDescription ?? '',
+    raw.descriptionPreservedBlocks
+  );
   await trpc.mutate('model.upsert', {
     id: modelId,
     name: modelName,
-    description: raw.modelDescription ?? '',
+    description: finalModelDescription,
     type: normalizeModelType(raw.modelType),
     tagsOnModels: normalizeStringList(raw.tags, 20).map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
@@ -342,7 +355,7 @@ export async function updateCivitaiExistingModel(
   if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
   await trpc.mutate('modelVersion.upsert', versionPayload);
 
-  // 3. Update existing post title/content and/or append new gallery sample images
+  // 3. Update existing post title/content (only fields explicitly provided) and/or append images
   let postId =
     raw.civitaiPostId && Number.isInteger(Number(raw.civitaiPostId)) && Number(raw.civitaiPostId) > 0
       ? Number(raw.civitaiPostId)
@@ -353,11 +366,14 @@ export async function updateCivitaiExistingModel(
   let addedImageCount = 0;
 
   if (postId && (raw.samplePostTitle !== undefined || raw.samplePostDetail !== undefined)) {
-    await trpc.mutate('post.update', {
-      id: postId,
-      title: cleanTitle || null,
-      detail: cleanDetail || null,
-    });
+    const postUpdatePayload: Record<string, unknown> = { id: postId };
+    if (raw.samplePostTitle !== undefined) {
+      postUpdatePayload.title = cleanTitle || null;
+    }
+    if (raw.samplePostDetail !== undefined) {
+      postUpdatePayload.detail = cleanDetail || null;
+    }
+    await trpc.mutate('post.update', postUpdatePayload);
   }
 
   if (addSampleImageIds.length > 0) {

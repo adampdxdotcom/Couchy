@@ -20,6 +20,7 @@ import {
   resolveConfinedLocalModelPath,
 } from './civitaiModelDraftsService.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
+import { sanitizeArticleHtml } from './civitaiArticleHtmlPreservation.ts';
 import { CIVITAI_MAX_POST_IMAGES } from './civitaiShareStackEligibility.ts';
 import type { CivitaiShareUploadMode } from '../../../shared/apiTypes.ts';
 import type {
@@ -335,7 +336,7 @@ function validateAndNormalizeRequest(
       existingCivitaiModelId,
       modelName: modelName || modelRow.name,
       modelType,
-      modelDescription: raw.modelDescription?.trim() || null,
+      modelDescription: sanitizeArticleHtml(raw.modelDescription, { allowTrustedEmbedIframes: false }) || null,
       tags: normalizeStringList(raw.tags, 20),
       nsfw: Boolean(raw.nsfw),
       poi: Boolean(raw.poi),

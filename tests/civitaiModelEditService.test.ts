@@ -243,4 +243,84 @@ describe('civitaiModelEditService', () => {
     assert.equal(addImgCall?.body.url, 'uuid-new-sample');
     assert.equal(addImgCall?.body.index, 2); // Appended after 2 existing images
   });
+
+  it('round-trips rich-text model descriptions with preserved blocks and leaves omitted post detail untouched', async () => {
+    const calls: Array<{ procedure: string; body: any }> = [];
+    const richRemoteDesc =
+      '<h2>Model Post</h2><p><strong>Usage</strong> tips</p><div data-type="strawpoll"><iframe src="https://strawpoll.com/embed/abc"></iframe></div>';
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/trpc/model.getById')) {
+        return jsonRes({
+          result: {
+            data: {
+              json: {
+                id: 4100,
+                name: 'Nova Draft',
+                type: 'LORA',
+                status: 'Draft',
+                description: richRemoteDesc,
+                tagsOnModels: [],
+                modelVersions: [
+                  {
+                    id: 5100,
+                    name: 'v1.0',
+                    baseModel: 'Krea 2',
+                    posts: [{ id: 8800 }],
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (url.includes('/api/trpc/post.getEdit')) {
+        return jsonRes({
+          result: { data: { json: { id: 8800, title: 'Old Title', detail: '<p>Keep me</p>', images: [] } } },
+        });
+      }
+      const procMatch = url.match(/\/api\/trpc\/([^?]+)/);
+      const procedure = procMatch ? procMatch[1] : url;
+      const body = init?.body ? JSON.parse(String(init.body)).json : null;
+      calls.push({ procedure, body });
+      return jsonRes({ result: { data: { json: { id: body?.id ?? 1 } } } });
+    };
+
+    const details = await getCivitaiModelEditDetails(4100, 5100, {
+      apiKey: 'test-key',
+      fetchFn: mockFetch,
+    });
+
+    assert.ok(details.description.includes('<h2>Model Post</h2>'));
+    assert.ok(Object.keys(details.descriptionPreservedBlocks ?? {}).length === 1);
+
+    await updateCivitaiExistingModel(
+      {
+        civitaiModelId: 4100,
+        civitaiVersionId: 5100,
+        civitaiPostId: 8800,
+        modelName: 'Nova Draft',
+        modelType: 'LORA',
+        modelDescription: `${details.description}<script>evil()</script>`,
+        descriptionPreservedBlocks: details.descriptionPreservedBlocks,
+        tags: [],
+        versionName: 'v1.0',
+        baseModel: 'Krea 2',
+        samplePostTitle: 'Renamed Showcase',
+        // samplePostDetail intentionally omitted
+      },
+      { apiKey: 'test-key', fetchFn: mockFetch }
+    );
+
+    const modelCall = calls.find((c) => c.procedure === 'model.upsert');
+    const postCall = calls.find((c) => c.procedure === 'post.update');
+
+    assert.ok(modelCall?.body.description.includes('<h2>Model Post</h2>'));
+    assert.ok(modelCall?.body.description.includes('https://strawpoll.com/embed/abc'));
+    assert.ok(!modelCall?.body.description.includes('<script'));
+    assert.equal(postCall?.body.title, 'Renamed Showcase');
+    assert.equal('detail' in (postCall?.body ?? {}), false);
+  });
 });
+

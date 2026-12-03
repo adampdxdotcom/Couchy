@@ -202,6 +202,8 @@ export interface CivitaiModelEditDetailsResponse {
   type: 'LORA' | 'LoCon' | 'DoRA';
   status: string;
   description: string;
+  /** Preserved custom Civitai embeds/media inside model description for lossless save. */
+  descriptionPreservedBlocks?: Record<string, string>;
   tags: string[];
   nsfw: boolean;
   sfwOnly: boolean;
@@ -237,6 +239,7 @@ export interface CivitaiModelUpdateRequest {
   modelName: string;
   modelType: 'LORA' | 'LoCon' | 'DoRA';
   modelDescription?: string | null;
+  descriptionPreservedBlocks?: Record<string, string>;
   tags?: string[];
   nsfw?: boolean;
   sfwOnly?: boolean;

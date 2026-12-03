@@ -162,91 +162,75 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
             <div>
               <label className="block text-[11px] text-zinc-300 mb-1">
-                Description <span className="text-zinc-500">(optional)</span>
+                Tags <span className="text-zinc-500">(comma-separated)</span>
               </label>
-              <textarea
-                rows={3}
+              <input
+                type="text"
                 disabled={disabled}
-                value={form.modelDescription}
-                onChange={(e) => onPatch({ modelDescription: e.target.value })}
-                placeholder="Overview, usage tips, recommended weight…"
-                className={`${inputClass} resize-y`}
+                value={form.tagsText}
+                onChange={(e) => onPatch({ tagsText: e.target.value })}
+                placeholder="character, portrait, photorealistic"
+                className={inputClass}
               />
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] text-zinc-300 mb-1">
-                  Tags <span className="text-zinc-500">(comma-separated)</span>
+            {/* Content & safety flags */}
+            <div>
+              <div className="text-[11px] text-zinc-400 mb-1.5">Content Flags</div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={form.nsfw}
+                    onChange={(e) =>
+                      onPatch({
+                        nsfw: e.target.checked,
+                        sfwOnly: e.target.checked ? false : form.sfwOnly,
+                      })
+                    }
+                    className="accent-indigo-500"
+                  />
+                  <span>NSFW / Mature</span>
                 </label>
-                <input
-                  type="text"
-                  disabled={disabled}
-                  value={form.tagsText}
-                  onChange={(e) => onPatch({ tagsText: e.target.value })}
-                  placeholder="character, portrait, photorealistic"
-                  className={inputClass}
-                />
-              </div>
-
-              {/* Content & safety flags */}
-              <div>
-                <div className="text-[11px] text-zinc-400 mb-1.5">Content Flags</div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-300">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={disabled}
-                      checked={form.nsfw}
-                      onChange={(e) =>
-                        onPatch({
-                          nsfw: e.target.checked,
-                          sfwOnly: e.target.checked ? false : form.sfwOnly,
-                        })
-                      }
-                      className="accent-indigo-500"
-                    />
-                    <span>NSFW / Mature</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={disabled}
-                      checked={form.sfwOnly}
-                      onChange={(e) =>
-                        onPatch({
-                          sfwOnly: e.target.checked,
-                          nsfw: e.target.checked ? false : form.nsfw,
-                        })
-                      }
-                      className="accent-indigo-500"
-                    />
-                    <span>SFW Only</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={disabled}
-                      checked={form.poi}
-                      onChange={(e) => onPatch({ poi: e.target.checked })}
-                      className="accent-indigo-500"
-                    />
-                    <span>Depicts real person (POI)</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={disabled}
-                      checked={form.minor}
-                      onChange={(e) => onPatch({ minor: e.target.checked })}
-                      className="accent-indigo-500"
-                    />
-                    <span>Depicts minor</span>
-                  </label>
-                </div>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={form.sfwOnly}
+                    onChange={(e) =>
+                      onPatch({
+                        sfwOnly: e.target.checked,
+                        nsfw: e.target.checked ? false : form.nsfw,
+                      })
+                    }
+                    className="accent-indigo-500"
+                  />
+                  <span>SFW Only</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={form.poi}
+                    onChange={(e) => onPatch({ poi: e.target.checked })}
+                    className="accent-indigo-500"
+                  />
+                  <span>Depicts real person (POI)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={form.minor}
+                    onChange={(e) => onPatch({ minor: e.target.checked })}
+                    className="accent-indigo-500"
+                  />
+                  <span>Depicts minor</span>
+                </label>
               </div>
             </div>
           </div>
