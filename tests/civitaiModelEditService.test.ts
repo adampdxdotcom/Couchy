@@ -97,7 +97,11 @@ describe('civitaiModelEditService', () => {
                 type: 'LORA',
                 status: 'Draft',
                 description: 'Draft description',
-                tagsOnModels: [{ tag: { name: 'character' } }, { tag: { name: 'portrait' } }],
+                tagsOnModels: [
+                  { tag: { name: 'character', isCategory: true } },
+                  { tag: { name: 'portrait' } },
+                ],
+                availability: 'Public',
                 nsfw: false,
                 sfwOnly: true,
                 poi: false,
@@ -111,10 +115,15 @@ describe('civitaiModelEditService', () => {
                     id: 5100,
                     name: 'v1.0',
                     baseModel: 'Krea 2',
+                    baseModelType: 'Standard',
                     description: 'Initial version',
                     trainedWords: ['nova_char'],
+                    epochs: 15,
                     steps: 1800,
                     clipSkip: 2,
+                    settings: { strength: 0.85, minStrength: 0.4, maxStrength: 1.1, turbo: { steps: { min: 4, max: 8, default: 6 } } },
+                    usageControl: 'Generation',
+                    requireAuth: false,
                     status: 'Draft',
                     posts: [{ id: 8800 }],
                   },
@@ -150,8 +159,19 @@ describe('civitaiModelEditService', () => {
     assert.equal(details.civitaiModelId, 4100);
     assert.equal(details.name, 'Nova Draft');
     assert.equal(details.status, 'Draft');
-    assert.deepEqual(details.tags, ['character', 'portrait']);
+    assert.equal(details.primaryCategory, 'character');
+    assert.deepEqual(details.tags, ['portrait']);
+    assert.equal(details.availability, 'Public');
     assert.equal(details.selectedVersionId, 5100);
+    assert.equal(details.versions[0].epochs, 15);
+    assert.equal(details.versions[0].baseModelType, 'Standard');
+    assert.deepEqual(details.versions[0].strengthSettings, {
+      strength: 0.85,
+      minStrength: 0.4,
+      maxStrength: 1.1,
+    });
+    assert.equal(details.versions[0].usageControl, 'Generation');
+    assert.equal(details.versions[0].requireAuth, false);
     assert.equal(details.post?.id, 8800);
     assert.equal(details.post?.title, 'Nova Showcase');
     assert.equal(details.post?.detail, '<p>Sample notes</p>');
@@ -206,15 +226,24 @@ describe('civitaiModelEditService', () => {
         civitaiVersionId: 5100,
         civitaiPostId: 8800,
         modelName: 'Nova Updated',
-        modelType: 'LORA',
+        modelType: 'Checkpoint',
+        checkpointType: 'Trained',
+        primaryCategory: 'style',
+        availability: 'Private',
         modelDescription: 'Updated overview',
-        tags: ['character', 'sci-fi'],
+        tags: ['sci-fi'],
         versionName: 'v1.1',
         baseModel: 'Krea 2',
+        baseModelType: 'Refiner',
         versionDescription: 'Refined notes',
         trainedWords: ['nova_char', 'nova_v2'],
+        epochs: 20,
         steps: 2000,
         clipSkip: 2,
+        strengthSettings: { strength: 1.0, minStrength: 0.6, maxStrength: 1.3 },
+        rawSettings: { turbo: { enabled: true } },
+        usageControl: 'Generation',
+        requireAuth: false,
         samplePostTitle: 'Updated Showcase',
         samplePostDetail: '<p>Hello <strong>world</strong></p><script>bad()</script>',
         addSampleImageIds: [sampleImageId],
@@ -234,8 +263,26 @@ describe('civitaiModelEditService', () => {
 
     assert.equal(modelCall?.body.id, 4100);
     assert.equal(modelCall?.body.name, 'Nova Updated');
+    assert.equal(modelCall?.body.type, 'Checkpoint');
+    assert.equal(modelCall?.body.checkpointType, 'Trained');
+    assert.equal(modelCall?.body.availability, 'Private');
+    assert.equal(modelCall?.body.sfwOnly, true);
+    assert.deepEqual(modelCall?.body.tagsOnModels, [
+      { name: 'style', isCategory: true },
+      { name: 'sci-fi' },
+    ]);
     assert.equal(verCall?.body.id, 5100);
     assert.equal(verCall?.body.name, 'v1.1');
+    assert.equal(verCall?.body.baseModelType, 'Refiner');
+    assert.equal(verCall?.body.epochs, 20);
+    assert.equal(verCall?.body.usageControl, 'Generation');
+    assert.equal(verCall?.body.requireAuth, false);
+    assert.deepEqual(verCall?.body.settings, {
+      turbo: { enabled: true },
+      strength: 1.0,
+      minStrength: 0.6,
+      maxStrength: 1.3,
+    });
     assert.equal(postCall?.body.id, 8800);
     assert.equal(postCall?.body.title, 'Updated Showcase');
     assert.equal(postCall?.body.detail, '<p>Hello <strong>world</strong></p>');

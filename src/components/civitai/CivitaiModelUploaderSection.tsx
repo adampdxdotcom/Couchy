@@ -16,6 +16,7 @@ import type { CharacterProfile } from '../../shared/types.ts';
 import type { CivitaiShareUploadMode } from '../../shared/apiTypes.ts';
 import type {
   CivitaiDraftModelItem,
+  CivitaiEarlyAccessConfig,
   CivitaiLocalLoraUploadCandidate,
   CivitaiModelEditDetailsResponse,
   CivitaiModelPublishMode,
@@ -23,6 +24,7 @@ import type {
   CivitaiModelUploadJob,
   CivitaiModelUploadMode,
   CivitaiModelUploadRequest,
+  CivitaiVersionStrengthSettings,
 } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiLoraSelectorDropdown } from './CivitaiLoraSelectorDropdown.tsx';
 import { CivitaiEditTargetSelector } from './CivitaiEditTargetSelector.tsx';
@@ -53,6 +55,9 @@ const INITIAL_FORM_FIELDS: CivitaiUploadFormFieldsState = {
   existingCivitaiModelId: '',
   modelName: '',
   modelType: 'LORA',
+  checkpointType: '',
+  primaryCategory: '',
+  availability: 'Public',
   modelDescription: '',
   tagsText: '',
   nsfw: false,
@@ -65,12 +70,101 @@ const INITIAL_FORM_FIELDS: CivitaiUploadFormFieldsState = {
   allowDifferentLicense: true,
   versionName: 'v1.0',
   baseModel: 'Krea 2',
+  baseModelType: '',
   versionDescription: '',
   trainedWordsText: '',
+  epochsText: '',
   stepsText: '',
   clipSkipText: '',
+  strengthText: '',
+  minStrengthText: '',
+  maxStrengthText: '',
+  usageControl: 'Download',
+  requireAuth: true,
+  earlyAccessEnabled: false,
+  earlyAccessDaysText: '7',
+  earlyAccessDownloadPriceText: '500',
+  earlyAccessGenMode: 'free',
+  earlyAccessGenPriceText: '',
+  earlyAccessTrialLimitText: '',
+  earlyAccessAcceptsBlueBuzz: true,
+  earlyAccessRightsAffirmed: false,
   confirmBaseModelAttestation: false,
 };
+
+function parseOptionalNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function buildStrengthSettingsFromForm(
+  form: CivitaiUploadFormFieldsState
+): { settings: CivitaiVersionStrengthSettings | null; error: string | null } {
+  const strength = parseOptionalNumber(form.strengthText);
+  const minStrength = parseOptionalNumber(form.minStrengthText);
+  const maxStrength = parseOptionalNumber(form.maxStrengthText);
+  if (minStrength !== null && maxStrength !== null && minStrength > maxStrength) {
+    return { settings: null, error: 'Min recommended strength cannot exceed max strength.' };
+  }
+  if (strength === null && minStrength === null && maxStrength === null) {
+    return { settings: null, error: null };
+  }
+  return {
+    settings: {
+      ...(strength !== null ? { strength } : {}),
+      ...(minStrength !== null ? { minStrength } : {}),
+      ...(maxStrength !== null ? { maxStrength } : {}),
+    },
+    error: null,
+  };
+}
+
+function buildEarlyAccessFromForm(
+  form: CivitaiUploadFormFieldsState
+): { config: CivitaiEarlyAccessConfig | null; error: string | null } {
+  if (!form.earlyAccessEnabled) return { config: null, error: null };
+  const timeframeDays = parseOptionalNumber(form.earlyAccessDaysText);
+  if (timeframeDays === null || timeframeDays < 1 || timeframeDays > 30) {
+    return { config: null, error: 'Early Access duration must be between 1 and 30 days.' };
+  }
+  const downloadPrice = parseOptionalNumber(form.earlyAccessDownloadPriceText);
+  if (form.usageControl === 'Download' && (downloadPrice === null || downloadPrice < 100)) {
+    return { config: null, error: 'Early Access download price must be at least 100 Buzz.' };
+  }
+  const generationPrice = parseOptionalNumber(form.earlyAccessGenPriceText);
+  if (form.earlyAccessGenMode === 'paid') {
+    if (generationPrice !== null && generationPrice < 50) {
+      return { config: null, error: 'Early Access generation price must be at least 50 Buzz.' };
+    }
+    if (form.usageControl === 'Generation' && generationPrice === null) {
+      return {
+        config: null,
+        error: 'Enter an Early Access generation price (at least 50 Buzz) for generation-only versions.',
+      };
+    }
+  }
+  if (!form.earlyAccessRightsAffirmed) {
+    return { config: null, error: 'Confirm the monetization rights affirmation to enable Early Access.' };
+  }
+  const trialLimit = parseOptionalNumber(form.earlyAccessTrialLimitText);
+  return {
+    config: {
+      enabled: true,
+      timeframeDays: Math.round(timeframeDays),
+      downloadPrice: form.usageControl === 'Download' && downloadPrice !== null ? Math.round(downloadPrice) : null,
+      generationMode: form.earlyAccessGenMode,
+      generationPrice:
+        form.earlyAccessGenMode === 'paid' && generationPrice !== null ? Math.round(generationPrice) : null,
+      trialLimit:
+        form.earlyAccessGenMode === 'paid' && trialLimit !== null ? Math.max(0, Math.round(trialLimit)) : null,
+      acceptsBlueBuzz: form.earlyAccessAcceptsBlueBuzz,
+      rightsAffirmed: true,
+    },
+    error: null,
+  };
+}
 
 /** Treat TipTap's empty paragraph markup (<p></p>, <p><br></p>) as empty text. */
 function normalizeRichTextHtml(html: string): string {
@@ -218,9 +312,18 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       const inferredModelName = deriveDefaultModelName(lora);
       const inferredVersionName = deriveDefaultVersionName(lora);
 
+      const knownCatNames = new Set(
+        (context?.modelCategories ?? []).map((c) => c.name.toLowerCase())
+      );
+      const rawCat = lora.loraCategory?.trim().toLowerCase() ?? '';
+      const inferredCategory = lora.linkedCharacter
+        ? 'character'
+        : rawCat && knownCatNames.has(rawCat)
+        ? rawCat
+        : '';
+
       const tags: string[] = [];
-      if (lora.loraCategory?.trim()) tags.push(lora.loraCategory.trim().toLowerCase());
-      if (lora.linkedCharacter) tags.push('character');
+      if (rawCat && rawCat !== inferredCategory) tags.push(rawCat);
 
       setForm((prev) => ({
         ...prev,
@@ -229,15 +332,20 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
             ? String(lora.civitaiId)
             : prev.existingCivitaiModelId,
         modelName: inferredModelName,
+        primaryCategory: inferredCategory || prev.primaryCategory,
         modelDescription: '',
         tagsText: Array.from(new Set(tags)).join(', '),
         versionName: inferredVersionName,
         baseModel: matchedBase,
         trainedWordsText: lora.triggerWords.join(', '),
+        strengthText:
+          lora.recommendedWeight !== null && Number.isFinite(lora.recommendedWeight)
+            ? String(lora.recommendedWeight)
+            : '',
         confirmBaseModelAttestation: false,
       }));
     },
-    [context?.baseModels]
+    [context?.baseModels, context?.modelCategories]
   );
 
   const loadEditDetails = useCallback(async (modelId: number, versionId?: number | null) => {
@@ -256,11 +364,15 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         details.versions.find((v) => v.id === details.selectedVersionId) ??
         details.versions[0] ??
         null;
+      const ea = ver?.earlyAccess ?? null;
 
       setForm({
         existingCivitaiModelId: String(details.civitaiModelId),
         modelName: details.name,
         modelType: details.type,
+        checkpointType: details.checkpointType ?? '',
+        primaryCategory: details.primaryCategory ?? '',
+        availability: details.availability ?? 'Public',
         modelDescription: details.description,
         tagsText: details.tags.join(', '),
         nsfw: details.nsfw,
@@ -273,11 +385,44 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         allowDifferentLicense: details.allowDifferentLicense,
         versionName: ver?.name ?? 'v1.0',
         baseModel: ver?.baseModel ?? context?.baseModels[0] ?? 'Krea 2',
+        baseModelType: ver?.baseModelType ?? '',
         versionDescription: ver?.description ?? '',
         trainedWordsText: (ver?.trainedWords ?? []).join(', '),
+        epochsText: ver?.epochs !== null && ver?.epochs !== undefined ? String(ver.epochs) : '',
         stepsText: ver?.steps !== null && ver?.steps !== undefined ? String(ver.steps) : '',
         clipSkipText:
           ver?.clipSkip !== null && ver?.clipSkip !== undefined ? String(ver.clipSkip) : '',
+        strengthText:
+          ver?.strengthSettings?.strength !== null && ver?.strengthSettings?.strength !== undefined
+            ? String(ver.strengthSettings.strength)
+            : '',
+        minStrengthText:
+          ver?.strengthSettings?.minStrength !== null &&
+          ver?.strengthSettings?.minStrength !== undefined
+            ? String(ver.strengthSettings.minStrength)
+            : '',
+        maxStrengthText:
+          ver?.strengthSettings?.maxStrength !== null &&
+          ver?.strengthSettings?.maxStrength !== undefined
+            ? String(ver.strengthSettings.maxStrength)
+            : '',
+        usageControl: ver?.usageControl ?? 'Download',
+        requireAuth: ver?.requireAuth ?? true,
+        earlyAccessEnabled: Boolean(ea?.enabled),
+        earlyAccessDaysText: ea ? String(ea.timeframeDays) : '7',
+        earlyAccessDownloadPriceText:
+          ea?.downloadPrice !== null && ea?.downloadPrice !== undefined
+            ? String(ea.downloadPrice)
+            : '500',
+        earlyAccessGenMode: ea?.generationMode ?? 'free',
+        earlyAccessGenPriceText:
+          ea?.generationPrice !== null && ea?.generationPrice !== undefined
+            ? String(ea.generationPrice)
+            : '',
+        earlyAccessTrialLimitText:
+          ea?.trialLimit !== null && ea?.trialLimit !== undefined ? String(ea.trialLimit) : '',
+        earlyAccessAcceptsBlueBuzz: ea?.acceptsBlueBuzz ?? true,
+        earlyAccessRightsAffirmed: Boolean(ea?.rightsAffirmed),
         confirmBaseModelAttestation: false,
       });
       setSampleImageIds([]);
@@ -326,8 +471,19 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         return;
       }
 
-      const stepsNum = form.stepsText.trim() ? Number(form.stepsText.trim()) : null;
-      const clipSkipNum = form.clipSkipText.trim() ? Number(form.clipSkipText.trim()) : null;
+      const epochsNum = parseOptionalNumber(form.epochsText);
+      const stepsNum = parseOptionalNumber(form.stepsText);
+      const clipSkipNum = parseOptionalNumber(form.clipSkipText);
+      const strengthCheck = buildStrengthSettingsFromForm(form);
+      if (strengthCheck.error) {
+        setValidationError(strengthCheck.error);
+        return;
+      }
+      const eaCheck = buildEarlyAccessFromForm(form);
+      if (eaCheck.error) {
+        setValidationError(eaCheck.error);
+        return;
+      }
 
       const trimmedModelName = form.modelName.trim();
       const initialPostTitle = (editDetails.post?.title ?? '').trim();
@@ -336,9 +492,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       const savedModelDescription = normalizeRichTextHtml(form.modelDescription);
       const savedTags = parseCommaList(form.tagsText);
       const savedTrainedWords = parseCommaList(form.trainedWordsText);
-      const savedSteps = stepsNum !== null && Number.isFinite(stepsNum) ? stepsNum : null;
-      const savedClipSkip =
-        clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null;
+      const savedEpochs = epochsNum !== null ? Math.round(epochsNum) : null;
+      const savedSteps = stepsNum !== null ? Math.round(stepsNum) : null;
+      const savedClipSkip = clipSkipNum !== null ? Math.round(clipSkipNum) : null;
 
       const selectedEditVersion =
         editDetails.versions.find((v) => v.id === editVersionId) ?? null;
@@ -350,6 +506,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           civitaiPostId: editDetails.post?.id ?? null,
           modelName: trimmedModelName,
           modelType: form.modelType,
+          checkpointType: form.modelType === 'Checkpoint' ? form.checkpointType || null : null,
+          primaryCategory: form.primaryCategory || null,
+          availability: form.availability,
           uploadType: editDetails.uploadType,
           modelStatus: editDetails.status,
           modelDescription: savedModelDescription,
@@ -366,10 +525,17 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           versionName: form.versionName.trim(),
           versionStatus: selectedEditVersion?.status,
           baseModel: form.baseModel,
+          baseModelType: form.baseModelType || null,
           versionDescription: form.versionDescription.trim() || '',
           trainedWords: savedTrainedWords,
+          epochs: savedEpochs,
           steps: savedSteps,
           clipSkip: savedClipSkip,
+          strengthSettings: strengthCheck.settings,
+          rawSettings: selectedEditVersion?.rawSettings ?? null,
+          usageControl: form.usageControl,
+          requireAuth: form.requireAuth,
+          earlyAccess: eaCheck.config,
           confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
           samplePostTitle: shouldSyncPostTitle ? trimmedModelName : undefined,
           addSampleImageIds: sampleImageIds,
@@ -389,6 +555,9 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   ...prev,
                   name: trimmedModelName,
                   type: form.modelType,
+                  checkpointType: form.modelType === 'Checkpoint' ? form.checkpointType || null : null,
+                  primaryCategory: form.primaryCategory,
+                  availability: form.availability,
                   description: savedModelDescription,
                   tags: savedTags,
                   nsfw: form.nsfw,
@@ -405,10 +574,16 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                           ...v,
                           name: form.versionName.trim(),
                           baseModel: form.baseModel,
+                          baseModelType: form.baseModelType || null,
                           description: form.versionDescription.trim() || '',
                           trainedWords: savedTrainedWords,
+                          epochs: savedEpochs,
                           steps: savedSteps,
                           clipSkip: savedClipSkip,
+                          strengthSettings: strengthCheck.settings ?? {},
+                          usageControl: form.usageControl,
+                          requireAuth: form.requireAuth,
+                          earlyAccess: eaCheck.config,
                         }
                       : v
                   ),
@@ -481,8 +656,19 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       }
     }
 
-    const stepsNum = form.stepsText.trim() ? Number(form.stepsText.trim()) : null;
-    const clipSkipNum = form.clipSkipText.trim() ? Number(form.clipSkipText.trim()) : null;
+    const epochsNum = parseOptionalNumber(form.epochsText);
+    const stepsNum = parseOptionalNumber(form.stepsText);
+    const clipSkipNum = parseOptionalNumber(form.clipSkipText);
+    const strengthCheck = buildStrengthSettingsFromForm(form);
+    if (strengthCheck.error) {
+      setValidationError(strengthCheck.error);
+      return;
+    }
+    const eaCheck = buildEarlyAccessFromForm(form);
+    if (eaCheck.error) {
+      setValidationError(eaCheck.error);
+      return;
+    }
 
     const payload: CivitaiModelUploadRequest = {
       mode: uploadMode,
@@ -491,6 +677,12 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         uploadMode === 'new_version' ? Number(form.existingCivitaiModelId) : null,
       modelName: uploadMode === 'new_model' ? form.modelName.trim() : undefined,
       modelType: uploadMode === 'new_model' ? form.modelType : undefined,
+      checkpointType:
+        uploadMode === 'new_model' && form.modelType === 'Checkpoint'
+          ? form.checkpointType || null
+          : undefined,
+      primaryCategory: uploadMode === 'new_model' ? form.primaryCategory || null : undefined,
+      availability: uploadMode === 'new_model' ? form.availability : undefined,
       modelDescription:
         uploadMode === 'new_model'
           ? normalizeRichTextHtml(form.modelDescription) || null
@@ -506,10 +698,16 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       allowDifferentLicense: uploadMode === 'new_model' ? form.allowDifferentLicense : undefined,
       versionName: form.versionName.trim(),
       baseModel: form.baseModel,
+      baseModelType: form.baseModelType || null,
       versionDescription: form.versionDescription.trim() || null,
       trainedWords: parseCommaList(form.trainedWordsText),
-      steps: stepsNum !== null && Number.isFinite(stepsNum) ? stepsNum : null,
-      clipSkip: clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null,
+      epochs: epochsNum !== null ? Math.round(epochsNum) : null,
+      steps: stepsNum !== null ? Math.round(stepsNum) : null,
+      clipSkip: clipSkipNum !== null ? Math.round(clipSkipNum) : null,
+      strengthSettings: strengthCheck.settings,
+      usageControl: form.usageControl,
+      requireAuth: form.requireAuth,
+      earlyAccess: eaCheck.config,
       confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
       sampleImageIds,
       samplePostTitle: uploadMode === 'new_model' ? form.modelName.trim() || null : null,
@@ -766,11 +964,18 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   mode={uploadMode}
                   form={form}
                   existingModels={context.existingModels}
+                  modelTypes={
+                    form.modelType && !context.modelTypes.includes(form.modelType)
+                      ? [form.modelType, ...context.modelTypes]
+                      : context.modelTypes
+                  }
+                  modelCategories={context.modelCategories}
                   baseModels={
                     form.baseModel && !context.baseModels.includes(form.baseModel)
                       ? [form.baseModel, ...context.baseModels]
                       : context.baseModels
                   }
+                  baseModelTypes={context.baseModelTypes}
                   attestationRequiredBaseModels={context.attestationRequiredBaseModels}
                   commercialUseOptions={context.commercialUseOptions}
                   disabled={isSubmitting || isLoadingEditDetails}

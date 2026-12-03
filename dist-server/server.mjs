@@ -28245,6 +28245,415 @@ var init_civitaiTrpcClient = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiModelOptions.ts
+function mergeOrderedUnique(primary, extras) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const list of [primary, extras]) {
+    for (const raw of list) {
+      const clean = String(raw || "").trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+async function getLiveCivitaiUploadOptions(apiKey, fetchFn = fetch) {
+  if (liveEnumsCache && Date.now() - liveEnumsCache.fetchedAt < ENUM_CACHE_TTL_MS) {
+    return {
+      modelTypes: liveEnumsCache.modelTypes,
+      baseModels: liveEnumsCache.baseModels,
+      baseModelTypes: liveEnumsCache.baseModelTypes,
+      modelCategories: liveEnumsCache.modelCategories
+    };
+  }
+  let modelTypes = [...CIVITAI_MODEL_TYPES];
+  let baseModels = [...CIVITAI_UPLOAD_BASE_MODELS];
+  let baseModelTypes = [...CIVITAI_BASE_MODEL_TYPES];
+  let modelCategories = CIVITAI_MODEL_CATEGORIES.map((c) => ({ ...c }));
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4e3);
+    const res = await fetchFn("https://civitai.com/api/v1/enums", {
+      headers: { Accept: "application/json" },
+      signal: controller.signal
+    }).finally(() => clearTimeout(timer));
+    if (res.ok) {
+      const json = await res.json();
+      if (Array.isArray(json.ActiveBaseModel) && json.ActiveBaseModel.length > 0) {
+        baseModels = mergeOrderedUnique(CIVITAI_UPLOAD_BASE_MODELS, json.ActiveBaseModel);
+      }
+      if (Array.isArray(json.ModelType) && json.ModelType.length > 0) {
+        modelTypes = mergeOrderedUnique(CIVITAI_MODEL_TYPES, json.ModelType);
+      }
+      if (Array.isArray(json.BaseModelType) && json.BaseModelType.length > 0) {
+        const valid = json.BaseModelType.filter(
+          (t) => BASE_MODEL_TYPE_SET.has(t)
+        );
+        if (valid.length > 0) baseModelTypes = valid;
+      }
+    }
+  } catch {
+  }
+  const cleanKey = (apiKey || "").trim();
+  if (cleanKey) {
+    try {
+      const trpc = new CivitaiTrpcClient(cleanKey, { fetchFn });
+      const raw = await trpc.query("tag.getAll", {
+        entityType: ["Model"],
+        categories: true,
+        limit: 100
+      });
+      const items = Array.isArray(raw?.items) ? raw.items : [];
+      if (items.length > 0) {
+        const byName = /* @__PURE__ */ new Map();
+        for (const item of items) {
+          const name = String(item?.name || "").trim().toLowerCase();
+          if (!name) continue;
+          const id = Number(item?.id);
+          byName.set(name, Number.isInteger(id) && id > 0 ? { id, name } : { name });
+        }
+        const ordered = [];
+        for (const def of CIVITAI_MODEL_CATEGORIES) {
+          const matched = byName.get(def.name);
+          if (matched) {
+            ordered.push(matched);
+            byName.delete(def.name);
+          }
+        }
+        for (const extra of byName.values()) {
+          ordered.push(extra);
+        }
+        if (ordered.length > 0) {
+          modelCategories = ordered;
+        }
+      }
+    } catch {
+    }
+  }
+  liveEnumsCache = {
+    fetchedAt: Date.now(),
+    modelTypes,
+    baseModels,
+    baseModelTypes,
+    modelCategories
+  };
+  return { modelTypes, baseModels, baseModelTypes, modelCategories };
+}
+function normalizeCivitaiModelType(raw) {
+  const s = String(raw || "").trim();
+  return MODEL_TYPE_SET.has(s) ? s : "LORA";
+}
+function normalizeCivitaiCheckpointType(raw) {
+  if (raw === "Trained" || raw === "Merge") return raw;
+  return null;
+}
+function normalizeCivitaiBaseModelType(raw) {
+  const s = String(raw || "").trim();
+  return BASE_MODEL_TYPE_SET.has(s) ? s : null;
+}
+function normalizeCivitaiUsageControl(raw) {
+  return raw === "Generation" ? "Generation" : "Download";
+}
+function normalizeCivitaiAvailability(raw) {
+  return raw === "Private" ? "Private" : "Public";
+}
+function buildCivitaiTagsOnModels(primaryCategory, tags, knownCategories) {
+  const catalog = knownCategories ?? liveEnumsCache?.modelCategories ?? [...CIVITAI_MODEL_CATEGORIES];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const cleanCat = String(primaryCategory || "").trim().toLowerCase();
+  if (cleanCat) {
+    const matched = catalog.find((c) => c.name.toLowerCase() === cleanCat);
+    out.push({
+      ...matched?.id ? { id: matched.id } : {},
+      name: cleanCat,
+      isCategory: true
+    });
+    seen.add(cleanCat);
+  }
+  for (const rawTag of tags) {
+    const clean = String(rawTag || "").trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push({ name: clean });
+  }
+  return out;
+}
+function splitCivitaiTagsAndCategory(rawTagsOnModels) {
+  if (!Array.isArray(rawTagsOnModels)) {
+    return { primaryCategory: "", tags: [] };
+  }
+  let primaryCategory = "";
+  const nonCategoryTags = [];
+  for (const entry of rawTagsOnModels) {
+    const tagObj = entry?.tag ?? entry;
+    const name = String(tagObj?.name ?? "").trim();
+    if (!name) continue;
+    const isCat = Boolean(tagObj?.isCategory || entry?.isCategory);
+    if (isCat && !primaryCategory) {
+      primaryCategory = name.toLowerCase();
+    } else if (!isCat) {
+      nonCategoryTags.push(name);
+    }
+  }
+  if (!primaryCategory && nonCategoryTags.length > 0) {
+    const idx = nonCategoryTags.findIndex((t) => DEFAULT_CATEGORY_NAMES.has(t.toLowerCase()));
+    if (idx >= 0) {
+      primaryCategory = nonCategoryTags[idx].toLowerCase();
+      nonCategoryTags.splice(idx, 1);
+    }
+  }
+  return { primaryCategory, tags: nonCategoryTags };
+}
+function parseOptionalEpochs(raw) {
+  if (raw === void 0 || raw === null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.min(1e5, Math.round(n));
+}
+function parseFiniteNum(raw) {
+  if (raw === void 0 || raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+}
+function normalizeStrengthSettings(raw, onInvalid) {
+  if (!raw || typeof raw !== "object") return null;
+  const strength = parseFiniteNum(raw.strength);
+  const minStrength = parseFiniteNum(raw.minStrength);
+  const maxStrength = parseFiniteNum(raw.maxStrength);
+  if (strength === null && minStrength === null && maxStrength === null) {
+    return null;
+  }
+  if (minStrength !== null && maxStrength !== null && minStrength > maxStrength) {
+    onInvalid("Min recommended strength cannot be greater than max strength.");
+  }
+  return {
+    ...strength !== null ? { strength } : {},
+    ...minStrength !== null ? { minStrength } : {},
+    ...maxStrength !== null ? { maxStrength } : {}
+  };
+}
+function buildCivitaiPaidAccessPayload(raw, usageControl, onInvalid) {
+  if (!raw || !raw.enabled) return null;
+  const timeframeDays = Math.round(Number(raw.timeframeDays));
+  if (!Number.isFinite(timeframeDays) || timeframeDays < 1 || timeframeDays > 30) {
+    onInvalid("Early Access duration must be between 1 and 30 days.");
+  }
+  if (!raw.rightsAffirmed) {
+    onInvalid("Confirm monetization rights affirmation to enable Early Access.");
+  }
+  const terms = {
+    acceptsBlueBuzz: Boolean(raw.acceptsBlueBuzz)
+  };
+  if (usageControl === "Download") {
+    const dlPrice = Number(raw.downloadPrice);
+    if (!Number.isFinite(dlPrice) || dlPrice < 100) {
+      onInvalid("Early Access download price must be at least 100 Buzz.");
+    }
+    terms.download = { price: Math.round(dlPrice) };
+  }
+  if (raw.generationMode === "free") {
+    terms.generation = { free: true };
+  } else {
+    const genPrice = raw.generationPrice !== void 0 && raw.generationPrice !== null && String(raw.generationPrice) !== "" ? Number(raw.generationPrice) : null;
+    if (genPrice !== null && (!Number.isFinite(genPrice) || genPrice < 50)) {
+      onInvalid("Early Access generation price must be at least 50 Buzz (or left blank to match download price).");
+    }
+    if (usageControl === "Generation" && genPrice === null) {
+      onInvalid("Early Access generation price (at least 50 Buzz) is required for generation-only versions.");
+    }
+    const trialLimit = raw.trialLimit !== void 0 && raw.trialLimit !== null && String(raw.trialLimit) !== "" ? Math.max(0, Math.min(1e3, Math.round(Number(raw.trialLimit)))) : void 0;
+    terms.generation = {
+      ...genPrice !== null ? { price: Math.round(genPrice) } : {},
+      ...trialLimit !== void 0 ? { trialLimit } : {}
+    };
+  }
+  return {
+    paidAccess: { timeframeDays, terms },
+    rightsAffirmed: true
+  };
+}
+function parseEarlyAccessFromVersion(rawPaidAccess) {
+  if (!rawPaidAccess || typeof rawPaidAccess !== "object") return null;
+  const pa = rawPaidAccess;
+  const timeframeDays = Number(pa.timeframeDays);
+  if (!Number.isFinite(timeframeDays) || timeframeDays <= 0) return null;
+  const terms = pa.terms ?? {};
+  const isFreeGen = Boolean(terms.generation?.free);
+  const dlPrice = Number(terms.download?.price);
+  const genPrice = Number(terms.generation?.price);
+  const trial = Number(terms.generation?.trialLimit);
+  return {
+    enabled: true,
+    timeframeDays: Math.round(timeframeDays),
+    downloadPrice: Number.isFinite(dlPrice) && dlPrice > 0 ? Math.round(dlPrice) : null,
+    generationMode: isFreeGen ? "free" : "paid",
+    generationPrice: !isFreeGen && Number.isFinite(genPrice) && genPrice > 0 ? Math.round(genPrice) : null,
+    trialLimit: !isFreeGen && Number.isFinite(trial) && trial >= 0 ? Math.round(trial) : null,
+    acceptsBlueBuzz: Boolean(terms.acceptsBlueBuzz),
+    rightsAffirmed: true
+  };
+}
+var CIVITAI_MODEL_TYPES, CIVITAI_MODEL_CATEGORIES, CIVITAI_UPLOAD_BASE_MODELS, CIVITAI_BASE_MODEL_TYPES, CIVITAI_ATTESTATION_BASE_MODELS, CIVITAI_COMMERCIAL_USE_OPTIONS, MODEL_TYPE_SET, BASE_MODEL_TYPE_SET, DEFAULT_CATEGORY_NAMES, ENUM_CACHE_TTL_MS, liveEnumsCache;
+var init_civitaiModelOptions = __esm({
+  "src/server/services/civitai/civitaiModelOptions.ts"() {
+    init_civitaiTrpcClient();
+    CIVITAI_MODEL_TYPES = [
+      "LORA",
+      "LoCon",
+      "DoRA",
+      "Checkpoint",
+      "TextualInversion",
+      "Hypernetwork",
+      "AestheticGradient",
+      "Controlnet",
+      "Upscaler",
+      "MotionModule",
+      "VAE",
+      "TextEncoder",
+      "UNet",
+      "CLIPVision",
+      "Poses",
+      "Wildcards",
+      "Workflows",
+      "ComfyWorkflows",
+      "Detection",
+      "VisionLanguage",
+      "CLIP",
+      "LLM",
+      "Other"
+    ];
+    CIVITAI_MODEL_CATEGORIES = [
+      { name: "character" },
+      { name: "style" },
+      { name: "concept" },
+      { name: "clothing" },
+      { name: "celebrity" },
+      { name: "poses" },
+      { name: "background" },
+      { name: "base model" },
+      { name: "tool" },
+      { name: "buildings" },
+      { name: "vehicle" },
+      { name: "objects" },
+      { name: "animal" },
+      { name: "assets" },
+      { name: "action" }
+    ];
+    CIVITAI_UPLOAD_BASE_MODELS = [
+      "Krea 2",
+      "Krea 2 Turbo",
+      "Flux.1 D",
+      "Flux.1 S",
+      "Flux.1 Krea",
+      "Flux.1 Kontext",
+      "Flux.2 D",
+      "Flux.2 Klein 9B",
+      "Flux.2 Klein 9B-base",
+      "Flux.2 Klein 4B",
+      "Flux.2 Klein 4B-base",
+      "Flux.3",
+      "Flux.3 Klein",
+      "Flux.3 Klein-base",
+      "Flux 3 Video",
+      "SDXL 1.0",
+      "SDXL Lightning",
+      "SDXL Hyper",
+      "Pony",
+      "Pony V7",
+      "Illustrious",
+      "NoobAI",
+      "SD 1.5",
+      "SD 1.5 LCM",
+      "SD 1.5 Hyper",
+      "SD 1.4",
+      "SD 2.0",
+      "SD 2.1",
+      "SD 3.5",
+      "SD 3.5 Large",
+      "SD 3.5 Large Turbo",
+      "SD 3.5 Medium",
+      "Qwen",
+      "Qwen 2",
+      "Qwen 2.1",
+      "Qwen 3",
+      "Wan Video 1.3B t2v",
+      "Wan Video 14B t2v",
+      "Wan Video 14B i2v 480p",
+      "Wan Video 14B i2v 720p",
+      "Wan Video 2.2 TI2V-5B",
+      "Wan Video 2.2 I2V-A14B",
+      "Wan Video 2.2 T2V-A14B",
+      "Wan Video 2.5 T2V",
+      "Wan Video 2.5 I2V",
+      "Wan Image 2.7",
+      "Wan Video 2.7",
+      "Wan Video 3.0",
+      "ZImageTurbo",
+      "ZImageBase",
+      "Chroma",
+      "HiDream",
+      "HiDream-O1",
+      "Hunyuan 1",
+      "Hunyuan Video",
+      "LTXV",
+      "LTXV2",
+      "LTXV 2.3",
+      "LTXV 2.5",
+      "Anima",
+      "AuraFlow",
+      "Boogu",
+      "CogVideoX",
+      "Ernie",
+      "Grok",
+      "HappyHorse",
+      "Ideogram 4.0",
+      "Kolors",
+      "Lens",
+      "Lumina",
+      "MAI",
+      "MageFlow",
+      "MOSS Image",
+      "Ming Image Design 0.1",
+      "Ming Image Design Layer 0.1",
+      "MiniMax H3",
+      "MiniMax H3 Image",
+      "MiniMax Music 3",
+      "Mochi",
+      "Muse Image",
+      "PixArt a",
+      "PixArt E",
+      "Reve",
+      "ACE Audio",
+      "Sonilo",
+      "Upscaler",
+      "Other"
+    ];
+    CIVITAI_BASE_MODEL_TYPES = [
+      "Standard",
+      "Inpainting",
+      "Refiner",
+      "Pix2Pix"
+    ];
+    CIVITAI_ATTESTATION_BASE_MODELS = ["MiniMax H3"];
+    CIVITAI_COMMERCIAL_USE_OPTIONS = [
+      "Image",
+      "RentCivit",
+      "Rent",
+      "Sell",
+      "SellMerge",
+      "None"
+    ];
+    MODEL_TYPE_SET = new Set(CIVITAI_MODEL_TYPES);
+    BASE_MODEL_TYPE_SET = new Set(CIVITAI_BASE_MODEL_TYPES);
+    DEFAULT_CATEGORY_NAMES = new Set(CIVITAI_MODEL_CATEGORIES.map((c) => c.name));
+    ENUM_CACHE_TTL_MS = 60 * 60 * 1e3;
+    liveEnumsCache = null;
+  }
+});
+
 // src/server/services/civitai/civitaiModelDraftsService.ts
 import fs37 from "fs";
 import path35 from "path";
@@ -28432,11 +28841,15 @@ async function getCivitaiModelUploadContext(deps) {
       existingModels = [];
     }
   }
+  const liveOptions = await getLiveCivitaiUploadOptions(apiKey, deps?.fetchFn);
   return {
     hasCivitaiKey,
     localLoras,
     existingModels,
-    baseModels: [...CIVITAI_UPLOAD_BASE_MODELS],
+    modelTypes: liveOptions.modelTypes,
+    modelCategories: liveOptions.modelCategories,
+    baseModels: liveOptions.baseModels,
+    baseModelTypes: liveOptions.baseModelTypes,
     attestationRequiredBaseModels: [...CIVITAI_ATTESTATION_BASE_MODELS],
     commercialUseOptions: [...CIVITAI_COMMERCIAL_USE_OPTIONS]
   };
@@ -28494,7 +28907,6 @@ async function publishOrRescheduleCivitaiModel(req, deps) {
     url: `https://civitai.com/models/${modelId}`
   };
 }
-var CIVITAI_UPLOAD_BASE_MODELS, CIVITAI_ATTESTATION_BASE_MODELS, CIVITAI_COMMERCIAL_USE_OPTIONS;
 var init_civitaiModelDraftsService = __esm({
   "src/server/services/civitai/civitaiModelDraftsService.ts"() {
     init_db();
@@ -28502,29 +28914,7 @@ var init_civitaiModelDraftsService = __esm({
     init_civitaiTrpcClient();
     init_civitaiCreatorModelsService();
     init_civitaiUserProfileService();
-    CIVITAI_UPLOAD_BASE_MODELS = [
-      "Krea 2",
-      "Flux.1 D",
-      "Flux.1 S",
-      "Flux.1 Krea",
-      "SDXL 1.0",
-      "Pony",
-      "Illustrious",
-      "NoobAI",
-      "SD 1.5",
-      "Qwen",
-      "Wan Video 2.1 T2V",
-      "MiniMax H3",
-      "Other"
-    ];
-    CIVITAI_ATTESTATION_BASE_MODELS = ["MiniMax H3"];
-    CIVITAI_COMMERCIAL_USE_OPTIONS = [
-      "Image",
-      "RentCivit",
-      "Rent",
-      "Sell",
-      "None"
-    ];
+    init_civitaiModelOptions();
   }
 });
 
@@ -28890,13 +29280,27 @@ function validateAndNormalizeRequest(raw, deps) {
       `Civitai posts support at most ${CIVITAI_MAX_POST_IMAGES} sample images (${sampleImageIds.length} selected).`
     );
   }
-  const modelType = raw.modelType === "LoCon" || raw.modelType === "DoRA" ? raw.modelType : "LORA";
+  const modelType = normalizeCivitaiModelType(raw.modelType);
+  const checkpointType = modelType === "Checkpoint" ? normalizeCivitaiCheckpointType(raw.checkpointType) : null;
+  const primaryCategory = String(raw.primaryCategory ?? "").trim().toLowerCase() || null;
+  const availability = normalizeCivitaiAvailability(raw.availability);
+  const baseModelType = normalizeCivitaiBaseModelType(raw.baseModelType);
+  const usageControl = normalizeCivitaiUsageControl(raw.usageControl);
+  const requireAuth = raw.requireAuth !== void 0 ? Boolean(raw.requireAuth) : true;
+  const sfwOnly = availability === "Private" ? true : Boolean(raw.sfwOnly);
+  const nsfw = sfwOnly ? false : Boolean(raw.nsfw);
   const commercialUseRaw = Array.isArray(raw.allowCommercialUse) ? raw.allowCommercialUse.filter(
     (v) => ALLOWED_COMMERCIAL_SET.has(String(v))
   ) : ["Image", "RentCivit"];
   const allowCommercialUse = commercialUseRaw.length > 0 ? commercialUseRaw : ["None"];
+  const parsedEpochs = parseOptionalEpochs(raw.epochs);
   const parsedSteps = raw.steps !== void 0 && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0 ? Math.round(Number(raw.steps)) : null;
   const parsedClipSkip = raw.clipSkip !== void 0 && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip)) ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip)))) : null;
+  const throwValidation = (msg) => {
+    throw new CivitaiModelUploadValidationError(msg);
+  };
+  const strengthSettings = normalizeStrengthSettings(raw.strengthSettings, throwValidation);
+  const paidAccessPayload = buildCivitaiPaidAccessPayload(raw.earlyAccess, usageControl, throwValidation);
   return {
     normalized: {
       mode,
@@ -28904,22 +29308,31 @@ function validateAndNormalizeRequest(raw, deps) {
       existingCivitaiModelId,
       modelName: modelName || modelRow.name,
       modelType,
+      checkpointType,
+      primaryCategory,
+      availability,
       modelDescription: sanitizeArticleHtml(raw.modelDescription, { allowTrustedEmbedIframes: false }) || null,
       tags: normalizeStringList(raw.tags, 20),
-      nsfw: Boolean(raw.nsfw),
+      nsfw,
       poi: Boolean(raw.poi),
       minor: Boolean(raw.minor),
-      sfwOnly: Boolean(raw.sfwOnly),
+      sfwOnly,
       allowNoCredit: raw.allowNoCredit !== void 0 ? Boolean(raw.allowNoCredit) : true,
       allowCommercialUse,
       allowDerivatives: raw.allowDerivatives !== void 0 ? Boolean(raw.allowDerivatives) : true,
       allowDifferentLicense: raw.allowDifferentLicense !== void 0 ? Boolean(raw.allowDifferentLicense) : true,
       versionName,
       baseModel,
+      baseModelType,
       versionDescription: raw.versionDescription?.trim() || null,
       trainedWords: normalizeStringList(raw.trainedWords, 30),
+      epochs: parsedEpochs,
       steps: parsedSteps,
       clipSkip: parsedClipSkip,
+      strengthSettings,
+      usageControl,
+      requireAuth,
+      paidAccessPayload,
       confirmBaseModelAttestation,
       sampleImageIds,
       samplePostTitle: raw.samplePostTitle?.trim() || null,
@@ -28994,13 +29407,14 @@ async function executeUploadPipeline(state) {
       setStepStatus(job, "model", "completed", `Reusing draft model #${job.createdModelId}`);
     } else {
       setStepStatus(job, "model", "running", `Creating draft model "${request.modelName}"`);
-      const modelRes = await trpc.mutate("model.upsert", {
+      const modelPayload = {
         name: request.modelName,
         description: request.modelDescription ?? "",
         type: request.modelType,
         uploadType: "Created",
         status: "Draft",
-        tagsOnModels: request.tags.map((name) => ({ name })),
+        availability: request.availability,
+        tagsOnModels: buildCivitaiTagsOnModels(request.primaryCategory, request.tags),
         nsfw: request.nsfw,
         poi: request.poi,
         minor: request.minor,
@@ -29009,7 +29423,11 @@ async function executeUploadPipeline(state) {
         allowCommercialUse: request.allowCommercialUse,
         allowDerivatives: request.allowDerivatives,
         allowDifferentLicense: request.allowDifferentLicense
-      });
+      };
+      if (request.checkpointType) {
+        modelPayload.checkpointType = request.checkpointType;
+      }
+      const modelRes = await trpc.mutate("model.upsert", modelPayload);
       const createdId = Number(modelRes?.id);
       if (!Number.isInteger(createdId) || createdId <= 0) {
         throw new Error("Civitai model.upsert did not return a valid model ID.");
@@ -29033,12 +29451,21 @@ async function executeUploadPipeline(state) {
         baseModel: request.baseModel,
         description: request.versionDescription ?? "",
         trainedWords: request.trainedWords,
-        status: "Draft"
+        status: "Draft",
+        usageControl: request.usageControl,
+        requireAuth: request.requireAuth
       };
+      if (request.baseModelType) versionPayload.baseModelType = request.baseModelType;
+      if (request.epochs !== null) versionPayload.epochs = request.epochs;
       if (request.steps !== null) versionPayload.steps = request.steps;
       if (request.clipSkip !== null) versionPayload.clipSkip = request.clipSkip;
+      if (request.strengthSettings) versionPayload.settings = request.strengthSettings;
+      if (request.paidAccessPayload) {
+        versionPayload.paidAccess = request.paidAccessPayload.paidAccess;
+        versionPayload.rightsAffirmed = request.paidAccessPayload.rightsAffirmed;
+      }
       if (request.confirmBaseModelAttestation) {
-        versionPayload.baseModelAttestation = true;
+        versionPayload.baseModelAttested = true;
       }
       const versionRes = await trpc.mutate("modelVersion.upsert", versionPayload);
       const versionId = Number(versionRes?.id);
@@ -29373,6 +29800,7 @@ var init_civitaiModelUploadService = __esm({
     init_civitaiMcpClient();
     init_civitaiTrpcClient();
     init_civitaiModelDraftsService();
+    init_civitaiModelOptions();
     init_civitaiUserProfileService();
     init_civitaiArticleHtmlPreservation();
     init_civitaiShareStackEligibility();
@@ -29407,10 +29835,6 @@ function normalizeStringList2(items, maxItems) {
     if (out.length >= maxItems) break;
   }
   return out;
-}
-function normalizeModelType(raw) {
-  if (raw === "LoCon" || raw === "DoRA") return raw;
-  return "LORA";
 }
 function normalizeCommercialUse(raw) {
   if (!Array.isArray(raw)) return ["Image", "RentCivit"];
@@ -29480,14 +29904,25 @@ async function getCivitaiModelEditDetails(civitaiModelId, requestedVersionId, de
   const versions = rawVersions.map((v) => {
     const postFromPosts = Array.isArray(v.posts) && v.posts[0]?.id ? Number(v.posts[0].id) : null;
     const postFromImg = Array.isArray(v.images) && v.images[0]?.postId ? Number(v.images[0].postId) : null;
+    const rawSettingsObj = v.settings && typeof v.settings === "object" && !Array.isArray(v.settings) ? v.settings : null;
+    const strength = rawSettingsObj?.strength !== void 0 && rawSettingsObj?.strength !== null && Number.isFinite(Number(rawSettingsObj.strength)) ? Number(rawSettingsObj.strength) : null;
+    const minStrength = rawSettingsObj?.minStrength !== void 0 && rawSettingsObj?.minStrength !== null && Number.isFinite(Number(rawSettingsObj.minStrength)) ? Number(rawSettingsObj.minStrength) : null;
+    const maxStrength = rawSettingsObj?.maxStrength !== void 0 && rawSettingsObj?.maxStrength !== null && Number.isFinite(Number(rawSettingsObj.maxStrength)) ? Number(rawSettingsObj.maxStrength) : null;
     return {
       id: Number(v.id),
       name: String(v.name || "v1.0"),
       baseModel: String(v.baseModel || "Krea 2"),
+      baseModelType: normalizeCivitaiBaseModelType(v.baseModelType),
       description: typeof v.description === "string" ? v.description : "",
       trainedWords: Array.isArray(v.trainedWords) ? v.trainedWords.map((w) => String(w || "").trim()).filter(Boolean) : [],
+      epochs: parseOptionalEpochs(v.epochs),
       steps: v.steps !== void 0 && v.steps !== null && Number.isFinite(Number(v.steps)) ? Number(v.steps) : null,
       clipSkip: v.clipSkip !== void 0 && v.clipSkip !== null && Number.isFinite(Number(v.clipSkip)) ? Number(v.clipSkip) : null,
+      strengthSettings: { strength, minStrength, maxStrength },
+      rawSettings: rawSettingsObj,
+      usageControl: normalizeCivitaiUsageControl(v.usageControl),
+      requireAuth: v.requireAuth !== void 0 ? Boolean(v.requireAuth) : true,
+      earlyAccess: parseEarlyAccessFromVersion(v.paidAccess),
       status: String(v.status || rawModel.status || "Draft"),
       publishedAt: v.publishedAt ? String(v.publishedAt) : null,
       postId: postFromPosts || postFromImg || null
@@ -29522,15 +29957,19 @@ async function getCivitaiModelEditDetails(civitaiModelId, requestedVersionId, de
       };
     }
   }
-  const tags = Array.isArray(rawModel.tagsOnModels) ? rawModel.tagsOnModels.map((t) => String(t?.tag?.name ?? t?.name ?? "").trim()).filter(Boolean) : [];
+  const { primaryCategory, tags } = splitCivitaiTagsAndCategory(rawModel.tagsOnModels);
   const preparedDescription = prepareArticleHtmlForEditor(
     typeof rawModel.description === "string" ? rawModel.description : ""
   );
   const uploadType = typeof rawModel.uploadType === "string" && rawModel.uploadType.trim() ? rawModel.uploadType.trim() : "Created";
+  const normalizedType = normalizeCivitaiModelType(rawModel.type);
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ""),
-    type: normalizeModelType(rawModel.type),
+    type: normalizedType,
+    checkpointType: normalizedType === "Checkpoint" ? normalizeCivitaiCheckpointType(rawModel.checkpointType) : null,
+    primaryCategory,
+    availability: normalizeCivitaiAvailability(rawModel.availability),
     uploadType,
     status: String(rawModel.status || "Draft"),
     description: preparedDescription.editorHtml,
@@ -29582,8 +30021,22 @@ async function updateCivitaiExistingModel(raw, deps) {
       `You can append at most ${MAX_SAMPLE_IMAGES} sample images at once.`
     );
   }
+  const epochs = parseOptionalEpochs(raw.epochs);
   const steps = raw.steps !== void 0 && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0 ? Math.round(Number(raw.steps)) : null;
   const clipSkip = raw.clipSkip !== void 0 && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip)) ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip)))) : null;
+  const modelType = normalizeCivitaiModelType(raw.modelType);
+  const checkpointType = modelType === "Checkpoint" ? normalizeCivitaiCheckpointType(raw.checkpointType) : null;
+  const availability = normalizeCivitaiAvailability(raw.availability);
+  const baseModelType = normalizeCivitaiBaseModelType(raw.baseModelType);
+  const usageControl = normalizeCivitaiUsageControl(raw.usageControl);
+  const requireAuth = raw.requireAuth !== void 0 ? Boolean(raw.requireAuth) : true;
+  const sfwOnly = availability === "Private" ? true : Boolean(raw.sfwOnly);
+  const nsfw = sfwOnly ? false : Boolean(raw.nsfw);
+  const throwValidation = (msg) => {
+    throw new CivitaiModelEditValidationError(msg);
+  };
+  const strengthSettings = normalizeStrengthSettings(raw.strengthSettings, throwValidation);
+  const paidAccessPayload = buildCivitaiPaidAccessPayload(raw.earlyAccess, usageControl, throwValidation);
   const trpc = new CivitaiTrpcClient(apiKey, deps);
   const warnings = [];
   const runMutationStep = async (procedure, payload) => {
@@ -29615,35 +30068,60 @@ async function updateCivitaiExistingModel(raw, deps) {
     "CivitaiModelEdit",
     `Saving model #${modelId} (version #${versionId}, status=${resolvedModelStatus}) \u2014 description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
   );
-  await runMutationStep("model.upsert", {
+  const modelPayload = {
     id: modelId,
     name: modelName,
     description: finalModelDescription,
-    type: normalizeModelType(raw.modelType),
+    type: modelType,
     uploadType,
     status: resolvedModelStatus,
-    tagsOnModels: normalizeStringList2(raw.tags, 20).map((name) => ({ name })),
-    nsfw: Boolean(raw.nsfw),
-    sfwOnly: Boolean(raw.sfwOnly),
+    availability,
+    tagsOnModels: buildCivitaiTagsOnModels(raw.primaryCategory, normalizeStringList2(raw.tags, 20)),
+    nsfw,
+    sfwOnly,
     poi: Boolean(raw.poi),
     minor: Boolean(raw.minor),
     allowNoCredit: raw.allowNoCredit !== void 0 ? Boolean(raw.allowNoCredit) : true,
     allowCommercialUse: normalizeCommercialUse(raw.allowCommercialUse),
     allowDerivatives: raw.allowDerivatives !== void 0 ? Boolean(raw.allowDerivatives) : true,
     allowDifferentLicense: raw.allowDifferentLicense !== void 0 ? Boolean(raw.allowDifferentLicense) : true
-  });
+  };
+  if (checkpointType) {
+    modelPayload.checkpointType = checkpointType;
+  }
+  await runMutationStep("model.upsert", modelPayload);
   const versionPayload = {
     id: versionId,
     modelId,
     name: versionName,
     baseModel,
     description: raw.versionDescription ?? "",
-    trainedWords: normalizeStringList2(raw.trainedWords, 30)
+    trainedWords: normalizeStringList2(raw.trainedWords, 30),
+    usageControl,
+    requireAuth
   };
   if (resolvedVersionStatus) versionPayload.status = resolvedVersionStatus;
+  if (baseModelType) versionPayload.baseModelType = baseModelType;
+  if (epochs !== null) versionPayload.epochs = epochs;
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
-  if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
+  const mergedSettings = {
+    ...raw.rawSettings && typeof raw.rawSettings === "object" ? raw.rawSettings : {}
+  };
+  delete mergedSettings.strength;
+  delete mergedSettings.minStrength;
+  delete mergedSettings.maxStrength;
+  if (strengthSettings) {
+    Object.assign(mergedSettings, strengthSettings);
+  }
+  if (Object.keys(mergedSettings).length > 0) {
+    versionPayload.settings = mergedSettings;
+  }
+  if (paidAccessPayload) {
+    versionPayload.paidAccess = paidAccessPayload.paidAccess;
+    versionPayload.rightsAffirmed = paidAccessPayload.rightsAffirmed;
+  }
+  if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttested = true;
   await runMutationStep("modelVersion.upsert", versionPayload);
   let postId = raw.civitaiPostId && Number.isInteger(Number(raw.civitaiPostId)) && Number(raw.civitaiPostId) > 0 ? Number(raw.civitaiPostId) : null;
   const cleanTitle = typeof raw.samplePostTitle === "string" ? raw.samplePostTitle.trim() : "";
@@ -29773,6 +30251,7 @@ var init_civitaiModelEditService = __esm({
     init_civitaiTrpcClient();
     init_civitaiUserProfileService();
     init_civitaiModelDraftsService();
+    init_civitaiModelOptions();
     init_civitaiArticleHtmlPreservation();
     ALLOWED_COMMERCIAL_SET2 = new Set(CIVITAI_COMMERCIAL_USE_OPTIONS);
     ALLOWED_MODEL_STATUSES = /* @__PURE__ */ new Set([

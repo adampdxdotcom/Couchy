@@ -3,12 +3,65 @@ import type { CivitaiMyUploadModelItem, CivitaiShareUploadMode } from './apiType
 export type CivitaiModelUploadMode = 'new_model' | 'new_version' | 'edit_existing';
 export type CivitaiModelPublishMode = 'draft' | 'schedule' | 'publish';
 
+export type CivitaiModelType =
+  | 'LORA'
+  | 'LoCon'
+  | 'DoRA'
+  | 'Checkpoint'
+  | 'TextualInversion'
+  | 'Hypernetwork'
+  | 'AestheticGradient'
+  | 'Controlnet'
+  | 'Upscaler'
+  | 'MotionModule'
+  | 'VAE'
+  | 'TextEncoder'
+  | 'UNet'
+  | 'CLIPVision'
+  | 'Poses'
+  | 'Wildcards'
+  | 'Workflows'
+  | 'ComfyWorkflows'
+  | 'Detection'
+  | 'VisionLanguage'
+  | 'CLIP'
+  | 'LLM'
+  | 'Other';
+
+export type CivitaiCheckpointType = 'Trained' | 'Merge';
+export type CivitaiBaseModelType = 'Standard' | 'Inpainting' | 'Refiner' | 'Pix2Pix';
+export type CivitaiUsageControl = 'Download' | 'Generation';
+export type CivitaiModelAvailability = 'Public' | 'Private';
+
 export type CivitaiCommercialUseOption =
   | 'None'
   | 'Image'
   | 'RentCivit'
   | 'Rent'
-  | 'Sell';
+  | 'Sell'
+  | 'SellMerge';
+
+export interface CivitaiModelCategoryOption {
+  id?: number;
+  name: string;
+}
+
+export interface CivitaiVersionStrengthSettings {
+  strength?: number | null;
+  minStrength?: number | null;
+  maxStrength?: number | null;
+}
+
+export interface CivitaiEarlyAccessConfig {
+  enabled: boolean;
+  timeframeDays: number;
+  downloadPrice?: number | null;
+  generationMode: 'free' | 'paid';
+  generationPrice?: number | null;
+  trialLimit?: number | null;
+  acceptsBlueBuzz?: boolean;
+  rightsAffirmed?: boolean;
+}
 
 export type CivitaiUploadStepKey =
   | 'model'
@@ -83,7 +136,10 @@ export interface CivitaiModelUploadContextResponse {
   hasCivitaiKey: boolean;
   localLoras: CivitaiLocalLoraUploadCandidate[];
   existingModels: CivitaiMyUploadModelItem[];
+  modelTypes: CivitaiModelType[];
+  modelCategories: CivitaiModelCategoryOption[];
   baseModels: string[];
+  baseModelTypes: CivitaiBaseModelType[];
   attestationRequiredBaseModels: string[];
   commercialUseOptions: CivitaiCommercialUseOption[];
 }
@@ -95,7 +151,10 @@ export interface CivitaiModelUploadRequest {
   existingCivitaiModelId?: number | null;
   /** Required when mode === 'new_model' */
   modelName?: string;
-  modelType?: 'LORA' | 'LoCon' | 'DoRA';
+  modelType?: CivitaiModelType;
+  checkpointType?: CivitaiCheckpointType | null;
+  primaryCategory?: string | null;
+  availability?: CivitaiModelAvailability;
   modelDescription?: string | null;
   tags?: string[];
   nsfw?: boolean;
@@ -109,10 +168,16 @@ export interface CivitaiModelUploadRequest {
   /** Version metadata (required in both new_model and new_version modes) */
   versionName: string;
   baseModel: string;
+  baseModelType?: CivitaiBaseModelType | null;
   versionDescription?: string | null;
   trainedWords?: string[];
+  epochs?: number | null;
   steps?: number | null;
   clipSkip?: number | null;
+  strengthSettings?: CivitaiVersionStrengthSettings | null;
+  usageControl?: CivitaiUsageControl;
+  requireAuth?: boolean;
+  earlyAccess?: CivitaiEarlyAccessConfig | null;
   /** Optional base model training-rights attestation (required for MiniMax H3) */
   confirmBaseModelAttestation?: boolean;
   /** Optional local gallery image IDs (up to 20, ordered cover-first) */
@@ -187,10 +252,18 @@ export interface CivitaiEditableVersionDetails {
   id: number;
   name: string;
   baseModel: string;
+  baseModelType: CivitaiBaseModelType | null;
   description: string;
   trainedWords: string[];
+  epochs: number | null;
   steps: number | null;
   clipSkip: number | null;
+  strengthSettings: CivitaiVersionStrengthSettings;
+  /** Untouched extra settings keys (e.g. turbo/generation) preserved across edits. */
+  rawSettings?: Record<string, unknown> | null;
+  usageControl: CivitaiUsageControl;
+  requireAuth: boolean;
+  earlyAccess: CivitaiEarlyAccessConfig | null;
   status: string;
   publishedAt: string | null;
   postId: number | null;
@@ -199,7 +272,10 @@ export interface CivitaiEditableVersionDetails {
 export interface CivitaiModelEditDetailsResponse {
   civitaiModelId: number;
   name: string;
-  type: 'LORA' | 'LoCon' | 'DoRA';
+  type: CivitaiModelType;
+  checkpointType: CivitaiCheckpointType | null;
+  primaryCategory: string;
+  availability: CivitaiModelAvailability;
   uploadType?: string;
   status: string;
   description: string;
@@ -238,7 +314,10 @@ export interface CivitaiModelUpdateRequest {
   civitaiVersionId: number;
   civitaiPostId?: number | null;
   modelName: string;
-  modelType: 'LORA' | 'LoCon' | 'DoRA';
+  modelType: CivitaiModelType;
+  checkpointType?: CivitaiCheckpointType | null;
+  primaryCategory?: string | null;
+  availability?: CivitaiModelAvailability;
   uploadType?: string;
   modelStatus?: string;
   modelDescription?: string | null;
@@ -255,10 +334,17 @@ export interface CivitaiModelUpdateRequest {
   versionName: string;
   versionStatus?: string;
   baseModel: string;
+  baseModelType?: CivitaiBaseModelType | null;
   versionDescription?: string | null;
   trainedWords?: string[];
+  epochs?: number | null;
   steps?: number | null;
   clipSkip?: number | null;
+  strengthSettings?: CivitaiVersionStrengthSettings | null;
+  rawSettings?: Record<string, unknown> | null;
+  usageControl?: CivitaiUsageControl;
+  requireAuth?: boolean;
+  earlyAccess?: CivitaiEarlyAccessConfig | null;
   confirmBaseModelAttestation?: boolean;
   samplePostTitle?: string | null;
   samplePostDetail?: string | null;

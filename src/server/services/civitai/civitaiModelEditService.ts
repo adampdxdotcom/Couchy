@@ -16,6 +16,19 @@ import {
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
 import {
+  buildCivitaiPaidAccessPayload,
+  buildCivitaiTagsOnModels,
+  normalizeCivitaiAvailability,
+  normalizeCivitaiBaseModelType,
+  normalizeCivitaiCheckpointType,
+  normalizeCivitaiModelType,
+  normalizeCivitaiUsageControl,
+  normalizeStrengthSettings,
+  parseEarlyAccessFromVersion,
+  parseOptionalEpochs,
+  splitCivitaiTagsAndCategory,
+} from './civitaiModelOptions.ts';
+import {
   prepareArticleHtmlForEditor,
   restorePreservedBlocks,
 } from './civitaiArticleHtmlPreservation.ts';
@@ -80,10 +93,7 @@ function normalizeStringList(items: unknown, maxItems: number): string[] {
   return out;
 }
 
-function normalizeModelType(raw: unknown): 'LORA' | 'LoCon' | 'DoRA' {
-  if (raw === 'LoCon' || raw === 'DoRA') return raw;
-  return 'LORA';
-}
+
 
 function normalizeCommercialUse(raw: unknown): CivitaiCommercialUseOption[] {
   if (!Array.isArray(raw)) return ['Image', 'RentCivit'];
@@ -176,14 +186,39 @@ export async function getCivitaiModelEditDetails(
     const postFromPosts = Array.isArray(v.posts) && v.posts[0]?.id ? Number(v.posts[0].id) : null;
     const postFromImg =
       Array.isArray(v.images) && v.images[0]?.postId ? Number(v.images[0].postId) : null;
+    const rawSettingsObj =
+      v.settings && typeof v.settings === 'object' && !Array.isArray(v.settings)
+        ? (v.settings as Record<string, unknown>)
+        : null;
+    const strength =
+      rawSettingsObj?.strength !== undefined &&
+      rawSettingsObj?.strength !== null &&
+      Number.isFinite(Number(rawSettingsObj.strength))
+        ? Number(rawSettingsObj.strength)
+        : null;
+    const minStrength =
+      rawSettingsObj?.minStrength !== undefined &&
+      rawSettingsObj?.minStrength !== null &&
+      Number.isFinite(Number(rawSettingsObj.minStrength))
+        ? Number(rawSettingsObj.minStrength)
+        : null;
+    const maxStrength =
+      rawSettingsObj?.maxStrength !== undefined &&
+      rawSettingsObj?.maxStrength !== null &&
+      Number.isFinite(Number(rawSettingsObj.maxStrength))
+        ? Number(rawSettingsObj.maxStrength)
+        : null;
+
     return {
       id: Number(v.id),
       name: String(v.name || 'v1.0'),
       baseModel: String(v.baseModel || 'Krea 2'),
+      baseModelType: normalizeCivitaiBaseModelType(v.baseModelType),
       description: typeof v.description === 'string' ? v.description : '',
       trainedWords: Array.isArray(v.trainedWords)
         ? v.trainedWords.map((w: any) => String(w || '').trim()).filter(Boolean)
         : [],
+      epochs: parseOptionalEpochs(v.epochs),
       steps: v.steps !== undefined && v.steps !== null && Number.isFinite(Number(v.steps))
         ? Number(v.steps)
         : null,
@@ -191,6 +226,11 @@ export async function getCivitaiModelEditDetails(
         v.clipSkip !== undefined && v.clipSkip !== null && Number.isFinite(Number(v.clipSkip))
           ? Number(v.clipSkip)
           : null,
+      strengthSettings: { strength, minStrength, maxStrength },
+      rawSettings: rawSettingsObj,
+      usageControl: normalizeCivitaiUsageControl(v.usageControl),
+      requireAuth: v.requireAuth !== undefined ? Boolean(v.requireAuth) : true,
+      earlyAccess: parseEarlyAccessFromVersion(v.paidAccess),
       status: String(v.status || rawModel.status || 'Draft'),
       publishedAt: v.publishedAt ? String(v.publishedAt) : null,
       postId: postFromPosts || postFromImg || null,
@@ -239,11 +279,7 @@ export async function getCivitaiModelEditDetails(
     }
   }
 
-  const tags: string[] = Array.isArray(rawModel.tagsOnModels)
-    ? rawModel.tagsOnModels
-        .map((t: any) => String(t?.tag?.name ?? t?.name ?? '').trim())
-        .filter(Boolean)
-    : [];
+  const { primaryCategory, tags } = splitCivitaiTagsAndCategory(rawModel.tagsOnModels);
 
   const preparedDescription = prepareArticleHtmlForEditor(
     typeof rawModel.description === 'string' ? rawModel.description : ''
@@ -253,11 +289,16 @@ export async function getCivitaiModelEditDetails(
     typeof rawModel.uploadType === 'string' && rawModel.uploadType.trim()
       ? rawModel.uploadType.trim()
       : 'Created';
+  const normalizedType = normalizeCivitaiModelType(rawModel.type);
 
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ''),
-    type: normalizeModelType(rawModel.type),
+    type: normalizedType,
+    checkpointType:
+      normalizedType === 'Checkpoint' ? normalizeCivitaiCheckpointType(rawModel.checkpointType) : null,
+    primaryCategory,
+    availability: normalizeCivitaiAvailability(rawModel.availability),
     uploadType,
     status: String(rawModel.status || 'Draft'),
     description: preparedDescription.editorHtml,
@@ -328,6 +369,7 @@ export async function updateCivitaiExistingModel(
     );
   }
 
+  const epochs = parseOptionalEpochs(raw.epochs);
   const steps =
     raw.steps !== undefined && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0
       ? Math.round(Number(raw.steps))
@@ -336,6 +378,22 @@ export async function updateCivitaiExistingModel(
     raw.clipSkip !== undefined && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip))
       ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip))))
       : null;
+
+  const modelType = normalizeCivitaiModelType(raw.modelType);
+  const checkpointType =
+    modelType === 'Checkpoint' ? normalizeCivitaiCheckpointType(raw.checkpointType) : null;
+  const availability = normalizeCivitaiAvailability(raw.availability);
+  const baseModelType = normalizeCivitaiBaseModelType(raw.baseModelType);
+  const usageControl = normalizeCivitaiUsageControl(raw.usageControl);
+  const requireAuth = raw.requireAuth !== undefined ? Boolean(raw.requireAuth) : true;
+  const sfwOnly = availability === 'Private' ? true : Boolean(raw.sfwOnly);
+  const nsfw = sfwOnly ? false : Boolean(raw.nsfw);
+
+  const throwValidation = (msg: string): never => {
+    throw new CivitaiModelEditValidationError(msg);
+  };
+  const strengthSettings = normalizeStrengthSettings(raw.strengthSettings, throwValidation);
+  const paidAccessPayload = buildCivitaiPaidAccessPayload(raw.earlyAccess, usageControl, throwValidation);
 
   const trpc = new CivitaiTrpcClient(apiKey, deps);
   const warnings: string[] = [];
@@ -383,16 +441,17 @@ export async function updateCivitaiExistingModel(
     `Saving model #${modelId} (version #${versionId}, status=${resolvedModelStatus}) — description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
   );
 
-  await runMutationStep('model.upsert', {
+  const modelPayload: Record<string, unknown> = {
     id: modelId,
     name: modelName,
     description: finalModelDescription,
-    type: normalizeModelType(raw.modelType),
+    type: modelType,
     uploadType,
     status: resolvedModelStatus,
-    tagsOnModels: normalizeStringList(raw.tags, 20).map((name) => ({ name })),
-    nsfw: Boolean(raw.nsfw),
-    sfwOnly: Boolean(raw.sfwOnly),
+    availability,
+    tagsOnModels: buildCivitaiTagsOnModels(raw.primaryCategory, normalizeStringList(raw.tags, 20)),
+    nsfw,
+    sfwOnly,
     poi: Boolean(raw.poi),
     minor: Boolean(raw.minor),
     allowNoCredit: raw.allowNoCredit !== undefined ? Boolean(raw.allowNoCredit) : true,
@@ -400,9 +459,13 @@ export async function updateCivitaiExistingModel(
     allowDerivatives: raw.allowDerivatives !== undefined ? Boolean(raw.allowDerivatives) : true,
     allowDifferentLicense:
       raw.allowDifferentLicense !== undefined ? Boolean(raw.allowDifferentLicense) : true,
-  });
+  };
+  if (checkpointType) {
+    modelPayload.checkpointType = checkpointType;
+  }
+  await runMutationStep('model.upsert', modelPayload);
 
-  // 2. Update version metadata
+  // 2. Update version metadata (preserve untouched settings keys like turbo/generation)
   const versionPayload: Record<string, unknown> = {
     id: versionId,
     modelId,
@@ -410,11 +473,33 @@ export async function updateCivitaiExistingModel(
     baseModel,
     description: raw.versionDescription ?? '',
     trainedWords: normalizeStringList(raw.trainedWords, 30),
+    usageControl,
+    requireAuth,
   };
   if (resolvedVersionStatus) versionPayload.status = resolvedVersionStatus;
+  if (baseModelType) versionPayload.baseModelType = baseModelType;
+  if (epochs !== null) versionPayload.epochs = epochs;
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
-  if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
+
+  const mergedSettings: Record<string, unknown> = {
+    ...(raw.rawSettings && typeof raw.rawSettings === 'object' ? raw.rawSettings : {}),
+  };
+  delete mergedSettings.strength;
+  delete mergedSettings.minStrength;
+  delete mergedSettings.maxStrength;
+  if (strengthSettings) {
+    Object.assign(mergedSettings, strengthSettings);
+  }
+  if (Object.keys(mergedSettings).length > 0) {
+    versionPayload.settings = mergedSettings;
+  }
+
+  if (paidAccessPayload) {
+    versionPayload.paidAccess = paidAccessPayload.paidAccess;
+    versionPayload.rightsAffirmed = paidAccessPayload.rightsAffirmed;
+  }
+  if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttested = true;
   await runMutationStep('modelVersion.upsert', versionPayload);
 
   // 3. Update existing post title/content (only fields explicitly provided) and/or append images

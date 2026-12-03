@@ -200,9 +200,16 @@ describe('Civitai model upload security & context helpers', () => {
 
     const uploadCtx = await getCivitaiModelUploadContext({
       apiKey: 'test-key',
+      fetchFn: mockFetch,
       allowedModelRoots: [modelsRootDir],
       listExistingModelsFn: async () => [],
     });
+
+    assert.ok(uploadCtx.modelTypes.includes('Checkpoint'));
+    assert.ok(uploadCtx.modelTypes.includes('LORA'));
+    assert.ok(uploadCtx.modelCategories.some((c) => c.name === 'character'));
+    assert.ok(uploadCtx.baseModels.includes('Wan Video 2.2 T2V-A14B'));
+    assert.deepEqual(uploadCtx.baseModelTypes, ['Standard', 'Inpainting', 'Refiner', 'Pix2Pix']);
 
     const aria = uploadCtx.localLoras.find((l) => l.modelId === validLocalModelId);
     assert.ok(aria);
@@ -351,11 +358,29 @@ describe('Civitai 5-step model & version upload job pipeline', () => {
         mode: 'new_model',
         localModelId: validLocalModelId,
         modelName: 'Aria — Krea 2 Character',
+        modelType: 'LORA',
+        primaryCategory: 'character',
+        availability: 'Public',
         modelDescription: 'High fidelity character LoRA.',
         tags: ['character', 'krea2'],
         versionName: 'v1.0',
         baseModel: 'Krea 2',
+        baseModelType: 'Standard',
         trainedWords: ['aria_krea'],
+        epochs: 12,
+        steps: 2400,
+        clipSkip: 2,
+        strengthSettings: { strength: 0.9, minStrength: 0.5, maxStrength: 1.2 },
+        usageControl: 'Download',
+        requireAuth: false,
+        earlyAccess: {
+          enabled: true,
+          timeframeDays: 5,
+          downloadPrice: 300,
+          generationMode: 'free',
+          acceptsBlueBuzz: true,
+          rightsAffirmed: true,
+        },
         sampleImageIds: [sampleImageId],
         publishMode: 'schedule',
         scheduledAt: futureIso,
@@ -378,6 +403,39 @@ describe('Civitai 5-step model & version upload job pipeline', () => {
     assert.equal(finalJob.result?.civitaiModelId, 9100);
     assert.equal(finalJob.result?.civitaiVersionId, 9200);
     assert.equal(finalJob.result?.civitaiPostId, 9400);
+
+    // Verify model.upsert received category tag (deduplicated against tags) and availability
+    const modelCall = calls.find((c) => c.url.endsWith('/api/trpc/model.upsert'));
+    assert.ok(modelCall);
+    assert.equal(modelCall.body.json.availability, 'Public');
+    assert.deepEqual(modelCall.body.json.tagsOnModels, [
+      { name: 'character', isCategory: true },
+      { name: 'krea2' },
+    ]);
+
+    // Verify modelVersion.upsert received epochs, baseModelType, strength settings, usage controls & early access
+    const versionCall = calls.find((c) => c.url.endsWith('/api/trpc/modelVersion.upsert'));
+    assert.ok(versionCall);
+    assert.equal(versionCall.body.json.epochs, 12);
+    assert.equal(versionCall.body.json.steps, 2400);
+    assert.equal(versionCall.body.json.clipSkip, 2);
+    assert.equal(versionCall.body.json.baseModelType, 'Standard');
+    assert.deepEqual(versionCall.body.json.settings, {
+      strength: 0.9,
+      minStrength: 0.5,
+      maxStrength: 1.2,
+    });
+    assert.equal(versionCall.body.json.usageControl, 'Download');
+    assert.equal(versionCall.body.json.requireAuth, false);
+    assert.deepEqual(versionCall.body.json.paidAccess, {
+      timeframeDays: 5,
+      terms: {
+        download: { price: 300 },
+        generation: { free: true },
+        acceptsBlueBuzz: true,
+      },
+    });
+    assert.equal(versionCall.body.json.rightsAffirmed, true);
 
     // Verify modelFile.create received a valid HTTPS URL (falling back from B2's protocol-less Location)
     const fileCreateCall = calls.find((c) => c.url.endsWith('/api/trpc/modelFile.create'));
@@ -622,6 +680,23 @@ describe('Civitai 5-step model & version upload job pipeline', () => {
           { apiKey: 'test-key', allowedModelRoots: [modelsRootDir] }
         ),
       /configured model folders/i
+    );
+
+    assert.throws(
+      () =>
+        startCivitaiModelUploadJob(
+          {
+            mode: 'new_model',
+            localModelId: validLocalModelId,
+            modelName: 'Invalid Strength Range',
+            versionName: 'v1.0',
+            baseModel: 'Krea 2',
+            strengthSettings: { minStrength: 1.5, maxStrength: 0.5 },
+            publishMode: 'draft',
+          },
+          { apiKey: 'test-key', allowedModelRoots: [modelsRootDir] }
+        ),
+      /Min recommended strength/i
     );
 
     await assert.rejects(

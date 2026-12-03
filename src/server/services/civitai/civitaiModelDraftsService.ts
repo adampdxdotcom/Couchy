@@ -14,31 +14,18 @@ import type {
   CivitaiPublishActionRequest,
 } from '../../../shared/civitaiUploadTypes.ts';
 
-export const CIVITAI_UPLOAD_BASE_MODELS: readonly string[] = [
-  'Krea 2',
-  'Flux.1 D',
-  'Flux.1 S',
-  'Flux.1 Krea',
-  'SDXL 1.0',
-  'Pony',
-  'Illustrious',
-  'NoobAI',
-  'SD 1.5',
-  'Qwen',
-  'Wan Video 2.1 T2V',
-  'MiniMax H3',
-  'Other',
-];
+import {
+  CIVITAI_ATTESTATION_BASE_MODELS,
+  CIVITAI_COMMERCIAL_USE_OPTIONS,
+  CIVITAI_UPLOAD_BASE_MODELS,
+  getLiveCivitaiUploadOptions,
+} from './civitaiModelOptions.ts';
 
-export const CIVITAI_ATTESTATION_BASE_MODELS: readonly string[] = ['MiniMax H3'];
-
-export const CIVITAI_COMMERCIAL_USE_OPTIONS: readonly CivitaiCommercialUseOption[] = [
-  'Image',
-  'RentCivit',
-  'Rent',
-  'Sell',
-  'None',
-];
+export {
+  CIVITAI_ATTESTATION_BASE_MODELS,
+  CIVITAI_COMMERCIAL_USE_OPTIONS,
+  CIVITAI_UPLOAD_BASE_MODELS,
+};
 
 export interface CivitaiDraftsServiceDeps extends CivitaiTrpcClientDeps {
   apiKey?: string;
@@ -331,11 +318,16 @@ export async function getCivitaiModelUploadContext(
     }
   }
 
+  const liveOptions = await getLiveCivitaiUploadOptions(apiKey, deps?.fetchFn);
+
   return {
     hasCivitaiKey,
     localLoras,
     existingModels,
-    baseModels: [...CIVITAI_UPLOAD_BASE_MODELS],
+    modelTypes: liveOptions.modelTypes,
+    modelCategories: liveOptions.modelCategories,
+    baseModels: liveOptions.baseModels,
+    baseModelTypes: liveOptions.baseModelTypes,
     attestationRequiredBaseModels: [...CIVITAI_ATTESTATION_BASE_MODELS],
     commercialUseOptions: [...CIVITAI_COMMERCIAL_USE_OPTIONS],
   };

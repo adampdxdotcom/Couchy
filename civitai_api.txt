@@ -45,6 +45,35 @@ If you want to link users to the right web page, you can probe:
 
 If it redirects or returns 404/403/451, fall back to `https://civitai.red`.
 
+1.1 Live Enum & Category Discovery (No Hardcoding Needed)
+---------------------------------------------------------
+Before building upload forms, don't hardcode stale lists of base models or
+model types — Civitai exposes an unauthenticated public endpoint with its exact
+live canonical arrays:
+
+  GET https://civitai.com/api/v1/enums
+
+It returns JSON containing:
+  - `ModelType`       -> all 23 model types (`LORA`, `LoCon`, `DoRA`, `Checkpoint`,
+                         `TextualInversion`, `Controlnet`, `VAE`, `Upscaler`,
+                         `Workflows`, `ComfyWorkflows`, `Wildcards`, etc.)
+  - `ActiveBaseModel` -> all 80+ currently active base models (`Krea 2`,
+                         `Flux.1 D/S/Krea/Kontext`, `Flux.2`, `Wan Video 2.2/2.5/3.0`,
+                         `ZImageTurbo`, `Qwen`, `Illustrious`, `NoobAI`, `Pony`, etc.)
+  - `BaseModel`       -> active + legacy/deprecated base models
+  - `BaseModelType`   -> `["Standard", "Inpainting", "Refiner", "Pix2Pix"]`
+  - `ModelFileType`   -> `["Model", "Training Data", "VAE", "Config", ...]`
+
+For official **Primary Model Categories** (`character`, `style`, `concept`,
+`clothing`, `poses`, `celebrity`, `background`, `base model`, etc.), query
+authenticated tRPC `tag.getAll`:
+
+  GET /api/trpc/tag.getAll?input={"json":{"entityType":["Model"],"categories":true,"limit":100}}
+
+Note: Calling `tag.getAll` *without* a Bearer token returns HTTP 401
+(`"Please use the public API instead"`), so always include your API key and
+cache the result (e.g. 1 hour TTL) with a static fallback list.
+
 
 --------------------------------------------------------------------------------
 2. THE MENTAL MODEL: MODEL POST vs. VERSION vs. SAMPLE IMAGE POST
@@ -328,24 +357,34 @@ Endpoint: POST /api/trpc/model.upsert
     "json": {
       "name": "My Character LoRA",
       "description": "<p>Recommended weight: 0.8 - 1.0</p>",
-      "type": "LORA",                 // "LORA" | "LoCon" | "DoRA"
+      "type": "LORA",                 // Any ModelType from /api/v1/enums
+      "checkpointType": "Trained",    // Optional: "Trained" | "Merge" (only when type="Checkpoint")
       "uploadType": "Created",
       "status": "Draft",
-      "tagsOnModels": [{ "name": "character" }],
+      "availability": "Public",       // "Public" | "Private" (Private requires sfwOnly=true!)
+      "tagsOnModels": [
+        { "id": 5193, "name": "character", "isCategory": true },  // Primary category
+        { "name": "portrait" }                                    // Freeform tags
+      ],
       "nsfw": false,
       "poi": false,
       "minor": false,
       "sfwOnly": false,
       "allowNoCredit": true,
-      "allowCommercialUse": ["Image", "RentCivit", "Rent", "Sell"],
+      "allowCommercialUse": ["Image", "RentCivit", "Rent", "Sell", "SellMerge"],
       "allowDerivatives": true,
       "allowDifferentLicense": true
     }
   }
 
-Note on `allowCommercialUse`:
-  Valid values include `"Image"`, `"RentCivit"`, `"Rent"`, `"Sell"`, or
-  `["None"]` if commercial use is disallowed.
+Notes on `model.upsert` fields:
+  - **Primary Category**: Civitai stores the primary category inside
+    `tagsOnModels` with `isCategory: true` (and its tag `id` if fetched from
+    `tag.getAll`). Deduplicate it against your freeform tags.
+  - **`allowCommercialUse`**: Valid values are `"Image"`, `"RentCivit"`,
+    `"Rent"`, `"Sell"`, `"SellMerge"`, or `["None"]` if commercial use is off.
+  - **`availability: "Private"`**: Civitai enforces that Private models must
+    also set `"sfwOnly": true` (and `"nsfw": false`).
 
 Response gives you `{ id: modelId }`.
 
@@ -359,18 +398,47 @@ Endpoint: POST /api/trpc/modelVersion.upsert
       "modelId": 123456,
       "name": "v1.0",
       "baseModel": "Flux.1 D",
+      "baseModelType": "Standard",    // optional: "Standard" | "Inpainting" | "Refiner" | "Pix2Pix"
       "description": "<p>Initial release notes</p>",
       "trainedWords": ["mytriggerword"],
       "status": "Draft",
+      "epochs": 10,                   // optional (0..100000)
       "steps": 2400,                  // optional
-      "clipSkip": 2                   // optional
+      "clipSkip": 2,                  // optional (1..12; mainly SD1.x / SDXL)
+      "settings": {                   // optional recommended LoRA strength settings
+        "strength": 0.9,
+        "minStrength": 0.5,
+        "maxStrength": 1.2
+      },
+      "usageControl": "Download",     // "Download" (download + gen) | "Generation" (on-site gen only)
+      "requireAuth": true,            // require login to download (defaults true)
+      "baseModelAttested": true       // required for models like "MiniMax H3"
     }
   }
 
-Note on `baseModelAttestation`:
-  Certain newer base models (for example, `MiniMax H3`) require passing
-  `"baseModelAttestation": true` to confirm you have the right to distribute
-  weights trained on that base model.
+Notes on `modelVersion.upsert` fields:
+  - **`baseModelAttested`** (NOT `baseModelAttestation`): Base models whose
+    licensor requires training-rights confirmation (such as `MiniMax H3`)
+    expect `"baseModelAttested": true` on `modelVersion.upsert`.
+  - **Recommended Strength (`settings`)**: `minStrength` must be `<= maxStrength`.
+    When editing an existing version, preserve any other keys already inside
+    `version.settings` (such as `turbo` or `generation`) so you don't wipe them.
+  - **Early Access / Paid Access (`paidAccess` + `rightsAffirmed`)**:
+    Civitai's current Early Access write schema replaces the older
+    `earlyAccessConfig` object with `paidAccess` plus `"rightsAffirmed": true`:
+
+      "paidAccess": {
+        "timeframeDays": 7,                   // 1..30 days (0 clears gate)
+        "terms": {
+          "download": { "price": 500 },       // min 100 Buzz (omit if Generation-only)
+          "generation": { "free": true },     // OR { "price": 100, "trialLimit": 5 } (min 50 Buzz)
+          "acceptsBlueBuzz": true
+        }
+      },
+      "rightsAffirmed": true
+
+    Only send `paidAccess` when you actually intend to configure monetization;
+    omit it entirely for standard free releases.
 
 Response gives you `{ id: versionId }`.
 
@@ -570,9 +638,14 @@ Returns `{ items: [...] }` where each item includes `id`, `name`, `status`,
 6.2 Loading Editable Model, Version & Post Details
 --------------------------------------------------
 1. Fetch the model:
-     GET /api/trpc/model.getById?input={"json":{"id":123456}}
-   This gives you the model's `status`, `uploadType`, `description`, `tagsOnModels`,
-   content/license flags, and `modelVersions`.
+     GET /api/trpc/model.getById?input={"json":{"id":123456,"forEditor":true}}
+   This gives you the model's `status`, `uploadType`, `availability`,
+   `description`, `tagsOnModels` (including which tag has `isCategory: true`),
+   content/license flags, and `modelVersions` (including `epochs`, `settings`,
+   `usageControl`, `requireAuth`, and `paidAccess`).
+   Tip: Passing `"forEditor": true` ensures owners receive the stored `.red`
+   name/description rather than a separate `.com` SFW face (`sfwName` /
+   `sfwDescription`).
 
 2. Discover the linked Sample Post ID (`postId`):
    Sometimes `model.getById` doesn't include `postId` on the version object.
@@ -725,6 +798,7 @@ AUTH HEADER (all 4 surfaces)
   Authorization: Bearer <CIVITAI_API_KEY>
 
 REST v1 (Read-Only)
+  GET  https://civitai.com/api/v1/enums             (live ModelType, ActiveBaseModel, BaseModelType)
   GET  https://civitai.com/api/v1/models/:id        (fallback: civitai.red)
   GET  https://civitai.com/api/v1/models
   GET  https://civitai.com/api/v1/images
@@ -741,6 +815,7 @@ MULTIPART WEIGHTS UPLOAD (S3 / Backblaze B2)
   POST https://civitai.com/api/upload/abort         (cleanup on failure)
 
 INTERNAL tRPC (GET = query, POST = mutation)
+  Tags:      tag.getAll (auth required; entityType=["Model"], categories=true)
   Models:    model.getMyDraftModels | model.getById | model.upsert | model.publish
   Versions:  modelVersion.getById   | modelVersion.upsert | modelVersion.publish
   Files:     modelFile.create
@@ -748,7 +823,7 @@ INTERNAL tRPC (GET = query, POST = mutation)
   Articles:  article.getMyDraftArticles | article.getInfinite
              article.getById        | article.upsert
 
-TOP 10 GOTCHAS SUMMARY
+TOP 12 GOTCHAS SUMMARY
   1. Always send `meta: { values: { publishedAt: ["Date"] } }` with ISO dates.
   2. Parse bracketed JSON strings inside `error.json.message` for real Zod errors.
   3. MCP responses may be either JSON or SSE (`data: ...`), and results may be
@@ -766,3 +841,8 @@ TOP 10 GOTCHAS SUMMARY
  10. Preserve unknown Civitai TipTap embeds with placeholders when round-tripping
      model descriptions or articles, and pass `false` as the 2nd arg to TipTap
      v3's `editor.setEditable(!disabled, false)`.
+ 11. Base-model attestation uses `baseModelAttested: true` (not `baseModelAttestation`),
+     and `availability: "Private"` requires `sfwOnly: true`.
+ 12. Fetch `/api/v1/enums` + authenticated `tag.getAll` (`categories: true`) for
+     always-fresh base models, model types, and category IDs — and preserve
+     untouched keys inside `version.settings` (like `turbo`) on edits.

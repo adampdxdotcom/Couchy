@@ -19,16 +19,33 @@ import {
   CIVITAI_COMMERCIAL_USE_OPTIONS,
   resolveConfinedLocalModelPath,
 } from './civitaiModelDraftsService.ts';
+import {
+  buildCivitaiPaidAccessPayload,
+  buildCivitaiTagsOnModels,
+  normalizeCivitaiAvailability,
+  normalizeCivitaiBaseModelType,
+  normalizeCivitaiCheckpointType,
+  normalizeCivitaiModelType,
+  normalizeCivitaiUsageControl,
+  normalizeStrengthSettings,
+  parseOptionalEpochs,
+} from './civitaiModelOptions.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { sanitizeArticleHtml } from './civitaiArticleHtmlPreservation.ts';
 import { CIVITAI_MAX_POST_IMAGES } from './civitaiShareStackEligibility.ts';
 import type { CivitaiShareUploadMode } from '../../../shared/apiTypes.ts';
 import type {
+  CivitaiBaseModelType,
+  CivitaiCheckpointType,
   CivitaiCommercialUseOption,
+  CivitaiModelAvailability,
+  CivitaiModelType,
   CivitaiModelUploadJob,
   CivitaiModelUploadRequest,
   CivitaiUploadStepKey,
   CivitaiUploadStepState,
+  CivitaiUsageControl,
+  CivitaiVersionStrengthSettings,
 } from '../../../shared/civitaiUploadTypes.ts';
 
 export class CivitaiModelUploadValidationError extends Error {
@@ -67,7 +84,10 @@ interface NormalizedUploadRequest {
   localModelId: number;
   existingCivitaiModelId: number | null;
   modelName: string;
-  modelType: 'LORA' | 'LoCon' | 'DoRA';
+  modelType: CivitaiModelType;
+  checkpointType: CivitaiCheckpointType | null;
+  primaryCategory: string | null;
+  availability: CivitaiModelAvailability;
   modelDescription: string | null;
   tags: string[];
   nsfw: boolean;
@@ -80,10 +100,16 @@ interface NormalizedUploadRequest {
   allowDifferentLicense: boolean;
   versionName: string;
   baseModel: string;
+  baseModelType: CivitaiBaseModelType | null;
   versionDescription: string | null;
   trainedWords: string[];
+  epochs: number | null;
   steps: number | null;
   clipSkip: number | null;
+  strengthSettings: CivitaiVersionStrengthSettings | null;
+  usageControl: CivitaiUsageControl;
+  requireAuth: boolean;
+  paidAccessPayload: ReturnType<typeof buildCivitaiPaidAccessPayload>;
   confirmBaseModelAttestation: boolean;
   sampleImageIds: number[];
   samplePostTitle: string | null;
@@ -309,8 +335,18 @@ function validateAndNormalizeRequest(
     );
   }
 
-  const modelType: 'LORA' | 'LoCon' | 'DoRA' =
-    raw.modelType === 'LoCon' || raw.modelType === 'DoRA' ? raw.modelType : 'LORA';
+  const modelType = normalizeCivitaiModelType(raw.modelType);
+  const checkpointType =
+    modelType === 'Checkpoint' ? normalizeCivitaiCheckpointType(raw.checkpointType) : null;
+  const primaryCategory = String(raw.primaryCategory ?? '').trim().toLowerCase() || null;
+  const availability = normalizeCivitaiAvailability(raw.availability);
+  const baseModelType = normalizeCivitaiBaseModelType(raw.baseModelType);
+  const usageControl = normalizeCivitaiUsageControl(raw.usageControl);
+  const requireAuth = raw.requireAuth !== undefined ? Boolean(raw.requireAuth) : true;
+
+  // Civitai enforces that Private models must be SFW-only
+  const sfwOnly = availability === 'Private' ? true : Boolean(raw.sfwOnly);
+  const nsfw = sfwOnly ? false : Boolean(raw.nsfw);
 
   const commercialUseRaw: CivitaiCommercialUseOption[] = Array.isArray(raw.allowCommercialUse)
     ? raw.allowCommercialUse.filter((v): v is CivitaiCommercialUseOption =>
@@ -320,6 +356,7 @@ function validateAndNormalizeRequest(
   const allowCommercialUse: CivitaiCommercialUseOption[] =
     commercialUseRaw.length > 0 ? commercialUseRaw : ['None'];
 
+  const parsedEpochs = parseOptionalEpochs(raw.epochs);
   const parsedSteps =
     raw.steps !== undefined && raw.steps !== null && Number.isFinite(Number(raw.steps)) && Number(raw.steps) > 0
       ? Math.round(Number(raw.steps))
@@ -329,6 +366,12 @@ function validateAndNormalizeRequest(
       ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip))))
       : null;
 
+  const throwValidation = (msg: string): never => {
+    throw new CivitaiModelUploadValidationError(msg);
+  };
+  const strengthSettings = normalizeStrengthSettings(raw.strengthSettings, throwValidation);
+  const paidAccessPayload = buildCivitaiPaidAccessPayload(raw.earlyAccess, usageControl, throwValidation);
+
   return {
     normalized: {
       mode,
@@ -336,12 +379,15 @@ function validateAndNormalizeRequest(
       existingCivitaiModelId,
       modelName: modelName || modelRow.name,
       modelType,
+      checkpointType,
+      primaryCategory,
+      availability,
       modelDescription: sanitizeArticleHtml(raw.modelDescription, { allowTrustedEmbedIframes: false }) || null,
       tags: normalizeStringList(raw.tags, 20),
-      nsfw: Boolean(raw.nsfw),
+      nsfw,
       poi: Boolean(raw.poi),
       minor: Boolean(raw.minor),
-      sfwOnly: Boolean(raw.sfwOnly),
+      sfwOnly,
       allowNoCredit: raw.allowNoCredit !== undefined ? Boolean(raw.allowNoCredit) : true,
       allowCommercialUse,
       allowDerivatives: raw.allowDerivatives !== undefined ? Boolean(raw.allowDerivatives) : true,
@@ -349,10 +395,16 @@ function validateAndNormalizeRequest(
         raw.allowDifferentLicense !== undefined ? Boolean(raw.allowDifferentLicense) : true,
       versionName,
       baseModel,
+      baseModelType,
       versionDescription: raw.versionDescription?.trim() || null,
       trainedWords: normalizeStringList(raw.trainedWords, 30),
+      epochs: parsedEpochs,
       steps: parsedSteps,
       clipSkip: parsedClipSkip,
+      strengthSettings,
+      usageControl,
+      requireAuth,
+      paidAccessPayload,
       confirmBaseModelAttestation,
       sampleImageIds,
       samplePostTitle: raw.samplePostTitle?.trim() || null,
@@ -451,13 +503,14 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
       setStepStatus(job, 'model', 'completed', `Reusing draft model #${job.createdModelId}`);
     } else {
       setStepStatus(job, 'model', 'running', `Creating draft model "${request.modelName}"`);
-      const modelRes = await trpc.mutate<{ id?: number }>('model.upsert', {
+      const modelPayload: Record<string, unknown> = {
         name: request.modelName,
         description: request.modelDescription ?? '',
         type: request.modelType,
         uploadType: 'Created',
         status: 'Draft',
-        tagsOnModels: request.tags.map((name) => ({ name })),
+        availability: request.availability,
+        tagsOnModels: buildCivitaiTagsOnModels(request.primaryCategory, request.tags),
         nsfw: request.nsfw,
         poi: request.poi,
         minor: request.minor,
@@ -466,7 +519,12 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
         allowCommercialUse: request.allowCommercialUse,
         allowDerivatives: request.allowDerivatives,
         allowDifferentLicense: request.allowDifferentLicense,
-      });
+      };
+      if (request.checkpointType) {
+        modelPayload.checkpointType = request.checkpointType;
+      }
+
+      const modelRes = await trpc.mutate<{ id?: number }>('model.upsert', modelPayload);
       const createdId = Number(modelRes?.id);
       if (!Number.isInteger(createdId) || createdId <= 0) {
         throw new Error('Civitai model.upsert did not return a valid model ID.');
@@ -493,11 +551,20 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
         description: request.versionDescription ?? '',
         trainedWords: request.trainedWords,
         status: 'Draft',
+        usageControl: request.usageControl,
+        requireAuth: request.requireAuth,
       };
+      if (request.baseModelType) versionPayload.baseModelType = request.baseModelType;
+      if (request.epochs !== null) versionPayload.epochs = request.epochs;
       if (request.steps !== null) versionPayload.steps = request.steps;
       if (request.clipSkip !== null) versionPayload.clipSkip = request.clipSkip;
+      if (request.strengthSettings) versionPayload.settings = request.strengthSettings;
+      if (request.paidAccessPayload) {
+        versionPayload.paidAccess = request.paidAccessPayload.paidAccess;
+        versionPayload.rightsAffirmed = request.paidAccessPayload.rightsAffirmed;
+      }
       if (request.confirmBaseModelAttestation) {
-        versionPayload.baseModelAttestation = true;
+        versionPayload.baseModelAttested = true;
       }
 
       const versionRes = await trpc.mutate<{ id?: number }>('modelVersion.upsert', versionPayload);

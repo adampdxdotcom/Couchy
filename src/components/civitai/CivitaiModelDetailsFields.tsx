@@ -2,14 +2,24 @@ import React from 'react';
 import { ShieldAlert } from 'lucide-react';
 import type { CivitaiMyUploadModelItem } from '../../shared/apiTypes.ts';
 import type {
+  CivitaiBaseModelType,
+  CivitaiCheckpointType,
   CivitaiCommercialUseOption,
+  CivitaiModelCategoryOption,
+  CivitaiModelType,
   CivitaiModelUploadMode,
 } from '../../shared/civitaiUploadTypes.ts';
+import {
+  CivitaiUsageAccessFields,
+  type CivitaiUsageAccessFieldsState,
+} from './CivitaiUsageAccessFields.tsx';
 
-export interface CivitaiUploadFormFieldsState {
+export interface CivitaiUploadFormFieldsState extends CivitaiUsageAccessFieldsState {
   existingCivitaiModelId: string;
   modelName: string;
-  modelType: 'LORA' | 'LoCon' | 'DoRA';
+  modelType: CivitaiModelType;
+  checkpointType: CivitaiCheckpointType | '';
+  primaryCategory: string;
   modelDescription: string;
   tagsText: string;
   nsfw: boolean;
@@ -22,10 +32,15 @@ export interface CivitaiUploadFormFieldsState {
   allowDifferentLicense: boolean;
   versionName: string;
   baseModel: string;
+  baseModelType: CivitaiBaseModelType | '';
   versionDescription: string;
   trainedWordsText: string;
+  epochsText: string;
   stepsText: string;
   clipSkipText: string;
+  strengthText: string;
+  minStrengthText: string;
+  maxStrengthText: string;
   confirmBaseModelAttestation: boolean;
 }
 
@@ -33,7 +48,10 @@ interface CivitaiModelDetailsFieldsProps {
   mode: CivitaiModelUploadMode;
   form: CivitaiUploadFormFieldsState;
   existingModels: CivitaiMyUploadModelItem[];
+  modelTypes: CivitaiModelType[];
+  modelCategories: CivitaiModelCategoryOption[];
   baseModels: string[];
+  baseModelTypes: CivitaiBaseModelType[];
   attestationRequiredBaseModels: string[];
   commercialUseOptions: CivitaiCommercialUseOption[];
   disabled?: boolean;
@@ -45,18 +63,61 @@ const COMMERCIAL_USE_LABELS: Record<CivitaiCommercialUseOption, string> = {
   Image: 'Sell generated images',
   RentCivit: 'Use on Civitai gen',
   Rent: 'Use on gen services',
-  Sell: 'Sell model or merges',
+  Sell: 'Sell model',
+  SellMerge: 'Sell merges',
 };
 
+const MODEL_TYPE_LABELS: Partial<Record<CivitaiModelType, string>> = {
+  LORA: 'LoRA',
+  LoCon: 'LyCORIS / LoCon',
+  DoRA: 'DoRA',
+  Checkpoint: 'Checkpoint',
+  TextualInversion: 'Embedding (Textual Inversion)',
+  Hypernetwork: 'Hypernetwork',
+  AestheticGradient: 'Aesthetic Gradient',
+  Controlnet: 'ControlNet',
+  Upscaler: 'Upscaler',
+  MotionModule: 'Motion Module',
+  VAE: 'VAE',
+  TextEncoder: 'Text Encoder',
+  UNet: 'UNet',
+  CLIPVision: 'CLIP Vision',
+  Poses: 'Poses',
+  Wildcards: 'Wildcards',
+  Workflows: 'Workflows',
+  ComfyWorkflows: 'ComfyUI Workflows',
+  Detection: 'Detection',
+  VisionLanguage: 'Vision Language',
+  CLIP: 'CLIP',
+  LLM: 'LLM',
+  Other: 'Other',
+};
+
+function formatCategoryLabel(name: string): string {
+  return name.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/** Allows signed decimals (e.g. -1, 0.8, 1.25) while typing into strength inputs. */
+function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.-]/g, '');
+  const sign = cleaned.startsWith('-') ? '-' : '';
+  const body = cleaned.slice(sign ? 1 : 0).replace(/-/g, '');
+  const parts = body.split('.');
+  return sign + (parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('')}` : parts[0]);
+}
+
 /**
- * Renders the single-page Model Metadata, Licensing, Content Flags, and Version Metadata
- * inputs for both New Model and Add New Version upload flows.
+ * Renders Model Metadata, Primary Category, Licensing, Content Flags, Version Training
+ * Parameters (Epochs, Steps, Clip Skip, Recommended Strength), and Usage & Access Controls.
  */
 export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps> = ({
   mode,
   form,
   existingModels,
+  modelTypes,
+  modelCategories,
   baseModels,
+  baseModelTypes,
   attestationRequiredBaseModels,
   commercialUseOptions,
   disabled = false,
@@ -80,6 +141,12 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
 
   const inputClass =
     'w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-indigo-500 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500 disabled:opacity-50';
+
+  const categoryOptions =
+    form.primaryCategory &&
+    !modelCategories.some((c) => c.name.toLowerCase() === form.primaryCategory.toLowerCase())
+      ? [{ name: form.primaryCategory }, ...modelCategories]
+      : modelCategories;
 
   return (
     <div className="space-y-4">
@@ -130,8 +197,8 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
             Model Details
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div className="md:col-span-3">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className={form.modelType === 'Checkpoint' ? 'md:col-span-6' : 'md:col-span-8'}>
               <label className="block text-[11px] text-zinc-300 mb-1">
                 Model Name <span className="text-rose-400">*</span>
               </label>
@@ -145,25 +212,67 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
               />
             </div>
 
-            <div>
+            <div className={form.modelType === 'Checkpoint' ? 'md:col-span-3' : 'md:col-span-4'}>
               <label className="block text-[11px] text-zinc-300 mb-1">Model Type</label>
               <select
                 disabled={disabled}
                 value={form.modelType}
-                onChange={(e) =>
-                  onPatch({ modelType: e.target.value as 'LORA' | 'LoCon' | 'DoRA' })
-                }
+                onChange={(e) => {
+                  const nextType = e.target.value as CivitaiModelType;
+                  onPatch({
+                    modelType: nextType,
+                    checkpointType:
+                      nextType === 'Checkpoint' ? form.checkpointType || 'Trained' : '',
+                  });
+                }}
                 className={inputClass}
               >
-                <option value="LORA">LoRA</option>
-                <option value="LoCon">LyCORIS / LoCon</option>
-                <option value="DoRA">DoRA</option>
+                {modelTypes.map((mt) => (
+                  <option key={mt} value={mt}>
+                    {MODEL_TYPE_LABELS[mt] ?? mt}
+                  </option>
+                ))}
               </select>
             </div>
+
+            {form.modelType === 'Checkpoint' && (
+              <div className="md:col-span-3">
+                <label className="block text-[11px] text-zinc-300 mb-1">Checkpoint Type</label>
+                <select
+                  disabled={disabled}
+                  value={form.checkpointType}
+                  onChange={(e) =>
+                    onPatch({ checkpointType: e.target.value as CivitaiCheckpointType | '' })
+                  }
+                  className={inputClass}
+                >
+                  <option value="">Unspecified</option>
+                  <option value="Trained">Trained</option>
+                  <option value="Merge">Merge</option>
+                </select>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-            <div>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+            <div className="md:col-span-3">
+              <label className="block text-[11px] text-zinc-300 mb-1">Primary Category</label>
+              <select
+                disabled={disabled}
+                value={form.primaryCategory}
+                onChange={(e) => onPatch({ primaryCategory: e.target.value })}
+                className={inputClass}
+              >
+                <option value="">Select category…</option>
+                {categoryOptions.map((cat) => (
+                  <option key={cat.name} value={cat.name}>
+                    {formatCategoryLabel(cat.name)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-4">
               <label className="block text-[11px] text-zinc-300 mb-1">
                 Tags <span className="text-zinc-500">(comma-separated)</span>
               </label>
@@ -172,19 +281,19 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
                 disabled={disabled}
                 value={form.tagsText}
                 onChange={(e) => onPatch({ tagsText: e.target.value })}
-                placeholder="character, portrait, photorealistic"
+                placeholder="portrait, photorealistic, anime"
                 className={inputClass}
               />
             </div>
 
             {/* Content & safety flags */}
-            <div>
+            <div className="md:col-span-5">
               <div className="text-[11px] text-zinc-400 mb-1.5">Content Flags</div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-300">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={disabled}
+                    disabled={disabled || form.availability === 'Private'}
                     checked={form.nsfw}
                     onChange={(e) =>
                       onPatch({
@@ -199,7 +308,7 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={disabled}
+                    disabled={disabled || form.availability === 'Private'}
                     checked={form.sfwOnly}
                     onChange={(e) =>
                       onPatch({
@@ -255,21 +364,28 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
                     type="checkbox"
                     disabled={disabled}
                     checked={form.allowDerivatives}
-                    onChange={(e) => onPatch({ allowDerivatives: e.target.checked })}
+                    onChange={(e) =>
+                      onPatch({
+                        allowDerivatives: e.target.checked,
+                        allowDifferentLicense: e.target.checked ? form.allowDifferentLicense : false,
+                      })
+                    }
                     className="accent-indigo-500"
                   />
                   <span>Share merges</span>
                 </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={disabled}
-                    checked={form.allowDifferentLicense}
-                    onChange={(e) => onPatch({ allowDifferentLicense: e.target.checked })}
-                    className="accent-indigo-500"
-                  />
-                  <span>Different permissions on merges</span>
-                </label>
+                {form.allowDerivatives && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={disabled}
+                      checked={form.allowDifferentLicense}
+                      onChange={(e) => onPatch({ allowDifferentLicense: e.target.checked })}
+                      className="accent-indigo-500"
+                    />
+                    <span>Different permissions on merges</span>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -297,7 +413,7 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
         </div>
       )}
 
-      {/* Version Details (Both New Model and New Version modes) */}
+      {/* Version Details (All modes) */}
       <div className="space-y-3 pt-3 border-t border-zinc-800/80">
         <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
           Version Details
@@ -343,6 +459,45 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
 
           <div>
             <label className="block text-[11px] text-zinc-300 mb-1">
+              Base Model Type <span className="text-zinc-500">(opt)</span>
+            </label>
+            <select
+              disabled={disabled}
+              value={form.baseModelType}
+              onChange={(e) =>
+                onPatch({ baseModelType: e.target.value as CivitaiBaseModelType | '' })
+              }
+              className={inputClass}
+            >
+              <option value="">Default</option>
+              {baseModelTypes.map((bmt) => (
+                <option key={bmt} value={bmt}>
+                  {bmt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-zinc-300 mb-1">
+              Epochs <span className="text-zinc-500">(opt)</span>
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              disabled={disabled}
+              value={form.epochsText}
+              onChange={(e) => onPatch({ epochsText: e.target.value.replace(/[^\d]/g, '') })}
+              placeholder="e.g. 10"
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+        </div>
+
+        {/* Training & Recommended Strength parameters */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+          <div>
+            <label className="block text-[11px] text-zinc-300 mb-1">
               Training Steps <span className="text-zinc-500">(opt)</span>
             </label>
             <input
@@ -367,6 +522,51 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
               value={form.clipSkipText}
               onChange={(e) => onPatch({ clipSkipText: e.target.value.replace(/[^\d]/g, '') })}
               placeholder="e.g. 2"
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-zinc-300 mb-1">
+              Rec. Strength <span className="text-zinc-500">(opt)</span>
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={disabled}
+              value={form.strengthText}
+              onChange={(e) => onPatch({ strengthText: sanitizeDecimalInput(e.target.value) })}
+              placeholder="e.g. 1.0"
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-zinc-300 mb-1">
+              Min Strength <span className="text-zinc-500">(opt)</span>
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={disabled}
+              value={form.minStrengthText}
+              onChange={(e) => onPatch({ minStrengthText: sanitizeDecimalInput(e.target.value) })}
+              placeholder="e.g. 0.5"
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-zinc-300 mb-1">
+              Max Strength <span className="text-zinc-500">(opt)</span>
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={disabled}
+              value={form.maxStrengthText}
+              onChange={(e) => onPatch({ maxStrengthText: sanitizeDecimalInput(e.target.value) })}
+              placeholder="e.g. 1.2"
               className={`${inputClass} font-mono`}
             />
           </div>
@@ -401,6 +601,14 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
             />
           </div>
         </div>
+
+        {/* Usage, Visibility, Login Requirement & Optional Early Access */}
+        <CivitaiUsageAccessFields
+          mode={mode}
+          state={form}
+          disabled={disabled}
+          onPatch={onPatch}
+        />
 
         {/* Conditional base model training-rights attestation (e.g. MiniMax H3) */}
         {needsAttestation && (
