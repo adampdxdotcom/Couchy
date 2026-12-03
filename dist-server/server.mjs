@@ -28730,6 +28730,8 @@ async function listCivitaiDraftAndScheduledModels(deps) {
         hasFiles: filesCount > 0 || Boolean(v?.hasFiles)
       };
     }).filter((v) => v !== null);
+    const scheduledVersionDates = versions.filter((v) => v.status.toLowerCase() === "scheduled" && v.publishedAt).map((v) => v.publishedAt).sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+    const derivedModelPublishedAt = toIsoOrNull(row?.publishedAt) ?? scheduledVersionDates[0] ?? versions.find((v) => Boolean(v.publishedAt))?.publishedAt ?? null;
     items.push({
       id,
       name: typeof row?.name === "string" && row.name.trim() ? row.name.trim() : `Model #${id}`,
@@ -28738,7 +28740,7 @@ async function listCivitaiDraftAndScheduledModels(deps) {
       nsfw: Boolean(row?.nsfw),
       createdAt: toIsoOrNull(row?.createdAt),
       updatedAt: toIsoOrNull(row?.updatedAt),
-      publishedAt: toIsoOrNull(row?.publishedAt),
+      publishedAt: derivedModelPublishedAt,
       url: `https://civitai.com/models/${id}`,
       wizardUrl: `https://civitai.com/models/${id}/wizard`,
       versions

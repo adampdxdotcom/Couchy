@@ -135,4 +135,38 @@ describe('civitaiScheduleCalendarUtils', () => {
     assert.equal(dec3?.isPast, false);
     assert.equal(dec4?.isPast, false);
   });
+
+  it('extracts scheduled date from modelVersions when top-level publishedAt is null (Civitai getMyDraftModels shape)', () => {
+    const civitaiShapeDrafts: CivitaiDraftModelItem[] = [
+      {
+        id: 201,
+        name: 'Scheduled Without Top PublishedAt',
+        type: 'LORA',
+        status: 'Scheduled',
+        nsfw: false,
+        createdAt: '2026-12-01T10:00:00.000Z',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+        publishedAt: null,
+        url: 'https://civitai.com/models/201',
+        wizardUrl: 'https://civitai.com/models/201/wizard',
+        versions: [
+          {
+            id: 901,
+            name: 'v1.0',
+            baseModel: 'Krea 2',
+            status: 'Scheduled',
+            publishedAt: makeLocalIso(2026, 11, 15, 16, 0),
+            fileCount: 1,
+            hasFiles: true,
+          },
+        ],
+      },
+    ];
+
+    const byDay = extractScheduledReleasesByDay(civitaiShapeDrafts);
+    assert.deepEqual(
+      byDay.get('2026-12-15')?.map((e) => e.label),
+      ['Scheduled Without Top PublishedAt']
+    );
+  });
 });

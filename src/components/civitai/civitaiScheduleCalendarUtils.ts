@@ -90,17 +90,40 @@ export function extractScheduledReleasesByDay(
 
   for (const item of drafts) {
     const modelStatus = item.status.toLowerCase();
+    const scheduledVersions = item.versions.filter(
+      (v) => v.status.toLowerCase() === 'scheduled' && Boolean(v.publishedAt)
+    );
+
     if (modelStatus === 'scheduled') {
-      pushEntry(`model-${item.id}`, item.name, item.publishedAt);
+      if (item.publishedAt) {
+        pushEntry(`model-${item.id}`, item.name, item.publishedAt);
+      } else if (scheduledVersions.length > 0) {
+        // Civitai's getMyDraftModels stores scheduled dates on modelVersions
+        const uniqueDays = new Set(
+          scheduledVersions
+            .map((v) => new Date(v.publishedAt!))
+            .filter((d) => !Number.isNaN(d.getTime()))
+            .map((d) => toLocalDayKey(d))
+        );
+        if (uniqueDays.size <= 1) {
+          pushEntry(`model-${item.id}`, item.name, scheduledVersions[0].publishedAt);
+        } else {
+          for (const ver of scheduledVersions) {
+            const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
+            pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
+          }
+        }
+      } else {
+        const anyVersionDate = item.versions.find((v) => Boolean(v.publishedAt))?.publishedAt ?? null;
+        pushEntry(`model-${item.id}`, item.name, anyVersionDate);
+      }
       continue;
     }
 
-    // For published models, include any individual versions scheduled for a future date
-    for (const ver of item.versions) {
-      if (ver.status.toLowerCase() === 'scheduled') {
-        const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
-        pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
-      }
+    // For published or draft models, include any individual versions scheduled for a future date
+    for (const ver of scheduledVersions) {
+      const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
+      pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
     }
   }
 

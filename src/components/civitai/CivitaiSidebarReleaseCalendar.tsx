@@ -61,13 +61,31 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
 
   const scheduledByDay = useMemo(() => extractScheduledReleasesByDay(drafts), [drafts]);
 
-  const totalScheduledCount = useMemo(() => {
-    let count = 0;
-    for (const entries of scheduledByDay.values()) {
-      count += entries.length;
+  const { totalScheduledCount, viewedMonthScheduledCount, nextScheduledEntry } = useMemo(() => {
+    let total = 0;
+    let inViewedMonth = 0;
+    const allEntries: ScheduledReleaseEntry[] = [];
+    const monthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-`;
+
+    for (const [dayKey, entries] of scheduledByDay.entries()) {
+      total += entries.length;
+      if (dayKey.startsWith(monthPrefix)) {
+        inViewedMonth += entries.length;
+      }
+      allEntries.push(...entries);
     }
-    return count;
-  }, [scheduledByDay]);
+
+    allEntries.sort((a, b) => new Date(a.iso).getTime() - new Date(b.iso).getTime());
+    const nowMs = Date.now();
+    const upcoming =
+      allEntries.find((e) => new Date(e.iso).getTime() >= nowMs) ?? allEntries[0] ?? null;
+
+    return {
+      totalScheduledCount: total,
+      viewedMonthScheduledCount: inViewedMonth,
+      nextScheduledEntry: upcoming,
+    };
+  }, [scheduledByDay, viewYear, viewMonth]);
 
   const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
 
@@ -84,6 +102,15 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
     const next = new Date(viewYear, viewMonth + delta, 1);
     setViewYear(next.getFullYear());
     setViewMonth(next.getMonth());
+    setHoveredDayKey(null);
+  };
+
+  const jumpToEntryMonth = (entry: ScheduledReleaseEntry) => {
+    const d = new Date(entry.iso);
+    if (Number.isNaN(d.getTime())) return;
+    setViewYear(d.getFullYear());
+    setViewMonth(d.getMonth());
+    setSelectedDayKey(entry.dayKey);
     setHoveredDayKey(null);
   };
 
@@ -228,6 +255,19 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
           <CalendarClock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
           <span>{selectedNotice}</span>
         </div>
+      ) : viewedMonthScheduledCount === 0 && nextScheduledEntry ? (
+        <button
+          type="button"
+          onClick={() => jumpToEntryMonth(nextScheduledEntry)}
+          className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer text-left transition-colors"
+        >
+          Next scheduled:{' '}
+          {new Date(nextScheduledEntry.iso).toLocaleDateString(undefined, {
+            month: 'short',
+            day: 'numeric',
+          })}{' '}
+          ({nextScheduledEntry.label})
+        </button>
       ) : !isLoading && totalScheduledCount === 0 ? (
         <p className="text-[11px] text-zinc-500">No upcoming releases scheduled.</p>
       ) : null}

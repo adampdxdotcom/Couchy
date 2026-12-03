@@ -141,6 +141,17 @@ export async function listCivitaiDraftAndScheduledModels(
       })
       .filter((v: CivitaiDraftModelVersionSummary | null): v is CivitaiDraftModelVersionSummary => v !== null);
 
+    // Civitai's `model.getMyDraftModels` selects `publishedAt` on `modelVersions`, not on the top-level model row.
+    const scheduledVersionDates = versions
+      .filter((v) => v.status.toLowerCase() === 'scheduled' && v.publishedAt)
+      .map((v) => v.publishedAt as string)
+      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+    const derivedModelPublishedAt =
+      toIsoOrNull(row?.publishedAt) ??
+      scheduledVersionDates[0] ??
+      versions.find((v) => Boolean(v.publishedAt))?.publishedAt ??
+      null;
+
     items.push({
       id,
       name: typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : `Model #${id}`,
@@ -149,7 +160,7 @@ export async function listCivitaiDraftAndScheduledModels(
       nsfw: Boolean(row?.nsfw),
       createdAt: toIsoOrNull(row?.createdAt),
       updatedAt: toIsoOrNull(row?.updatedAt),
-      publishedAt: toIsoOrNull(row?.publishedAt),
+      publishedAt: derivedModelPublishedAt,
       url: `https://civitai.com/models/${id}`,
       wizardUrl: `https://civitai.com/models/${id}/wizard`,
       versions,
