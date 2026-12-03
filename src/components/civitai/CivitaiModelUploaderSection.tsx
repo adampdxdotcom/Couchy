@@ -50,6 +50,9 @@ type SectionSubTab = 'upload' | 'drafts';
 interface CivitaiModelUploaderSectionProps {
   characters: CharacterProfile[];
   onRefreshWorkspaceProfile?: () => void;
+  refreshDraftsToken?: number;
+  onDraftsChange?: (items: CivitaiDraftModelItem[]) => void;
+  onDraftsLoadingChange?: (isLoading: boolean) => void;
 }
 
 const INITIAL_FORM_FIELDS: CivitaiUploadFormFieldsState = {
@@ -182,6 +185,9 @@ function normalizeRichTextHtml(html: string): string {
 export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionProps> = ({
   characters,
   onRefreshWorkspaceProfile,
+  refreshDraftsToken = 0,
+  onDraftsChange,
+  onDraftsLoadingChange,
 }) => {
   const [subTab, setSubTab] = useState<SectionSubTab>('upload');
   const [context, setContext] = useState<CivitaiModelUploadContextResponse | null>(null);
@@ -239,16 +245,19 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
 
   const loadDrafts = useCallback(async () => {
     setIsLoadingDrafts(true);
+    onDraftsLoadingChange?.(true);
     setDraftsError(null);
     try {
       const data = await api.listCivitaiDraftAndScheduledModels();
       setDrafts(data.items);
+      onDraftsChange?.(data.items);
     } catch (err: any) {
       setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
     } finally {
       setIsLoadingDrafts(false);
+      onDraftsLoadingChange?.(false);
     }
-  }, []);
+  }, [onDraftsChange, onDraftsLoadingChange]);
 
   const reconnectActiveJob = useCallback(async () => {
     try {
@@ -267,6 +276,13 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     void loadDrafts();
     void reconnectActiveJob();
   }, [loadUploadContext, loadDrafts, reconnectActiveJob]);
+
+  // Refresh drafts/calendar whenever the sidebar Refresh button triggers a workspace sync
+  useEffect(() => {
+    if (refreshDraftsToken > 0) {
+      void loadDrafts();
+    }
+  }, [refreshDraftsToken, loadDrafts]);
 
   // In New Model mode, only allow LoRAs that are not already on Civitai.
   // Third-party Civitai LoRAs are already excluded by the backend context endpoint.

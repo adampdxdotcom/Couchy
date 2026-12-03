@@ -3,6 +3,7 @@ import { BarChart3, FileText, Upload } from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
+import type { CivitaiDraftModelItem } from '../shared/civitaiUploadTypes.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
 import { CivitaiUploadedModelsPerformanceSection } from './civitai/CivitaiUploadedModelsPerformanceSection.tsx';
@@ -55,6 +56,8 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
   const [coverFailed, setCoverFailed] = useState<boolean>(false);
   const [performanceRefreshToken, setPerformanceRefreshToken] = useState<number>(0);
+  const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
+  const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
 
   const selectTab = (tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
@@ -97,6 +100,8 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         <div className="lg:sticky lg:top-4">
           <CivitaiProfileSidebar
             profile={profile}
+            scheduledDrafts={scheduledDrafts}
+            isLoadingDrafts={isLoadingDrafts}
             isLoading={isLoading}
             isRefreshing={isRefreshing}
             loadError={loadError}
@@ -142,6 +147,9 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <CivitaiModelUploaderSection
               characters={characters}
               onRefreshWorkspaceProfile={() => void loadProfile(true)}
+              refreshDraftsToken={performanceRefreshToken}
+              onDraftsChange={setScheduledDrafts}
+              onDraftsLoadingChange={setIsLoadingDrafts}
             />
           </div>
 

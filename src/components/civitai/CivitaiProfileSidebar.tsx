@@ -12,11 +12,15 @@ import {
   User,
 } from 'lucide-react';
 import type { CivitaiUserProfileResponse } from '../../shared/apiTypes.ts';
+import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+import { CivitaiSidebarReleaseCalendar } from './CivitaiSidebarReleaseCalendar.tsx';
 
 const COLLAPSED_LIST_LIMIT = 5;
 
 interface CivitaiProfileSidebarProps {
   profile: CivitaiUserProfileResponse | null;
+  scheduledDrafts?: CivitaiDraftModelItem[];
+  isLoadingDrafts?: boolean;
   isLoading: boolean;
   isRefreshing: boolean;
   loadError: string | null;
@@ -55,6 +59,8 @@ function formatLinkLabel(url: string, type: string): string {
  */
 export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   profile,
+  scheduledDrafts = [],
+  isLoadingDrafts = false,
   isLoading,
   isRefreshing,
   loadError,
@@ -441,6 +447,11 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
               </div>
             </div>
           )}
+          {/* 4. Always-Visible Mini Release Calendar */}
+          <CivitaiSidebarReleaseCalendar
+            drafts={scheduledDrafts}
+            isLoading={isLoadingDrafts}
+          />
         </div>
       ) : null}
     </aside>
