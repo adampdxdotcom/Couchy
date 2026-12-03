@@ -520,7 +520,7 @@ export async function updateCivitaiExistingModel(
     } else {
       // No post existed for this version yet — create a draft showcase post with the new images
       const created = await mcpClient.createDraftPost({
-        title: cleanTitle || `${modelName} — ${versionName}`,
+        title: cleanTitle || modelName,
         detail: cleanDetail || undefined,
         modelVersionId: versionId,
         images: uploadedImages.map(({ uuid, width, height }) => ({ uuid, width, height })),

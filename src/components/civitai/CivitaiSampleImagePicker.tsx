@@ -16,7 +16,6 @@ const PAGE_SIZE = 30;
 interface CivitaiSampleImagePickerProps {
   selectedLora: CivitaiLocalLoraUploadCandidate | null;
   selectedImageIds: number[];
-  samplePostTitle: string;
   modelDescription: string;
   showModelPostEditor?: boolean;
   sampleImageUploadMode: CivitaiShareUploadMode;
@@ -29,7 +28,6 @@ interface CivitaiSampleImagePickerProps {
   existingPostUrl?: string | null;
   hasExistingPost?: boolean;
   onChangeSelectedIds: (ids: number[]) => void;
-  onChangePostTitle: (title: string) => void;
   onChangeModelDescription: (html: string) => void;
   onChangeUploadMode: (mode: CivitaiShareUploadMode) => void;
 }
@@ -42,7 +40,6 @@ interface CivitaiSampleImagePickerProps {
 export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> = ({
   selectedLora,
   selectedImageIds,
-  samplePostTitle,
   modelDescription,
   showModelPostEditor = true,
   sampleImageUploadMode,
@@ -54,7 +51,6 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
   existingPostUrl = null,
   hasExistingPost = false,
   onChangeSelectedIds,
-  onChangePostTitle,
   onChangeModelDescription,
   onChangeUploadMode,
 }) => {
@@ -283,66 +279,46 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
             </>
           )}
 
-          {/* Sample post options (shown when images are selected or in Edit Existing mode) + Model Post rich-text editor */}
+          {/* Sample image upload format + Model Post rich-text editor */}
           <div className={`space-y-2.5 ${selectedImageIds.length > 0 ? 'pt-2 border-t border-zinc-800/80' : ''}`}>
-            {(isEditMode || selectedImageIds.length > 0) && (
-              <>
-                {isEditMode && !hasExistingPost && selectedImageIds.length === 0 && (
-                  <div className="text-[11px] text-amber-300/90">
-                    This version has no sample post yet — select at least one gallery image below to create a showcase post with this title.
-                  </div>
-                )}
+            {isEditMode && !hasExistingPost && selectedImageIds.length === 0 && (
+              <div className="text-[11px] text-amber-300/90">
+                This version has no sample post yet — select at least one gallery image below to create a showcase post.
+              </div>
+            )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">
-                      Sample Post Title <span className="text-zinc-500">(optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      disabled={disabled}
-                      value={samplePostTitle}
-                      onChange={(e) => onChangePostTitle(e.target.value)}
-                      placeholder="Defaults to model + version name"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 focus:border-indigo-500 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500"
-                    />
-                  </div>
-
-                  {selectedImageIds.length > 0 && (
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">
-                        Image Upload Format
-                      </label>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => onChangeUploadMode('jpeg_exif')}
-                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
-                            sampleImageUploadMode === 'jpeg_exif'
-                              ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
-                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          JPEG + EXIF
-                        </button>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => onChangeUploadMode('original_png')}
-                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
-                            sampleImageUploadMode === 'original_png'
-                              ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
-                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          Original PNG
-                        </button>
-                      </div>
-                    </div>
-                  )}
+            {selectedImageIds.length > 0 && (
+              <div className="max-w-xs">
+                <label className="block text-[11px] text-zinc-400 mb-1">
+                  Image Upload Format
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onChangeUploadMode('jpeg_exif')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                      sampleImageUploadMode === 'jpeg_exif'
+                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    JPEG + EXIF
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onChangeUploadMode('original_png')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                      sampleImageUploadMode === 'original_png'
+                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200 font-medium'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Original PNG
+                  </button>
                 </div>
-              </>
+              </div>
             )}
 
             {showModelPostEditor && (

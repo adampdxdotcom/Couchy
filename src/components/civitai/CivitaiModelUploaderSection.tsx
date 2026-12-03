@@ -101,7 +101,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   const [selectedLoraId, setSelectedLoraId] = useState<number | null>(null);
   const [form, setForm] = useState<CivitaiUploadFormFieldsState>(INITIAL_FORM_FIELDS);
   const [sampleImageIds, setSampleImageIds] = useState<number[]>([]);
-  const [samplePostTitle, setSamplePostTitle] = useState('');
   const [descriptionPreservedBlocks, setDescriptionPreservedBlocks] = useState<
     Record<string, string>
   >({});
@@ -207,7 +206,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     (lora: CivitaiLocalLoraUploadCandidate) => {
       setSelectedLoraId(lora.modelId);
       setSampleImageIds([]);
-      setSamplePostTitle('');
       setDescriptionPreservedBlocks({});
       setValidationError(null);
 
@@ -283,7 +281,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         confirmBaseModelAttestation: false,
       });
       setSampleImageIds([]);
-      setSamplePostTitle(details.post?.title ?? '');
       setDescriptionPreservedBlocks(details.descriptionPreservedBlocks ?? {});
     } catch (err: any) {
       setEditDetails(null);
@@ -332,10 +329,10 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       const stepsNum = form.stepsText.trim() ? Number(form.stepsText.trim()) : null;
       const clipSkipNum = form.clipSkipText.trim() ? Number(form.clipSkipText.trim()) : null;
 
-      const trimmedPostTitle = samplePostTitle.trim();
+      const trimmedModelName = form.modelName.trim();
       const initialPostTitle = (editDetails.post?.title ?? '').trim();
-      const shouldSendPostTitle =
-        trimmedPostTitle !== initialPostTitle || sampleImageIds.length > 0;
+      const shouldSyncPostTitle =
+        Boolean(editDetails.post) && trimmedModelName !== initialPostTitle;
       const savedModelDescription = normalizeRichTextHtml(form.modelDescription);
       const savedTags = parseCommaList(form.tagsText);
       const savedTrainedWords = parseCommaList(form.trainedWordsText);
@@ -351,7 +348,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         const res = await api.updateCivitaiExistingModel(editModelId, {
           civitaiVersionId: editVersionId,
           civitaiPostId: editDetails.post?.id ?? null,
-          modelName: form.modelName.trim(),
+          modelName: trimmedModelName,
           modelType: form.modelType,
           uploadType: editDetails.uploadType,
           modelStatus: editDetails.status,
@@ -374,7 +371,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           steps: savedSteps,
           clipSkip: savedClipSkip,
           confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
-          samplePostTitle: shouldSendPostTitle ? trimmedPostTitle || null : undefined,
+          samplePostTitle: shouldSyncPostTitle ? trimmedModelName : undefined,
           addSampleImageIds: sampleImageIds,
           sampleImageUploadMode,
         });
@@ -390,7 +387,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
             prev
               ? {
                   ...prev,
-                  name: form.modelName.trim(),
+                  name: trimmedModelName,
                   type: form.modelType,
                   description: savedModelDescription,
                   tags: savedTags,
@@ -418,7 +415,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   post: prev.post
                     ? {
                         ...prev.post,
-                        title: shouldSendPostTitle ? trimmedPostTitle : prev.post.title,
+                        title: shouldSyncPostTitle ? trimmedModelName : prev.post.title,
                       }
                     : prev.post,
                 }
@@ -515,7 +512,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       clipSkip: clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null,
       confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
       sampleImageIds,
-      samplePostTitle: samplePostTitle.trim() || null,
+      samplePostTitle: uploadMode === 'new_model' ? form.modelName.trim() || null : null,
       sampleImageUploadMode,
       publishMode,
       scheduledAt: scheduledIso,
@@ -537,7 +534,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     setSelectedLoraId(null);
     setForm(INITIAL_FORM_FIELDS);
     setSampleImageIds([]);
-    setSamplePostTitle('');
     setDescriptionPreservedBlocks({});
     setValidationError(null);
     setScheduleLocalValue(getDefaultScheduleLocalValue());
@@ -786,7 +782,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                   <CivitaiSampleImagePicker
                     selectedLora={uploadMode === 'edit_existing' ? null : selectedLora}
                     selectedImageIds={sampleImageIds}
-                    samplePostTitle={samplePostTitle}
                     modelDescription={form.modelDescription}
                     showModelPostEditor={uploadMode !== 'new_version'}
                     sampleImageUploadMode={sampleImageUploadMode}
@@ -798,7 +793,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                     existingPostUrl={editDetails?.post?.url ?? null}
                     hasExistingPost={Boolean(editDetails?.post)}
                     onChangeSelectedIds={setSampleImageIds}
-                    onChangePostTitle={setSamplePostTitle}
                     onChangeModelDescription={(val) => patchForm({ modelDescription: val })}
                     onChangeUploadMode={setSampleImageUploadMode}
                   />

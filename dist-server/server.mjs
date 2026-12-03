@@ -29155,7 +29155,7 @@ async function executeUploadPipeline(state) {
           job.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
         }
         const postRes = await mcpClient.createDraftPost({
-          title: request.samplePostTitle || `${request.modelName} \u2014 ${request.versionName}`,
+          title: request.samplePostTitle || request.modelName,
           detail: request.samplePostDetail || void 0,
           modelVersionId: job.createdVersionId,
           images: uploadedImages
@@ -29732,7 +29732,7 @@ async function updateCivitaiExistingModel(raw, deps) {
       }
     } else {
       const created = await mcpClient.createDraftPost({
-        title: cleanTitle || `${modelName} \u2014 ${versionName}`,
+        title: cleanTitle || modelName,
         detail: cleanDetail || void 0,
         modelVersionId: versionId,
         images: uploadedImages.map(({ uuid, width, height }) => ({ uuid, width, height }))

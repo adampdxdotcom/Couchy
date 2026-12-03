@@ -630,7 +630,7 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
         }
 
         const postRes = await mcpClient.createDraftPost({
-          title: request.samplePostTitle || `${request.modelName} — ${request.versionName}`,
+          title: request.samplePostTitle || request.modelName,
           detail: request.samplePostDetail || undefined,
           modelVersionId: job.createdVersionId,
           images: uploadedImages,
