@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
+import { logger } from '../../logger.ts';
 import { resolveImageDiskPath } from '../scannerService.ts';
 import { prepareCivitaiImagePayload } from './civitaiImagePayload.ts';
 import {
@@ -7,7 +8,11 @@ import {
   CivitaiPayloadTooLargeError,
   type CivitaiMcpClientDeps,
 } from './civitaiMcpClient.ts';
-import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
+import {
+  CivitaiTrpcClient,
+  CivitaiTrpcError,
+  type CivitaiTrpcClientDeps,
+} from './civitaiTrpcClient.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
 import {
@@ -234,10 +239,16 @@ export async function getCivitaiModelEditDetails(
     typeof rawModel.description === 'string' ? rawModel.description : ''
   );
 
+  const uploadType =
+    typeof rawModel.uploadType === 'string' && rawModel.uploadType.trim()
+      ? rawModel.uploadType.trim()
+      : 'Created';
+
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ''),
     type: normalizeModelType(rawModel.type),
+    uploadType,
     status: String(rawModel.status || 'Draft'),
     description: preparedDescription.editorHtml,
     descriptionPreservedBlocks: preparedDescription.preservedBlocks,
@@ -319,16 +330,39 @@ export async function updateCivitaiExistingModel(
   const trpc = new CivitaiTrpcClient(apiKey, deps);
   const warnings: string[] = [];
 
+  const runMutationStep = async (procedure: string, payload: Record<string, unknown>) => {
+    try {
+      await trpc.mutate(procedure, payload);
+    } catch (err) {
+      const baseMsg = err instanceof Error ? err.message : String(err);
+      const taggedMsg = baseMsg.includes(procedure) ? baseMsg : `${procedure}: ${baseMsg}`;
+      logger.error('CivitaiModelEdit', `Failed ${procedure} for model #${modelId} (version #${versionId})`, taggedMsg);
+      if (err instanceof CivitaiTrpcError) {
+        throw new CivitaiTrpcError(taggedMsg, err.status);
+      }
+      throw new Error(taggedMsg);
+    }
+  };
+
   // 1. Update model metadata (upsert with existing ID preserves current publish status)
   const finalModelDescription = restorePreservedBlocks(
     raw.modelDescription ?? '',
     raw.descriptionPreservedBlocks
   );
-  await trpc.mutate('model.upsert', {
+  const uploadType =
+    typeof raw.uploadType === 'string' && raw.uploadType.trim() ? raw.uploadType.trim() : 'Created';
+
+  logger.info(
+    'CivitaiModelEdit',
+    `Saving model #${modelId} (version #${versionId}) — description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
+  );
+
+  await runMutationStep('model.upsert', {
     id: modelId,
     name: modelName,
     description: finalModelDescription,
     type: normalizeModelType(raw.modelType),
+    uploadType,
     tagsOnModels: normalizeStringList(raw.tags, 20).map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     sfwOnly: Boolean(raw.sfwOnly),
@@ -353,7 +387,7 @@ export async function updateCivitaiExistingModel(
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
   if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
-  await trpc.mutate('modelVersion.upsert', versionPayload);
+  await runMutationStep('modelVersion.upsert', versionPayload);
 
   // 3. Update existing post title/content (only fields explicitly provided) and/or append images
   let postId =
@@ -373,7 +407,7 @@ export async function updateCivitaiExistingModel(
     if (raw.samplePostDetail !== undefined) {
       postUpdatePayload.detail = cleanDetail || null;
     }
-    await trpc.mutate('post.update', postUpdatePayload);
+    await runMutationStep('post.update', postUpdatePayload);
   }
 
   if (addSampleImageIds.length > 0) {
@@ -473,6 +507,11 @@ export async function updateCivitaiExistingModel(
   }
 
   clearCivitaiUserProfileCache();
+
+  logger.info(
+    'CivitaiModelEdit',
+    `Saved model #${modelId} (version #${versionId}, addedImages=${addedImageCount})`
+  );
 
   return {
     ok: true,

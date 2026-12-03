@@ -200,6 +200,7 @@ export interface CivitaiModelEditDetailsResponse {
   civitaiModelId: number;
   name: string;
   type: 'LORA' | 'LoCon' | 'DoRA';
+  uploadType?: string;
   status: string;
   description: string;
   /** Preserved custom Civitai embeds/media inside model description for lossless save. */
@@ -238,6 +239,7 @@ export interface CivitaiModelUpdateRequest {
   civitaiPostId?: number | null;
   modelName: string;
   modelType: 'LORA' | 'LoCon' | 'DoRA';
+  uploadType?: string;
   modelDescription?: string | null;
   descriptionPreservedBlocks?: Record<string, string>;
   tags?: string[];

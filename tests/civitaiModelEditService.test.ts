@@ -316,11 +316,30 @@ describe('civitaiModelEditService', () => {
     const modelCall = calls.find((c) => c.procedure === 'model.upsert');
     const postCall = calls.find((c) => c.procedure === 'post.update');
 
+    assert.equal(modelCall?.body.uploadType, 'Created');
     assert.ok(modelCall?.body.description.includes('<h2>Model Post</h2>'));
     assert.ok(modelCall?.body.description.includes('https://strawpoll.com/embed/abc'));
     assert.ok(!modelCall?.body.description.includes('<script'));
     assert.equal(postCall?.body.title, 'Renamed Showcase');
     assert.equal('detail' in (postCall?.body ?? {}), false);
+
+    // When neither samplePostTitle nor samplePostDetail is sent, post.update should not run at all
+    calls.length = 0;
+    await updateCivitaiExistingModel(
+      {
+        civitaiModelId: 4100,
+        civitaiVersionId: 5100,
+        civitaiPostId: 8800,
+        modelName: 'Nova Draft',
+        modelType: 'LORA',
+        modelDescription: '<p>Updated only model</p>',
+        tags: [],
+        versionName: 'v1.0',
+        baseModel: 'Krea 2',
+      },
+      { apiKey: 'test-key', fetchFn: mockFetch }
+    );
+    assert.equal(calls.some((c) => c.procedure === 'post.update'), false);
   });
 });
 

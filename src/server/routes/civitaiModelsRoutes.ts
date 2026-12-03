@@ -21,6 +21,7 @@ import {
   updateCivitaiExistingModel,
 } from '../services/civitai/civitaiModelEditService.ts';
 import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
+import { logger } from '../logger.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 import type { CivitaiPerformancePeriod } from '../../shared/civitaiPerformanceTypes.ts';
 
@@ -174,7 +175,9 @@ civitaiModelsRouter.get('/:civitaiModelId/edit-details', async (req, res) => {
         : err instanceof CivitaiTrpcError
         ? Math.min(502, Math.max(400, err.status))
         : 500;
-    res.status(status).json({ error: getErrorMessage(err, 'Failed to load Civitai model details') });
+    const message = getErrorMessage(err, 'Failed to load Civitai model details');
+    logger.error('CivitaiModelEdit', `GET /edit-details failed for model #${req.params.civitaiModelId}`, message);
+    res.status(status).json({ error: message });
   }
 });
 
@@ -197,6 +200,8 @@ civitaiModelsRouter.post('/:civitaiModelId/update', async (req, res) => {
         : err instanceof CivitaiTrpcError
         ? Math.min(502, Math.max(400, err.status))
         : 500;
-    res.status(status).json({ error: getErrorMessage(err, 'Failed to save Civitai model updates') });
+    const message = getErrorMessage(err, 'Failed to save Civitai model updates');
+    logger.error('CivitaiModelEdit', `POST /update failed for model #${req.params.civitaiModelId}`, message);
+    res.status(status).json({ error: message });
   }
 });

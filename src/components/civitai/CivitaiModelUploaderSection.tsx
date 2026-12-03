@@ -332,6 +332,17 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       const stepsNum = form.stepsText.trim() ? Number(form.stepsText.trim()) : null;
       const clipSkipNum = form.clipSkipText.trim() ? Number(form.clipSkipText.trim()) : null;
 
+      const trimmedPostTitle = samplePostTitle.trim();
+      const initialPostTitle = (editDetails.post?.title ?? '').trim();
+      const shouldSendPostTitle =
+        trimmedPostTitle !== initialPostTitle || sampleImageIds.length > 0;
+      const savedModelDescription = normalizeRichTextHtml(form.modelDescription);
+      const savedTags = parseCommaList(form.tagsText);
+      const savedTrainedWords = parseCommaList(form.trainedWordsText);
+      const savedSteps = stepsNum !== null && Number.isFinite(stepsNum) ? stepsNum : null;
+      const savedClipSkip =
+        clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null;
+
       setIsSubmitting(true);
       try {
         const res = await api.updateCivitaiExistingModel(editModelId, {
@@ -339,9 +350,10 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           civitaiPostId: editDetails.post?.id ?? null,
           modelName: form.modelName.trim(),
           modelType: form.modelType,
-          modelDescription: normalizeRichTextHtml(form.modelDescription),
+          uploadType: editDetails.uploadType,
+          modelDescription: savedModelDescription,
           descriptionPreservedBlocks,
-          tags: parseCommaList(form.tagsText),
+          tags: savedTags,
           nsfw: form.nsfw,
           sfwOnly: form.sfwOnly,
           poi: form.poi,
@@ -353,16 +365,62 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           versionName: form.versionName.trim(),
           baseModel: form.baseModel,
           versionDescription: form.versionDescription.trim() || '',
-          trainedWords: parseCommaList(form.trainedWordsText),
-          steps: stepsNum !== null && Number.isFinite(stepsNum) ? stepsNum : null,
-          clipSkip: clipSkipNum !== null && Number.isFinite(clipSkipNum) ? clipSkipNum : null,
+          trainedWords: savedTrainedWords,
+          steps: savedSteps,
+          clipSkip: savedClipSkip,
           confirmBaseModelAttestation: needsAttestation ? form.confirmBaseModelAttestation : undefined,
-          samplePostTitle: samplePostTitle.trim() || null,
+          samplePostTitle: shouldSendPostTitle ? trimmedPostTitle || null : undefined,
           addSampleImageIds: sampleImageIds,
           sampleImageUploadMode,
         });
 
-        await loadEditDetails(editModelId, editVersionId);
+        // Reload remote post images only when new sample images were appended; otherwise update
+        // local edit state in place so a cached Civitai model.getById response cannot overwrite
+        // freshly saved edits.
+        if (res.addedImageCount > 0) {
+          await loadEditDetails(editModelId, editVersionId);
+          setForm((prev) => ({ ...prev, modelDescription: savedModelDescription }));
+        } else {
+          setEditDetails((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  name: form.modelName.trim(),
+                  type: form.modelType,
+                  description: savedModelDescription,
+                  tags: savedTags,
+                  nsfw: form.nsfw,
+                  sfwOnly: form.sfwOnly,
+                  poi: form.poi,
+                  minor: form.minor,
+                  allowNoCredit: form.allowNoCredit,
+                  allowCommercialUse: form.allowCommercialUse,
+                  allowDerivatives: form.allowDerivatives,
+                  allowDifferentLicense: form.allowDifferentLicense,
+                  versions: prev.versions.map((v) =>
+                    v.id === editVersionId
+                      ? {
+                          ...v,
+                          name: form.versionName.trim(),
+                          baseModel: form.baseModel,
+                          description: form.versionDescription.trim() || '',
+                          trainedWords: savedTrainedWords,
+                          steps: savedSteps,
+                          clipSkip: savedClipSkip,
+                        }
+                      : v
+                  ),
+                  post: prev.post
+                    ? {
+                        ...prev.post,
+                        title: shouldSendPostTitle ? trimmedPostTitle : prev.post.title,
+                      }
+                    : prev.post,
+                }
+              : prev
+          );
+        }
+
         setEditSaveSuccess({
           message:
             res.addedImageCount > 0
@@ -745,6 +803,51 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
 
             {/* Release Mode / Save Footer */}
             <div className="pt-4 border-t border-zinc-800/80 space-y-3">
+              {editSaveSuccess && (
+                <div className="px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>{editSaveSuccess.message}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <a
+                        href={editSaveSuccess.modelUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"
+                      >
+                        <span>View Model</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      {editSaveSuccess.postUrl && (
+                        <a
+                          href={editSaveSuccess.postUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"
+                        >
+                          <span>View Post</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  {editSaveSuccess.warnings.map((w, idx) => (
+                    <div key={idx} className="text-[11px] text-amber-200 pl-6">
+                      {w}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {validationError && (
+                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{validationError}</span>
+                </div>
+              )}
+
               {uploadMode === 'edit_existing' ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-[11px] text-zinc-400">
@@ -850,51 +953,6 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                     )}
                     <span>{isSubmitting ? 'Starting Upload…' : submitButtonLabel}</span>
                   </button>
-                </div>
-              )}
-
-              {editSaveSuccess && (
-                <div className="px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>{editSaveSuccess.message}</span>
-                    </div>
-                    <div className="flex items-center gap-3 text-[11px]">
-                      <a
-                        href={editSaveSuccess.modelUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"
-                      >
-                        <span>View Model</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                      {editSaveSuccess.postUrl && (
-                        <a
-                          href={editSaveSuccess.postUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"
-                        >
-                          <span>View Post</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                  {editSaveSuccess.warnings.map((w, idx) => (
-                    <div key={idx} className="text-[11px] text-amber-200 pl-6">
-                      {w}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {validationError && (
-                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>{validationError}</span>
                 </div>
               )}
             </div>

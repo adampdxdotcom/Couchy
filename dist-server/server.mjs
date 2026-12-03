@@ -29526,10 +29526,12 @@ async function getCivitaiModelEditDetails(civitaiModelId, requestedVersionId, de
   const preparedDescription = prepareArticleHtmlForEditor(
     typeof rawModel.description === "string" ? rawModel.description : ""
   );
+  const uploadType = typeof rawModel.uploadType === "string" && rawModel.uploadType.trim() ? rawModel.uploadType.trim() : "Created";
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ""),
     type: normalizeModelType(rawModel.type),
+    uploadType,
     status: String(rawModel.status || "Draft"),
     description: preparedDescription.editorHtml,
     descriptionPreservedBlocks: preparedDescription.preservedBlocks,
@@ -29584,15 +29586,34 @@ async function updateCivitaiExistingModel(raw, deps) {
   const clipSkip = raw.clipSkip !== void 0 && raw.clipSkip !== null && Number.isFinite(Number(raw.clipSkip)) ? Math.max(1, Math.min(12, Math.round(Number(raw.clipSkip)))) : null;
   const trpc = new CivitaiTrpcClient(apiKey, deps);
   const warnings = [];
+  const runMutationStep = async (procedure, payload) => {
+    try {
+      await trpc.mutate(procedure, payload);
+    } catch (err) {
+      const baseMsg = err instanceof Error ? err.message : String(err);
+      const taggedMsg = baseMsg.includes(procedure) ? baseMsg : `${procedure}: ${baseMsg}`;
+      logger.error("CivitaiModelEdit", `Failed ${procedure} for model #${modelId} (version #${versionId})`, taggedMsg);
+      if (err instanceof CivitaiTrpcError) {
+        throw new CivitaiTrpcError(taggedMsg, err.status);
+      }
+      throw new Error(taggedMsg);
+    }
+  };
   const finalModelDescription = restorePreservedBlocks(
     raw.modelDescription ?? "",
     raw.descriptionPreservedBlocks
   );
-  await trpc.mutate("model.upsert", {
+  const uploadType = typeof raw.uploadType === "string" && raw.uploadType.trim() ? raw.uploadType.trim() : "Created";
+  logger.info(
+    "CivitaiModelEdit",
+    `Saving model #${modelId} (version #${versionId}) \u2014 description=${finalModelDescription.length} chars, newImages=${addSampleImageIds.length}`
+  );
+  await runMutationStep("model.upsert", {
     id: modelId,
     name: modelName,
     description: finalModelDescription,
     type: normalizeModelType(raw.modelType),
+    uploadType,
     tagsOnModels: normalizeStringList2(raw.tags, 20).map((name) => ({ name })),
     nsfw: Boolean(raw.nsfw),
     sfwOnly: Boolean(raw.sfwOnly),
@@ -29614,7 +29635,7 @@ async function updateCivitaiExistingModel(raw, deps) {
   if (steps !== null) versionPayload.steps = steps;
   if (clipSkip !== null) versionPayload.clipSkip = clipSkip;
   if (raw.confirmBaseModelAttestation) versionPayload.baseModelAttestation = true;
-  await trpc.mutate("modelVersion.upsert", versionPayload);
+  await runMutationStep("modelVersion.upsert", versionPayload);
   let postId = raw.civitaiPostId && Number.isInteger(Number(raw.civitaiPostId)) && Number(raw.civitaiPostId) > 0 ? Number(raw.civitaiPostId) : null;
   const cleanTitle = typeof raw.samplePostTitle === "string" ? raw.samplePostTitle.trim() : "";
   const cleanDetail = sanitizePostHtml(raw.samplePostDetail);
@@ -29628,7 +29649,7 @@ async function updateCivitaiExistingModel(raw, deps) {
     if (raw.samplePostDetail !== void 0) {
       postUpdatePayload.detail = cleanDetail || null;
     }
-    await trpc.mutate("post.update", postUpdatePayload);
+    await runMutationStep("post.update", postUpdatePayload);
   }
   if (addSampleImageIds.length > 0) {
     const mcpClient = new CivitaiMcpClient(apiKey, {
@@ -29716,6 +29737,10 @@ async function updateCivitaiExistingModel(raw, deps) {
     );
   }
   clearCivitaiUserProfileCache();
+  logger.info(
+    "CivitaiModelEdit",
+    `Saved model #${modelId} (version #${versionId}, addedImages=${addedImageCount})`
+  );
   return {
     ok: true,
     civitaiModelId: modelId,
@@ -29732,6 +29757,7 @@ var init_civitaiModelEditService = __esm({
   "src/server/services/civitai/civitaiModelEditService.ts"() {
     init_db();
     init_config();
+    init_logger();
     init_scannerService();
     init_civitaiImagePayload();
     init_civitaiMcpClient();
@@ -29764,6 +29790,7 @@ var init_civitaiModelsRoutes = __esm({
     init_civitaiModelPerformanceService();
     init_civitaiModelEditService();
     init_civitaiTrpcClient();
+    init_logger();
     init_httpError();
     civitaiModelsRouter = Router12();
     VALID_PERIODS = /* @__PURE__ */ new Set(["day", "week", "month", "year"]);
@@ -29857,7 +29884,9 @@ var init_civitaiModelsRoutes = __esm({
         res.json(data);
       } catch (err) {
         const status = err instanceof CivitaiModelEditValidationError ? 400 : err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;
-        res.status(status).json({ error: getErrorMessage(err, "Failed to load Civitai model details") });
+        const message = getErrorMessage(err, "Failed to load Civitai model details");
+        logger.error("CivitaiModelEdit", `GET /edit-details failed for model #${req.params.civitaiModelId}`, message);
+        res.status(status).json({ error: message });
       }
     });
     civitaiModelsRouter.post("/:civitaiModelId/update", async (req, res) => {
@@ -29870,7 +29899,9 @@ var init_civitaiModelsRoutes = __esm({
         res.json(result);
       } catch (err) {
         const status = err instanceof CivitaiModelEditValidationError ? 400 : err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;
-        res.status(status).json({ error: getErrorMessage(err, "Failed to save Civitai model updates") });
+        const message = getErrorMessage(err, "Failed to save Civitai model updates");
+        logger.error("CivitaiModelEdit", `POST /update failed for model #${req.params.civitaiModelId}`, message);
+        res.status(status).json({ error: message });
       }
     });
   }
