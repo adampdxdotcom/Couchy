@@ -1,0 +1,768 @@
+================================================================================
+THE PRACTICAL DEVELOPER'S GUIDE TO CIVITAI'S API, tRPC, AND MCP SERVER
+================================================================================
+
+If you've ever tried to build tooling around Civitai — uploading LoRAs,
+managing drafts, editing model pages, publishing articles, or posting sample
+images — you've probably noticed a big gap in the public documentation.
+
+Civitai's official REST API (/api/v1/...) is great for reading public models
+and images, but almost none of the creator write workflows live there.
+Instead, real-world Civitai automation spans FOUR distinct surfaces:
+
+  1. Public REST API v1     (https://civitai.com/api/v1/...)
+  2. Internal tRPC API      (https://civitai.com/api/trpc/<procedure>)
+  3. Multipart Upload API   (https://civitai.com/api/upload...)
+  4. Streamable HTTP MCP    (https://mcp.civitai.com/mcp)
+
+The good news: all four accept the exact same API key via a standard Bearer
+token header (`Authorization: Bearer <CIVITAI_API_KEY>`).
+
+This guide walks through how each surface works, how Civitai's data model
+actually fits together, and every non-obvious gotcha we ran into while
+building a full end-to-end LoRA uploader, draft manager, and article publisher.
+
+
+--------------------------------------------------------------------------------
+1. AUTHENTICATION & THE .COM / .RED SPLIT
+--------------------------------------------------------------------------------
+
+Generate a personal API key in your Civitai account settings and pass it on
+every request:
+
+  Authorization: Bearer YOUR_CIVITAI_API_KEY
+
+One quirk to know up front for read endpoints:
+
+Civitai serves restricted/NSFW-filtered models differently across
+`https://civitai.com` and `https://civitai.red`. If a public REST request like
+`GET https://civitai.com/api/v1/models/<id>` returns 404, 403, or 451, the
+model may still exist on `https://civitai.red/api/v1/models/<id>`.
+
+If you want to link users to the right web page, you can probe:
+
+  HEAD https://civitai.com/models/<id>   (with redirect: "manual")
+
+If it redirects or returns 404/403/451, fall back to `https://civitai.red`.
+
+
+--------------------------------------------------------------------------------
+2. THE MENTAL MODEL: MODEL POST vs. VERSION vs. SAMPLE IMAGE POST
+--------------------------------------------------------------------------------
+
+This trips up almost everyone building a Civitai uploader for the first time.
+On the Civitai website, a model page looks like one unified form. Under the
+hood, it is THREE separate entities:
+
+  1. Model ("Model Post")       -> tRPC: model.upsert
+     - Holds the Model Name, rich-text HTML Description (the big writeup on
+       the model page), model type (LORA, LoCon, DoRA, etc.), tags, license
+       permissions, NSFW/POI/Minor flags, and status (Draft, Published, etc.).
+
+  2. Model Version              -> tRPC: modelVersion.upsert + modelFile.create
+     - Belongs to a Model (`modelId`).
+     - Holds Version Name ("v1.0"), Base Model ("Flux.1 D", "SDXL 1.0", etc.),
+       trigger words (`trainedWords`), steps, clipSkip, version-specific notes
+       (`description`), and the attached `.safetensors` file record.
+
+  3. Sample / Showcase Post     -> MCP: create_post  |  tRPC: post.*
+     - A *separate* Image Post linked to the version via `modelVersionId`.
+     - Holds its own `title`, optional `detail` (caption/description for the
+       image gallery post itself), and an ordered list of 1-20 sample images
+       (image #1 becomes the model's cover image).
+
+Why this matters:
+- Editing a Model's rich-text page writeup means updating `model.description`
+  via `model.upsert` — NOT `post.update`.
+- Updating or adding sample images means talking to the `post.*` endpoints
+  (and MCP `upload_image` / `create_post`), linked via `modelVersionId`.
+- If you want the linked sample image post to carry the same title as your
+  model, set the post's `title` to the Model Name when creating or updating it.
+
+
+--------------------------------------------------------------------------------
+3. SPEAKING TO CIVITAI'S INTERNAL tRPC API
+--------------------------------------------------------------------------------
+
+Civitai's web frontend uses tRPC + SuperJSON, and the exact same endpoints
+accept your Bearer API key from server-side code.
+
+Base URL:
+  https://civitai.com/api/trpc/<procedure>
+
+Common Headers:
+  Authorization: Bearer <CIVITAI_API_KEY>
+  Accept: application/json
+  Content-Type: application/json   (for POST mutations)
+
+3.1 Queries (HTTP GET)
+----------------------
+Wrap your input object inside `{ "json": ... }`, JSON-stringify it, and URL-
+encode it into the `input` query parameter:
+
+  GET https://civitai.com/api/trpc/model.getById?input=%7B%22json%22%3A%7B%22id%22%3A123456%7D%7D
+
+In TypeScript:
+
+  const encoded = encodeURIComponent(JSON.stringify({ json: input }));
+  const url = `https://civitai.com/api/trpc/${procedure}?input=${encoded}`;
+
+3.2 Mutations (HTTP POST)
+-------------------------
+Send a JSON body wrapped in `{ "json": ... }`:
+
+  POST https://civitai.com/api/trpc/model.upsert
+  Content-Type: application/json
+
+  {
+    "json": {
+      "name": "My LoRA",
+      "type": "LORA",
+      "status": "Draft",
+      ...
+    }
+  }
+
+3.3 GOTCHA #1: SuperJSON Date Metadata (`meta.values`)
+------------------------------------------------------
+If a mutation accepts a `Date` field — specifically `publishedAt` on
+`model.publish`, `modelVersion.publish`, or `article.upsert` — sending a plain
+ISO string inside `json` will FAIL Zod validation!
+
+Civitai uses SuperJSON to deserialize dates on the server. You must include a
+sibling `meta.values` block telling SuperJSON which keys are Dates:
+
+  {
+    "json": {
+      "id": 123456,
+      "versionIds": [789012],
+      "publishedAt": "2026-12-10T18:00:00.000Z"
+    },
+    "meta": {
+      "values": {
+        "publishedAt": ["Date"]
+      }
+    }
+  }
+
+Without that `meta` block, scheduling or publishing with a date will throw a
+type error every time.
+
+3.4 Unwrapping Responses & Parsing Nested Zod Errors
+----------------------------------------------------
+A successful tRPC response looks like:
+
+  {
+    "result": {
+      "data": {
+        "json": { ... actual payload ... },
+        "meta": { ... optional superjson metadata ... }
+      }
+    }
+  }
+
+So unwrap `parsed?.result?.data?.json ?? parsed?.result?.data`.
+
+GOTCHA #2: Stringified Zod Error Arrays
+When a mutation fails validation, Civitai often packs the Zod issue array as a
+JSON-encoded *string* inside `error.json.message`:
+
+  {
+    "error": {
+      "json": {
+        "message": "[{\"path\":[\"status\"],\"message\":\"Invalid option: expected one of \\\"Draft\\\"|...\"}]"
+      }
+    }
+  }
+
+If your error handler checks whether `error.json.message` starts with `[` and
+`JSON.parse`s it, you can cleanly format `"status: Invalid option..."` instead
+of dumping raw escaped JSON to your users.
+
+
+--------------------------------------------------------------------------------
+4. USING CIVITAI'S STREAMABLE HTTP MCP SERVER
+--------------------------------------------------------------------------------
+
+Civitai runs an official Model Context Protocol (MCP) server at:
+
+  https://mcp.civitai.com/mcp
+
+Even if you aren't building an AI agent, this endpoint is genuinely useful for
+normal backend code! It provides clean, stable tools for:
+  - `whoami`        -> check API key validity, username, tier, mute/onboarded state
+  - `upload_image`  -> upload base64 images and get back a Civitai image UUID
+  - `create_post`   -> create a draft image post (optionally tied to a modelVersionId)
+  - `list_comments` -> fetch nested comment threads on models, posts, or images
+
+4.1 The Streamable HTTP Handshake
+---------------------------------
+MCP over Streamable HTTP is stateful per session. Every request sends:
+
+  Content-Type: application/json
+  Accept: application/json, text/event-stream
+  Authorization: Bearer <CIVITAI_API_KEY>
+
+Step 1: Initialize a session
+  POST https://mcp.civitai.com/mcp
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {},
+      "clientInfo": { "name": "my-civitai-tool", "version": "1.0.0" }
+    }
+  }
+
+Read the `mcp-session-id` header from the HTTP response and attach
+`mcp-session-id: <sessionId>` to every subsequent request.
+
+Step 2: Send the initialized notification (no `id` field)
+  POST https://mcp.civitai.com/mcp
+  {
+    "jsonrpc": "2.0",
+    "method": "notifications/initialized"
+  }
+  (This may return HTTP 202 with an empty body — that's normal.)
+
+Step 3: Call tools via `tools/call`
+  POST https://mcp.civitai.com/mcp
+  {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "whoami",
+      "arguments": {}
+    }
+  }
+
+4.2 GOTCHA #3: Dual Response Format (JSON or SSE) + Nested Tool Results
+-----------------------------------------------------------------------
+Because the `Accept` header allows both JSON and SSE, the MCP server may reply
+with either:
+  - Plain JSON: `{"jsonrpc":"2.0","id":2,"result":{...}}`
+  - Server-Sent Events: lines like `data: {"jsonrpc":"2.0","id":2,"result":{...}}`
+
+Parse both! If the body doesn't start with `{`, scan lines starting with
+`data:` and JSON-parse the payload matching your request `id`.
+
+Similarly, once you have `rpc.result`:
+  - Check `rpc.result.isError` first (tool errors can arrive inside an HTTP 200!).
+  - Tool data may live in `rpc.result.structuredContent`, OR as a JSON string
+    inside `rpc.result.content[0].text`. Check `structuredContent` first, then
+    fall back to parsing `content[0].text`.
+
+4.3 Verified MCP Tools & Practical Tips
+---------------------------------------
+1) `whoami`
+   Arguments: `{}`
+   Returns: `{ userId, username, tier, muted, isOnboarded, isModerator }`
+   Tip: Before attempting to create a post, check `muted === true` or
+   `isOnboarded === false` so you can fail fast with a clear message.
+
+2) `upload_image`
+   Arguments:
+   {
+     "data": "<base64-encoded image bytes>",
+     "contentType": "image/jpeg"   // or "image/png"
+   }
+   Returns: `{ uuid, width, height }`
+
+   Display CDN URL once uploaded:
+     https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/<uuid>/width=1024
+
+   GOTCHA #4: HTTP 413 Payload Too Large on PNGs
+   Because `upload_image` sends base64 inside JSON, large lossless PNGs (with
+   embedded ComfyUI workflows) often trigger HTTP 413 / payload-too-large
+   errors. Convert to high-quality JPEG (preserving EXIF/prompt metadata where
+   desired), or automatically fall back to JPEG when a PNG upload hits 413.
+
+3) `create_post`
+   Arguments:
+   {
+     "images": [
+       { "uuid": "...", "width": 1024, "height": 1024, "type": "image" }
+     ],
+     "publish": false,           // Always false for drafts!
+     "title": "My Model Name",   // Optional
+     "detail": "<p>...</p>",     // Optional post caption
+     "tags": ["character"],      // Optional
+     "modelVersionId": 789012    // Links this post to a Model Version!
+   }
+   Limits: 1 to 20 images per post.
+   Returns: `{ id (or postId), processingImageIds }`
+
+4) `list_comments`
+   Arguments:
+   {
+     "entityType": "model",      // "image" | "post" | "model"
+     "entityId": 123456,
+     "depth": 2,
+     "sort": "Newest",           // "Newest" | "Oldest"
+     "includeFull": true
+   }
+   Returns nested comments and replies with HTML content and reaction counts.
+
+
+--------------------------------------------------------------------------------
+5. TUTORIAL: UPLOADING A LoRA END-TO-END (5-STEP RESUMABLE PIPELINE)
+--------------------------------------------------------------------------------
+
+Creating a new LoRA on Civitai takes 5 sequential stages. Because uploading a
+200 MB - 2 GB `.safetensors` file can fail midway, design your pipeline to be
+**resumable**: persist `modelId`, `versionId`, `fileCreated`, and `postId` as
+each stage succeeds so a retry skips already-completed steps instead of
+creating duplicate drafts.
+
+Let's walk through all 5 stages.
+
+----------------------------------------
+STEP 1: Create the Draft Model
+----------------------------------------
+Endpoint: POST /api/trpc/model.upsert
+
+  {
+    "json": {
+      "name": "My Character LoRA",
+      "description": "<p>Recommended weight: 0.8 - 1.0</p>",
+      "type": "LORA",                 // "LORA" | "LoCon" | "DoRA"
+      "uploadType": "Created",
+      "status": "Draft",
+      "tagsOnModels": [{ "name": "character" }],
+      "nsfw": false,
+      "poi": false,
+      "minor": false,
+      "sfwOnly": false,
+      "allowNoCredit": true,
+      "allowCommercialUse": ["Image", "RentCivit", "Rent", "Sell"],
+      "allowDerivatives": true,
+      "allowDifferentLicense": true
+    }
+  }
+
+Note on `allowCommercialUse`:
+  Valid values include `"Image"`, `"RentCivit"`, `"Rent"`, `"Sell"`, or
+  `["None"]` if commercial use is disallowed.
+
+Response gives you `{ id: modelId }`.
+
+----------------------------------------
+STEP 2: Create the Model Version
+----------------------------------------
+Endpoint: POST /api/trpc/modelVersion.upsert
+
+  {
+    "json": {
+      "modelId": 123456,
+      "name": "v1.0",
+      "baseModel": "Flux.1 D",
+      "description": "<p>Initial release notes</p>",
+      "trainedWords": ["mytriggerword"],
+      "status": "Draft",
+      "steps": 2400,                  // optional
+      "clipSkip": 2                   // optional
+    }
+  }
+
+Note on `baseModelAttestation`:
+  Certain newer base models (for example, `MiniMax H3`) require passing
+  `"baseModelAttestation": true` to confirm you have the right to distribute
+  weights trained on that base model.
+
+Response gives you `{ id: versionId }`.
+
+----------------------------------------
+STEP 3: Multipart Upload the .safetensors File + Register It
+----------------------------------------
+Model weights do NOT go through tRPC or MCP. They go through Civitai's
+presigned S3 / Backblaze B2 multipart upload endpoints.
+
+3a) Start the upload session:
+  POST https://civitai.com/api/upload
+  Authorization: Bearer <CIVITAI_API_KEY>
+  Content-Type: application/json
+
+  {
+    "filename": "my_lora.safetensors",   // use encodeURIComponent(filename)
+    "type": "model",
+    "size": 234881024,                   // exact byte size on disk
+    "mimeType": "application/octet-stream"
+  }
+
+Response:
+  {
+    "urls": [
+      { "url": "https://s3.us-west-004.backblazeb2.com/...", "partNumber": 1 },
+      { "url": "https://s3.us-west-004.backblazeb2.com/...", "partNumber": 2 },
+      { "url": "https://s3.us-west-004.backblazeb2.com/...", "partNumber": 3 }
+    ],
+    "bucket": "civitai-b2",
+    "key": "model/12345/my_lora.safetensors",
+    "uploadId": "4_z...",
+    "backend": "b2",
+    "chunkSize": 104857600               // optional — may be omitted!
+  }
+
+GOTCHA #5: Missing `chunkSize`
+`/api/upload` does not always return `chunkSize`. When it's missing, infer it
+from `fileSize` and `urls.length`:
+  - If `urls.length <= 1`, chunkSize = `fileSize`.
+  - If `Math.ceil(fileSize / 100MB) === urls.length`, use 100 MB (Civitai's
+    standard B2/S3 part size).
+  - If `Math.ceil(fileSize / 25MB) === urls.length`, use 25 MB.
+  - Otherwise fall back to `Math.ceil(fileSize / urls.length)`.
+Always sort `urls` by `partNumber` and skip any part where
+`(partNumber - 1) * chunkSize >= fileSize`.
+
+3b) PUT each chunk to its presigned URL:
+  PUT <presigned_url>
+  Content-Type: application/octet-stream
+  Content-Length: <exact chunk length in bytes>
+  Body: <raw bytes for that chunk>
+
+Save the `ETag` response header from each part:
+  parts.push({ ETag: responseEtag, PartNumber: partNumber });
+
+GOTCHA #6 (MAJOR): Node.js `fetch()` / Undici Hangs on Backblaze B2 Uploads!
+If you are using Node.js 18/20/22+, DO NOT use global `fetch()` (Undici) to
+`PUT` 100 MB chunks to `s3.us-west-004.backblazeb2.com`. In practice, Undici
+frequently stalls at 0% for 15+ minutes before throwing a generic
+`fetch failed` error — often triggered by IPv6 Happy Eyeballs stalls, large
+buffered request bodies, or Undici's fixed 5-minute `headersTimeout`.
+
+The rock-solid fix:
+  - Stream each part directly from disk using `fs.createReadStream(filePath,
+    { start: offset, end: offset + length - 1, highWaterMark: 256 * 1024 })`
+    piped manually with backpressure into Node's native `https.request()`.
+  - Set explicit `Content-Length` and `Content-Type: application/octet-stream`.
+  - Enforce three separate timeouts:
+      * connect timeout    (e.g. 30s)
+      * inactivity timeout (e.g. 60s, reset whenever socket flushes/drains)
+      * response timeout   (e.g. 60s after the final byte finishes sending)
+  - On retry, pass `family: 4` to force IPv4 if dual-stack stalled.
+  - Validate that every presigned URL uses `https:` and a public hostname
+    before connecting (standard SSRF hygiene), and never log the full URL
+    because its query string contains signed S3 credentials.
+
+3c) Abort on failure (cleanup):
+If any part fails permanently, send a best-effort abort so you don't leak
+orphaned multipart sessions:
+
+  POST https://civitai.com/api/upload/abort
+  { "bucket": "...", "key": "...", "uploadId": "...", "backend": "..." }
+
+3d) Complete the multipart upload:
+  POST https://civitai.com/api/upload/complete
+  Authorization: Bearer <CIVITAI_API_KEY>
+  Content-Type: application/json
+
+  {
+    "bucket": "civitai-b2",
+    "key": "model/12345/my_lora.safetensors",
+    "type": "model",
+    "uploadId": "4_z...",
+    "parts": [
+      { "ETag": "\"abc...\"", "PartNumber": 1 },
+      { "ETag": "\"def...\"", "PartNumber": 2 }
+    ],
+    "backend": "b2"
+  }
+
+GOTCHA #7 (MAJOR): Protocol-less Backblaze B2 `Location` Breaks `modelFile.create`
+`/api/upload/complete` is supposed to return the final file URL in `Location`
+or `url`. On Backblaze B2, it often returns a protocol-less string like:
+
+  "civitai-b2/model/12345/my_lora.safetensors"
+
+(or `null` on an idempotent retry). If you pass that straight into
+`modelFile.create`, Civitai's Zod `z.url()` check REJECTS it!
+
+The fix (which matches Civitai's own frontend client):
+Validate whether the returned `Location`/`url` parses as a valid `https://`
+URL. If it does NOT, take the first presigned part URL (`sortedParts[0].url`)
+and strip its query string (`url.split('?')[0]`). That gives you the clean,
+valid HTTPS object URL.
+
+3e) Register the file on the Model Version:
+  POST /api/trpc/modelFile.create
+
+  {
+    "json": {
+      "modelVersionId": 789012,
+      "name": "my_lora.safetensors",
+      "url": "https://s3.us-west-004.backblazeb2.com/civitai-b2/model/12345/my_lora.safetensors",
+      "sizeKB": 229376,               // Math.round(fileSize / 1024)
+      "type": "Model",
+      "backend": "b2",
+      "s3Path": "model/12345/my_lora.safetensors"
+    }
+  }
+
+----------------------------------------
+STEP 4: Upload Sample Images & Poll Moderation Scans
+----------------------------------------
+1. Upload 1 to 20 sample images via MCP `upload_image` -> collect
+   `{ uuid, width, height, type: "image" }`.
+2. Attach them to the version via MCP `create_post` with:
+     `modelVersionId: versionId`
+     `publish: false`
+     `title: modelName`
+3. If you are staying in **Draft** mode, you're done!
+4. If you plan to **Publish** or **Schedule** right away, Civitai requires
+   images to finish moderation scanning first. Poll:
+
+     GET /api/trpc/post.getEdit?input={"json":{"id":<postId>}}
+
+   Inspect `image.ingestion` on every image in the returned `images` array:
+     - `"pending"` or `"rescan"` -> still scanning; wait a few seconds and retry
+     - `"blocked"` -> halt immediately and surface `image.blockedFor`
+     - anything else (e.g. `"scanned"`) -> ready!
+
+----------------------------------------
+STEP 5: Publish or Schedule (Optional)
+----------------------------------------
+- Leave as Draft: do nothing further. Your draft is ready on Civitai.
+- Publish or Schedule an entire Model (including one or more versions):
+
+  POST /api/trpc/model.publish
+  {
+    "json": {
+      "id": 123456,
+      "versionIds": [789012],
+      "publishedAt": "2026-12-10T18:00:00.000Z"   // omit to publish immediately
+    },
+    "meta": {
+      "values": { "publishedAt": ["Date"] }       // REQUIRED when publishedAt is set!
+    }
+  }
+
+- Publish or Schedule just a newly added Version on an existing Model:
+
+  POST /api/trpc/modelVersion.publish
+  {
+    "json": {
+      "id": 789012,
+      "publishedAt": "2026-12-10T18:00:00.000Z"   // omit to publish immediately
+    },
+    "meta": {
+      "values": { "publishedAt": ["Date"] }       // REQUIRED when publishedAt is set!
+    }
+  }
+
+
+--------------------------------------------------------------------------------
+6. TUTORIAL: LISTING & EDITING EXISTING MODELS AND DRAFTS
+--------------------------------------------------------------------------------
+
+To let users pick and edit their existing drafts, scheduled releases, or
+published models:
+
+6.1 Listing Your Drafts & Scheduled Models
+------------------------------------------
+  GET /api/trpc/model.getMyDraftModels?input={"json":{"page":1,"limit":50}}
+
+Returns `{ items: [...] }` where each item includes `id`, `name`, `status`,
+`type`, and `modelVersions`.
+
+6.2 Loading Editable Model, Version & Post Details
+--------------------------------------------------
+1. Fetch the model:
+     GET /api/trpc/model.getById?input={"json":{"id":123456}}
+   This gives you the model's `status`, `uploadType`, `description`, `tagsOnModels`,
+   content/license flags, and `modelVersions`.
+
+2. Discover the linked Sample Post ID (`postId`):
+   Sometimes `model.getById` doesn't include `postId` on the version object.
+   Fall back to:
+     GET /api/trpc/modelVersion.getById?input={"json":{"id":789012,"withFiles":false}}
+   and check `posts[0].id` or `postId`.
+
+3. Fetch the editable Sample Post:
+     GET /api/trpc/post.getEdit?input={"json":{"id":<postId>}}
+   This returns the post's `title`, `detail`, and current `images` array.
+
+6.3 Updating an Existing Model & Version (CRITICAL GOTCHAS!)
+------------------------------------------------------------
+GOTCHA #8: `model.upsert` REQUIRES `status` (and `uploadType`) on Edits!
+If you call `model.upsert` with `{ id: 123456, name: "...", description: "..." }`
+and omit `status`, Civitai rejects the entire save with:
+
+  status: Invalid option: expected one of "Draft"|"Training"|"Published"|
+  "Scheduled"|"Unpublished"|"UnpublishedViolation"|"GatherInterest"|"Deleted"
+
+And if you hardcode `"status": "Draft"`, you risk accidentally downgrading a
+Published or Scheduled model! Always read `status` and `uploadType` from
+`model.getById` and pass them back unchanged on `model.upsert`. Do the same for
+`versionStatus` when calling `modelVersion.upsert`.
+
+GOTCHA #9: Stale Read Cache Right After `model.upsert`
+Immediately after `model.upsert` succeeds, calling `model.getById` can return
+stale cached / read-replica data for a short window. If your UI automatically
+re-fetches `model.getById` right after saving and resets form state from it,
+the user's freshly saved edits can appear to revert right in front of them!
+Instead, update your local client state in place after a successful save (only
+re-fetching when new images/posts were created).
+
+6.4 Appending More Images to an Existing Sample Post
+----------------------------------------------------
+If the version already has a linked `postId`, don't call `create_post` again.
+Instead:
+  1. Upload each new image via MCP `upload_image` -> `{ uuid, width, height }`.
+  2. Query `post.getEdit` to find `nextIndex = existingPost.images.length`.
+  3. For each new image, call:
+
+     POST /api/trpc/post.addImage
+     {
+       "json": {
+         "postId": 555666,
+         "url": "<image-uuid>",
+         "name": "sample_04.jpg",
+         "width": 1024,
+         "height": 1024,
+         "index": 3,
+         "type": "image"
+       }
+     }
+
+  4. To update the post's title or detail:
+
+     POST /api/trpc/post.update
+     {
+       "json": {
+         "id": 555666,
+         "title": "Updated Model Name"
+       }
+     }
+
+     Tip: Only include fields (`title`, `detail`) in `post.update` when you
+     actually intend to change them, so you never accidentally clear untouched
+     fields.
+
+
+--------------------------------------------------------------------------------
+7. TUTORIAL: CIVITAI ARTICLES & LOSSLESS RICH-TEXT HTML
+--------------------------------------------------------------------------------
+
+Civitai's Articles feature also lives on tRPC under `article.*`:
+
+  - List your drafts:
+      GET /api/trpc/article.getMyDraftArticles?input={"json":{"page":1,"limit":50}}
+
+  - List published articles by username:
+      GET /api/trpc/article.getInfinite?input={"json":{"username":"...","browsingLevel":31,"limit":50}}
+      (Note: `browsingLevel: 31` is the full bitmask PG|PG13|R|X|XXX.)
+
+  - Fetch one article:
+      GET /api/trpc/article.getById?input={"json":{"id":98765}}
+
+  - Create or update an article:
+      POST /api/trpc/article.upsert
+
+      {
+        "json": {
+          "id": 98765,                         // omit when creating a new draft
+          "title": "My Article Title",
+          "content": "<h2>Intro</h2><p>...</p>",
+          "tags": [{ "name": "guide" }],
+          "nsfw": false,
+          "userNsfwLevel": 1,                  // 1 for SFW, 4 for NSFW
+          "status": "Draft",                   // "Draft" | "Published"
+          "cover": "<image-uuid>",             // uploaded via MCP upload_image
+          "coverImage": {
+            "url": "<image-uuid>",
+            "width": 1200,
+            "height": 675,
+            "type": "image"
+          },
+          "publishedAt": "2026-12-03T12:00:00.000Z"  // only when status="Published"
+        },
+        "meta": {
+          "values": { "publishedAt": ["Date"] }      // REQUIRED if publishedAt is set
+        }
+      }
+
+GOTCHA #10: Preserving Civitai-Only TipTap Embeds on Round-Trip Edits
+---------------------------------------------------------------------
+Both Civitai Model Descriptions and Civitai Articles store HTML generated by
+Civitai's customized TipTap editor. That HTML can contain custom blocks that a
+standard TipTap/ProseMirror instance does NOT recognize — such as:
+  - `<figure>`, `<edge-media>`, `<video>`, `<iframe>`, `<table>`
+  - `<div data-youtube-video>`, `<div data-type="media">`, `<div data-strawpoll>`,
+    image carousels, and Civitai model embed cards.
+
+If you load raw Civitai HTML straight into a basic TipTap editor and save it
+back, TipTap will silently strip those unknown elements!
+
+How to do lossless round-trip editing:
+  1. On load (server-side): scan the HTML for custom Civitai block elements,
+     store each original sanitized HTML block in a map (`{ "block-1": "<div ...>" }`),
+     and replace it in the editor HTML with a lightweight atomic placeholder
+     node (`<div data-civitai-preserved="block-1">Preserved Civitai embed</div>`).
+  2. In your TipTap editor: register a simple atomic Node extension that renders
+     a non-editable badge for `data-civitai-preserved` so users can move or
+     delete it without corrupting its HTML.
+  3. On save (server-side): swap each placeholder back to its original stored
+     HTML block before sending to `model.upsert` or `article.upsert`.
+
+BONUS FRONTEND GOTCHA (TipTap v3):
+If you use TipTap v3 and disable the editor while saving (`editor.setEditable(false)`
+then `editor.setEditable(true)`), be aware that `setEditable` defaults its
+second parameter `emitUpdate` to `true`! That causes `onUpdate` to fire the
+moment your save finishes — which can accidentally wipe out error banners if
+your `onUpdate` handler clears validation errors. Always call:
+
+  editor.setEditable(!disabled, false);
+
+
+--------------------------------------------------------------------------------
+8. QUICK-REFERENCE CHEAT SHEET
+--------------------------------------------------------------------------------
+
+AUTH HEADER (all 4 surfaces)
+  Authorization: Bearer <CIVITAI_API_KEY>
+
+REST v1 (Read-Only)
+  GET  https://civitai.com/api/v1/models/:id        (fallback: civitai.red)
+  GET  https://civitai.com/api/v1/models
+  GET  https://civitai.com/api/v1/images
+
+MCP SERVER (JSON-RPC 2.0 over Streamable HTTP)
+  POST https://mcp.civitai.com/mcp
+  Methods: initialize -> notifications/initialized -> tools/call
+  Tools:   whoami | upload_image | create_post | list_comments
+
+MULTIPART WEIGHTS UPLOAD (S3 / Backblaze B2)
+  POST https://civitai.com/api/upload               (start session)
+  PUT  <presigned-part-url>                         (stream via Node https.request!)
+  POST https://civitai.com/api/upload/complete      (finalize; sanitize Location!)
+  POST https://civitai.com/api/upload/abort         (cleanup on failure)
+
+INTERNAL tRPC (GET = query, POST = mutation)
+  Models:    model.getMyDraftModels | model.getById | model.upsert | model.publish
+  Versions:  modelVersion.getById   | modelVersion.upsert | modelVersion.publish
+  Files:     modelFile.create
+  Posts:     post.getEdit           | post.update   | post.addImage
+  Articles:  article.getMyDraftArticles | article.getInfinite
+             article.getById        | article.upsert
+
+TOP 10 GOTCHAS SUMMARY
+  1. Always send `meta: { values: { publishedAt: ["Date"] } }` with ISO dates.
+  2. Parse bracketed JSON strings inside `error.json.message` for real Zod errors.
+  3. MCP responses may be either JSON or SSE (`data: ...`), and results may be
+     in `structuredContent` or JSON-stringified `content[0].text`.
+  4. MCP `upload_image` base64 PNGs can hit HTTP 413 — fall back to JPEG.
+  5. `/api/upload` may omit `chunkSize` — infer it from `fileSize` & part count.
+  6. Never use Node Undici `fetch()` for 100 MB B2 `PUT`s — stream via native
+     `https.request` with explicit timeouts and IPv4 retry fallback.
+  7. `/api/upload/complete` can return a protocol-less B2 `Location` — fall back
+     to `firstPresignedPartUrl.split("?")[0]` before calling `modelFile.create`.
+  8. `model.upsert` requires `status` and `uploadType` on edits; preserve the
+     existing status so you don't error or downgrade Published models to Draft.
+  9. Don't immediately overwrite editor state from `model.getById` right after
+     `model.upsert` — it can serve stale cached data briefly.
+ 10. Preserve unknown Civitai TipTap embeds with placeholders when round-tripping
+     model descriptions or articles, and pass `false` as the 2nd arg to TipTap
+     v3's `editor.setEditable(!disabled, false)`.
