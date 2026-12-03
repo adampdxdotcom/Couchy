@@ -846,3 +846,84 @@ TOP 12 GOTCHAS SUMMARY
  12. Fetch `/api/v1/enums` + authenticated `tag.getAll` (`categories: true`) for
      always-fresh base models, model types, and category IDs — and preserve
      untouched keys inside `version.settings` (like `turbo`) on edits.
+
+
+--------------------------------------------------------------------------------
+9. SOURCES & REFERENCES
+--------------------------------------------------------------------------------
+
+Because Civitai's creator write endpoints are largely undocumented on the
+developer portal, this guide combines three types of primary sources:
+Civitai's open-source codebase, live API endpoints, and direct empirical
+testing against production.
+
+9.1 Civitai Open-Source Codebase (Primary Schema & Form Reference)
+------------------------------------------------------------------
+Repository:
+  https://github.com/civitai/civitai
+
+Key server Zod schemas & constants directly inspected:
+  - Model schemas (`modelUpsertSchema`, `getModelByIdSchema`, `publishModelSchema`):
+      https://github.com/civitai/civitai/blob/main/src/server/schema/model.schema.ts
+  - Model Version schemas (`modelVersionUpsertSchema2`, `recommendedSettingsSchema`,
+    `modelVersionPaidAccessInputSchema`):
+      https://github.com/civitai/civitai/blob/main/src/server/schema/model-version.schema.ts
+  - Tag & Category schema (`tagSchema`, `getTagsInput`):
+      https://github.com/civitai/civitai/blob/main/src/server/schema/tag.schema.ts
+  - Base Model Attestation rules (`baseModelsRequiringAttestation`,
+    `BASE_MODEL_ATTESTATION_STATEMENT`):
+      https://github.com/civitai/civitai/blob/main/src/shared/constants/base-model-attestation.constants.ts
+  - LoRA Strength Bounds (`LORA_STRENGTH_BOUNDS`):
+      https://github.com/civitai/civitai/blob/main/src/shared/constants/generation.constants.ts
+  - Core server enums & file constants (`baseModelTypes`, `modelFileFormats`, `modelFileFp`):
+      https://github.com/civitai/civitai/blob/main/src/server/common/constants.ts
+  - Monetization & Usage Controls documentation (`usageControl`, `paidAccess`):
+      https://github.com/civitai/civitai/blob/main/docs/features/monetization-rules.md
+
+Frontend forms inspected for exact client-side tRPC mutation payloads:
+  - Model create/edit form (category merging into `tagsOnModels`, `allowCommercialUse`,
+    `availability` / `sfwOnly` rules):
+      https://github.com/civitai/civitai/blob/main/src/components/Resource/Forms/ModelUpsertForm.tsx
+  - Model Version create/edit form (`epochs`, `settings`, `usageControl`, `requireAuth`,
+    `paidAccess`):
+      https://github.com/civitai/civitai/blob/main/src/components/Resource/Forms/ModelVersionUpsertForm.tsx
+
+9.2 Official Civitai Docs & Live Endpoints
+------------------------------------------
+  - Civitai Developer Portal (Public REST API v1 docs):
+      https://developer.civitai.com/
+  - Public Enums endpoint (live `ModelType`, `ActiveBaseModel`, `BaseModel`, `BaseModelType`):
+      https://civitai.com/api/v1/enums
+  - Public Tags endpoint:
+      https://civitai.com/api/v1/tags
+  - Civitai Streamable HTTP MCP Server:
+      https://mcp.civitai.com/mcp
+  - Civitai Multipart Upload endpoints:
+      https://civitai.com/api/upload
+      https://civitai.com/api/upload/complete
+      https://civitai.com/api/upload/abort
+
+9.3 Protocol & Editor Specs
+---------------------------
+  - Model Context Protocol (Streamable HTTP transport, `2025-03-26`):
+      https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
+  - tRPC Data Transformers (SuperJSON `{ json, meta: { values } }` wire format):
+      https://trpc.io/docs/server/data-transformers
+  - TipTap Editor API (`editor.setEditable(editable, emitUpdate)`):
+      https://tiptap.dev/docs/editor/api/editor
+
+9.4 Empirical Findings (Observed Against Production)
+----------------------------------------------------
+The following behaviors are not written down in public docs and were confirmed
+directly via live requests, error responses, and debugging against Civitai:
+  - Node.js Undici `fetch()` stalling on 100 MB Backblaze B2 `PUT`s vs. native
+    `https.request` streaming with IPv4 fallback
+  - Protocol-less B2 `Location` strings returned by `/api/upload/complete`
+    failing `modelFile.create` URL validation
+  - `/api/upload` omitting `chunkSize` in some sessions
+  - MCP `upload_image` returning HTTP 413 on large base64 PNGs and returning
+    either raw JSON or SSE (`data: ...`) payloads
+  - Zod validation errors serialized as a JSON string inside `error.json.message`
+  - `model.upsert` requiring `status` on edits and `model.getById` briefly
+    serving cached/read-replica data immediately after a write
+
