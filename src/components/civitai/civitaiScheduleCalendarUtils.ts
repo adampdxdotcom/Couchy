@@ -1,0 +1,152 @@
+import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+
+export interface ScheduledReleaseEntry {
+  key: string;
+  label: string;
+  iso: string;
+  dayKey: string;
+  timeLabel: string;
+}
+
+export interface CalendarCell {
+  date: Date;
+  dayKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+  isPast: boolean;
+  isToday: boolean;
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+/** Formats a local Date into `YYYY-MM-DD` in the user's local timezone. */
+export function toLocalDayKey(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/** Formats a local time label (e.g. "2:30 PM") for tooltip display. */
+export function formatLocalTimeLabel(date: Date): string {
+  return date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+/** Splits a `YYYY-MM-DDTHH:mm` value into date and time parts with safe fallbacks. */
+export function splitDateTimeLocal(value: string): { datePart: string; timePart: string } {
+  const [rawDate, rawTime] = value.split('T');
+  const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(rawDate || '');
+  const timeValid = /^\d{2}:\d{2}/.test(rawTime || '');
+  const fallback = new Date();
+  return {
+    datePart: dateValid ? rawDate : toLocalDayKey(fallback),
+    timePart: timeValid ? rawTime.slice(0, 5) : `${pad2(fallback.getHours())}:${pad2(fallback.getMinutes())}`,
+  };
+}
+
+/** Parses `YYYY-MM-DD` as a local midnight Date (avoiding UTC off-by-one shifts). */
+export function parseLocalDayKey(dayKey: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const parsed = new Date(year, month, day, 0, 0, 0, 0);
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month ||
+    parsed.getDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Indexes scheduled Civitai models and scheduled versions by local calendar day (`YYYY-MM-DD`).
+ * Optionally excludes `excludeKey` (`model-<id>` or `version-<id>`) when rescheduling an item.
+ */
+export function extractScheduledReleasesByDay(
+  drafts: CivitaiDraftModelItem[],
+  excludeKey?: string | null
+): Map<string, ScheduledReleaseEntry[]> {
+  const byDay = new Map<string, ScheduledReleaseEntry[]>();
+
+  const pushEntry = (key: string, label: string, iso: string | null) => {
+    if (!iso || (excludeKey && key === excludeKey)) return;
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return;
+    const dayKey = toLocalDayKey(parsed);
+    const list = byDay.get(dayKey) ?? [];
+    list.push({
+      key,
+      label,
+      iso,
+      dayKey,
+      timeLabel: formatLocalTimeLabel(parsed),
+    });
+    byDay.set(dayKey, list);
+  };
+
+  for (const item of drafts) {
+    const modelStatus = item.status.toLowerCase();
+    if (modelStatus === 'scheduled') {
+      pushEntry(`model-${item.id}`, item.name, item.publishedAt);
+      continue;
+    }
+
+    // For published models, include any individual versions scheduled for a future date
+    for (const ver of item.versions) {
+      if (ver.status.toLowerCase() === 'scheduled') {
+        const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
+        pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
+      }
+    }
+  }
+
+  for (const entries of byDay.values()) {
+    entries.sort((a, b) => new Date(a.iso).getTime() - new Date(b.iso).getTime());
+  }
+
+  return byDay;
+}
+
+/** Formats the soft inline conflict notice for a selected calendar day. */
+export function formatSameDayScheduleMessage(entries: ScheduledReleaseEntry[]): string | null {
+  if (entries.length === 0) return null;
+  if (entries.length === 1) {
+    return `${entries[0].label} is also scheduled on that day.`;
+  }
+  if (entries.length === 2) {
+    return `${entries[0].label} and ${entries[1].label} are also scheduled on that day.`;
+  }
+  const extraCount = entries.length - 2;
+  return `${entries[0].label}, ${entries[1].label} and ${extraCount} more are also scheduled on that day.`;
+}
+
+/** Builds a Sunday-first calendar grid (5 or 6 full weeks) for the given local month. */
+export function buildMonthGrid(year: number, monthIndex: number, now: Date = new Date()): CalendarCell[] {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const todayKey = toLocalDayKey(todayStart);
+
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const startOffset = firstOfMonth.getDay(); // 0 = Sun
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+
+  const cells: CalendarCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(year, monthIndex, 1 - startOffset + i, 0, 0, 0, 0);
+    const dayKey = toLocalDayKey(cellDate);
+    cells.push({
+      date: cellDate,
+      dayKey,
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth: cellDate.getMonth() === monthIndex,
+      isPast: cellDate.getTime() < todayStart.getTime(),
+      isToday: dayKey === todayKey,
+    });
+  }
+
+  return cells;
+}

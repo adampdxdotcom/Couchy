@@ -35,6 +35,7 @@ import {
 import { CivitaiSampleImagePicker } from './CivitaiSampleImagePicker.tsx';
 import { CivitaiUploadProgressView } from './CivitaiUploadProgressView.tsx';
 import { CivitaiDraftsAndScheduledPanel } from './CivitaiDraftsAndScheduledPanel.tsx';
+import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 import {
   deriveDefaultModelName,
   deriveDefaultVersionName,
@@ -1129,20 +1130,21 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
                         <Send className="w-3.5 h-3.5" />
                         <span>Publish Now</span>
                       </button>
+                    </div>
 
-                      {publishMode === 'schedule' && (
-                        <input
-                          type="datetime-local"
-                          disabled={isSubmitting}
+                    {publishMode === 'schedule' && (
+                      <div className="pt-1">
+                        <CivitaiScheduleCalendarPicker
                           value={scheduleLocalValue}
-                          onChange={(e) => {
-                            setScheduleLocalValue(e.target.value);
+                          onChange={(nextVal) => {
+                            setScheduleLocalValue(nextVal);
                             setValidationError(null);
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 focus:border-amber-500 focus:outline-none text-xs font-mono text-zinc-100"
+                          drafts={drafts}
+                          disabled={isSubmitting}
                         />
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   <button

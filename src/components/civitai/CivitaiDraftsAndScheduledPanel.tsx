@@ -21,6 +21,7 @@ import {
   localDateTimeToIso,
   toDateTimeLocalValue,
 } from './civitaiUploadHelpers.ts';
+import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 
 interface CivitaiDraftsAndScheduledPanelProps {
   items: CivitaiDraftModelItem[];
@@ -124,44 +125,47 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
 
     if (isEditingSchedule) {
       return (
-        <div className="flex flex-wrap items-center gap-2 pt-2">
-          <input
-            type="datetime-local"
+        <div className="flex flex-col sm:flex-row sm:items-start gap-3 pt-2">
+          <CivitaiScheduleCalendarPicker
             value={scheduleEditor.value}
-            onChange={(e) => setScheduleEditor({ key, value: e.target.value })}
-            className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 focus:border-indigo-500 focus:outline-none text-xs font-mono text-zinc-100"
+            onChange={(nextVal) => setScheduleEditor({ key, value: nextVal })}
+            drafts={items}
+            excludeKey={key}
+            disabled={isBusy}
           />
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => {
-              const iso = localDateTimeToIso(scheduleEditor.value);
-              if (!iso || new Date(iso).getTime() <= Date.now()) {
-                setFeedback({ type: 'error', message: 'Choose a future date and time.' });
-                return;
-              }
-              void runPublishAction(key, {
-                targetType: target.targetType,
-                modelId: target.modelId,
-                versionId: target.versionId,
-                versionIds: target.versionIds,
-                action: 'schedule',
-                scheduledAt: iso,
-              });
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer disabled:opacity-50"
-          >
-            {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>Confirm Schedule</span>
-          </button>
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => setScheduleEditor(null)}
-            className="px-2 py-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-          >
-            Cancel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                const iso = localDateTimeToIso(scheduleEditor.value);
+                if (!iso || new Date(iso).getTime() <= Date.now()) {
+                  setFeedback({ type: 'error', message: 'Choose a future date and time.' });
+                  return;
+                }
+                void runPublishAction(key, {
+                  targetType: target.targetType,
+                  modelId: target.modelId,
+                  versionId: target.versionId,
+                  versionIds: target.versionIds,
+                  action: 'schedule',
+                  scheduledAt: iso,
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Confirm Schedule</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setScheduleEditor(null)}
+              className="px-2.5 py-1.5 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       );
     }
@@ -348,10 +352,14 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
                 {/* Per-version rows for Published models that have Scheduled/Draft new versions */}
                 {actionableVersions.length > 0 && (
                   <div className="pl-3 border-l-2 border-zinc-800 space-y-2 pt-1">
-                    {actionableVersions.map((ver) => (
+                    {actionableVersions.map((ver) => {
+                      const isEditingVersion = scheduleEditor?.key === `version-${ver.id}`;
+                      return (
                       <div
                         key={ver.id}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        className={`flex flex-col ${
+                          isEditingVersion ? '' : 'sm:flex-row sm:items-center justify-between'
+                        } gap-2`}
                       >
                         <div className="text-[11px] text-zinc-300 flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-zinc-100">{ver.name}</span>
@@ -373,7 +381,8 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
                           hasFiles: ver.hasFiles,
                         })}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
