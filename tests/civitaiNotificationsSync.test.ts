@@ -12,6 +12,8 @@ let markCivitaiAccountPostSeen: typeof import('../src/server/services/civitai/ci
 let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
 let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 let CivitaiMcpClient: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiMcpClient;
+let syncDailyCivitaiProfileIfDue: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').syncDailyCivitaiProfileIfDue;
+let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
 
 function insertTestImage(filename: string, hash: string): number {
   const res = ctx.db
@@ -37,6 +39,9 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
       stopCivitaiActivityScheduler,
     } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
     ({ CivitaiMcpClient } = await import('../src/server/services/civitai/civitaiMcpClient.ts'));
+    ({ syncDailyCivitaiProfileIfDue, clearCivitaiUserProfileCache } = await import(
+      '../src/server/services/civitai/civitaiUserProfileService.ts'
+    ));
   });
 
   after(() => {
@@ -173,12 +178,15 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     assert.equal(unseen.length, 0);
   });
 
-  it('tracks account-wide Civitai posts without flooding on baseline, notifies on new likes/unlikes/relikes, and deduplicates local shares', async () => {
+  it('tracks account-wide Civitai posts & updates matching local drafts via account feed only (zero ?postId calls)', async () => {
     let showcaseLikes = 6;
+    let localPostLikes = 6;
     let postLevelComments = 0;
+    const requestedUrls: string[] = [];
 
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
+      requestedUrls.push(url);
       if (url.includes('username=maxBedroom') && url.includes('civitai.com')) {
         return new Response(
           JSON.stringify({
@@ -192,14 +200,14 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
                 index: 0,
                 stats: { likeCount: showcaseLikes, heartCount: 0, laughCount: 0, cryCount: 0, commentCount: 0 },
               },
-              // Post already tracked in image_civitai_drafts (from earlier test)
+              // Post already tracked in image_civitai_drafts (from earlier test, previously seen at R=7, C=2)
               {
                 id: 1001,
                 postId: 990101,
                 url: 'https://image.civitai.com/test/local.jpeg',
                 createdAt: '2026-12-04T12:00:00.000Z',
                 index: 0,
-                stats: { likeCount: 10, heartCount: 1, laughCount: 0, cryCount: 0, commentCount: 2 },
+                stats: { likeCount: localPostLikes, heartCount: 1, laughCount: 0, cryCount: 0, commentCount: 2 },
               },
             ],
           }),
@@ -232,13 +240,19 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
       whoAmIFn: async () => ({ username: 'maxBedroom' }),
     };
 
-    // Initial baseline sync seeds existing historical posts as already seen (no flood)
+    // Initial baseline sync seeds existing historical posts as already seen (no flood) and makes 0 ?postId= calls
     const first = await syncAllCivitaiShareActivity({
       minIntervalMs: 0,
       includeAccountPosts: true,
       deps,
     });
     assert.equal(first.checkedAccountPosts, 2);
+    assert.equal(first.checkedPosts, 1, 'Matching local draft must be updated from the account feed');
+    assert.equal(
+      requestedUrls.some((u) => u.includes('postId=')),
+      false,
+      '1-minute poll must not make per-draft ?postId= HTTP requests when account feed runs'
+    );
     assert.equal(listUnseenCivitaiActivity().length, 0);
 
     // Liking the Model Upload showcase photo triggers an account_post notification (and does NOT duplicate 990101)
@@ -260,6 +274,20 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
 
     // Marking the account post seen clears it
     assert.equal(markCivitaiAccountPostSeen(32735624), true);
+    assert.equal(listUnseenCivitaiActivity().length, 0);
+
+    // Liking the locally-shared draft post (990101) updates image_civitai_drafts directly via account feed
+    localPostLikes = 7; // total reactions 7 -> 8
+    const localLikeSync = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      includeAccountPosts: true,
+      deps,
+    });
+    assert.equal(localLikeSync.changedPosts, 1);
+    unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 2, 'Both stack images for local post 990101 should show unseen');
+    assert.ok(unseen.every((u) => u.source === 'local_share' && u.reactionCount === 8));
+    assert.ok(markAllCivitaiActivitySeen() >= 1);
     assert.equal(listUnseenCivitaiActivity().length, 0);
 
     // Unlike (7 -> 6) clamps seen_reaction_count down without false alert, then re-like (6 -> 7) notifies again
@@ -288,5 +316,55 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     assert.equal(unseen.length, 1);
     assert.equal(unseen[0].commentCount, 1);
     assert.equal(unseen[0].newCommentCount, 1);
+  });
+
+  it('refreshes creator profile/badges/leaderboards once daily at 5:45 PM PT and serves cache otherwise', async () => {
+    clearCivitaiUserProfileCache();
+    let profileFetchCalls = 0;
+
+    const mockProfileDeps = {
+      apiKey: 'daily-test-key-1234',
+      whoamiFn: async () => {
+        profileFetchCalls += 1;
+        return { userId: 42, username: 'maxBedroom', tier: 'pro' };
+      },
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ result: { data: { json: {} } } }), { status: 200 })) as typeof fetch,
+    };
+
+    // 1. Morning initial seed (10:00 AM PST = 18:00 UTC on Dec 4) runs once to populate cache
+    const morning = new Date('2026-12-04T18:00:00Z');
+    const r1 = await syncDailyCivitaiProfileIfDue({ now: morning, deps: mockProfileDeps });
+    assert.equal(r1.ran, true);
+    assert.equal(r1.reason, 'initial');
+    assert.equal(profileFetchCalls, 1);
+
+    // 2. 5:40 PM PST (01:40 UTC Dec 5) is before 5:45 PM PT -> served from cache (0 fetches)
+    const beforeSlot = new Date('2026-12-05T01:40:00Z');
+    const r2 = await syncDailyCivitaiProfileIfDue({ now: beforeSlot, deps: mockProfileDeps });
+    assert.equal(r2.ran, false);
+    assert.equal(r2.reason, 'cached');
+    assert.equal(profileFetchCalls, 1);
+
+    // 3. 5:45 PM PST (01:45 UTC Dec 5) triggers the scheduled daily refresh
+    const atSlot = new Date('2026-12-05T01:45:00Z');
+    const r3 = await syncDailyCivitaiProfileIfDue({ now: atSlot, deps: mockProfileDeps });
+    assert.equal(r3.ran, true);
+    assert.equal(r3.reason, 'daily_1745_pt');
+    assert.equal(profileFetchCalls, 2);
+
+    // 4. 5:50 PM PST same day -> already ran today, served from cache
+    const afterSlot = new Date('2026-12-05T01:50:00Z');
+    const r4 = await syncDailyCivitaiProfileIfDue({ now: afterSlot, deps: mockProfileDeps });
+    assert.equal(r4.ran, false);
+    assert.equal(r4.reason, 'cached');
+    assert.equal(profileFetchCalls, 2);
+
+    // 5. Next day 5:45 PM PST (01:45 UTC Dec 6) runs again
+    const nextDaySlot = new Date('2026-12-06T01:45:00Z');
+    const r5 = await syncDailyCivitaiProfileIfDue({ now: nextDaySlot, deps: mockProfileDeps });
+    assert.equal(r5.ran, true);
+    assert.equal(r5.reason, 'daily_1745_pt');
+    assert.equal(profileFetchCalls, 3);
   });
 });

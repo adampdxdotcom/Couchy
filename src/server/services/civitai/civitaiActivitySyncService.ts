@@ -13,6 +13,7 @@ import {
   syncLinkedModelsCivitaiStats,
 } from './civitaiCreatorModelsService.ts';
 import { getCivitaiUploadedModelsPerformance } from './civitaiModelPerformanceService.ts';
+import { syncDailyCivitaiProfileIfDue } from './civitaiUserProfileService.ts';
 import {
   clearAccountCivitaiPostsState,
   listUnseenAccountCivitaiPosts,
@@ -802,19 +803,15 @@ export async function syncAllCivitaiShareActivity(options?: {
   let checkedPosts = 0;
   let changedPosts = 0;
   let skippedDraftPosts = 0;
+  let totalDraftPostIds = 0;
   const draftChangeNotes: string[] = [];
   let checkedAccountPosts = 0;
   let changedAccountPosts = 0;
   let accountLogSummary = notificationsEnabled ? 'account=skipped' : 'notifications=OFF';
 
   try {
-    const rows = db
-      .prepare('SELECT * FROM image_civitai_drafts ORDER BY id DESC')
-      .all() as any[];
-
     const minIntervalMs = options?.minIntervalMs ?? DEFAULT_POST_STATS_MIN_INTERVAL_MS;
     const nowMs = Date.now();
-    const seenPosts = new Set<number>();
 
     // Reuse one MCP session across all posts/models that need comment updates during this sweep
     const sharedListCommentsFn =
@@ -829,64 +826,12 @@ export async function syncAllCivitaiShareActivity(options?: {
       whoAmIFn: options?.deps?.whoAmIFn,
     };
 
-    let uniqueDraftIndex = 0;
-    for (const row of rows) {
-      const postId = Number(row.civitai_post_id);
-      if (!postId || seenPosts.has(postId)) continue;
-      seenPosts.add(postId);
-      const currentDraftIndex = uniqueDraftIndex;
-      uniqueDraftIndex += 1;
-
-      const needsBreakdownBackfill =
-        row.status === 'published' &&
-        Number(row.reaction_count || 0) > 0 &&
-        Number(row.heart_count || 0) +
-          Number(row.like_count || 0) +
-          Number(row.laugh_count || 0) +
-          Number(row.cry_count || 0) ===
-          0;
-      const lastSyncMs = parseSqliteUtcMs(row.stats_synced_at);
-      if (
-        !needsBreakdownBackfill &&
-        minIntervalMs > 0 &&
-        lastSyncMs > 0 &&
-        nowMs - lastSyncMs < minIntervalMs
-      ) {
-        skippedDraftPosts += 1;
-        continue;
-      }
-
-      const prevR = Number(row.reaction_count || 0);
-      const prevC = Number(row.comment_count || 0);
-      const changed = await syncPostIdStats(postId, row, postDeps, {
-        syncComments: true,
-        forceCommentCheck: false,
-        allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK,
-      });
-      checkedPosts += 1;
-      if (changed) {
-        changedPosts += 1;
-        if (draftChangeNotes.length < 4) {
-          const updated = db
-            .prepare(
-              `SELECT reaction_count, comment_count FROM image_civitai_drafts WHERE civitai_post_id = ? LIMIT 1`
-            )
-            .get(postId) as { reaction_count?: number; comment_count?: number } | undefined;
-          draftChangeNotes.push(
-            `#${postId} R:${prevR}->${Number(updated?.reaction_count ?? prevR)} C:${prevC}->${Number(updated?.comment_count ?? prevC)}`
-          );
-        }
-      }
-
-      if (!options?.deps?.fetchFn) {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
-
-    // Sync all recent published Civitai posts for the creator's account (Model Upload showcases & direct uploads)
+    // Primary 1-minute path: fetch the creator's account feed (3 fast REST calls) which updates
+    // BOTH account-wide posts and matching local image_civitai_drafts without 65+ per-post calls.
     const shouldSyncAccountPosts =
       (options?.includeAccountPosts ?? (!options?.deps?.fetchFn || Boolean(options?.deps?.whoAmIFn))) &&
       notificationsEnabled;
+
     if (shouldSyncAccountPosts) {
       try {
         const acctRes = await syncAccountCivitaiPosts({
@@ -898,29 +843,115 @@ export async function syncAllCivitaiShareActivity(options?: {
         });
         checkedAccountPosts = acctRes.checkedPosts;
         changedAccountPosts = acctRes.changedPosts;
+        checkedPosts = acctRes.syncedLocalDraftPosts;
+        changedPosts = acctRes.changedLocalDraftPosts;
+        draftChangeNotes.push(...acctRes.localDraftChangeNotes);
+
         const userLabel = acctRes.username ? `@${acctRes.username}` : 'unresolved';
         const parts = [
           `account=${userLabel}`,
           `com=${acctRes.comStatus}(${acctRes.comImages}img)`,
           `red=${acctRes.redStatus}(${acctRes.redImages}img)`,
-          `posts=${acctRes.checkedPosts}`,
-          `changed=${acctRes.changedPosts}`,
+          `posts=${acctRes.checkedPosts}(drafts=${acctRes.syncedLocalDraftPosts})`,
+          `changed=${acctRes.changedPosts + acctRes.changedLocalDraftPosts}`,
         ];
         if (acctRes.seededBaseline) parts.push('baseline=seeded');
         if (acctRes.topPostSummary) parts.push(`top=${acctRes.topPostSummary}`);
-        if (acctRes.changeNotes.length > 0) {
-          parts.push(`[${acctRes.changeNotes.join(', ')}]`);
+        const combinedChanges = [...acctRes.localDraftChangeNotes, ...acctRes.changeNotes].slice(0, 4);
+        if (combinedChanges.length > 0) {
+          parts.push(`[${combinedChanges.join(', ')}]`);
         }
         accountLogSummary = parts.join(' ');
       } catch (acctErr) {
         accountLogSummary = 'account=error';
         logger.warn('CivitaiSync', 'Failed to sync account-wide Civitai posts', acctErr);
       }
+    } else {
+      // Fallback per-draft loop only used when account feed is explicitly disabled (e.g., isolated draft tests)
+      const rows = db
+        .prepare('SELECT * FROM image_civitai_drafts ORDER BY id DESC')
+        .all() as any[];
+      const seenPosts = new Set<number>();
+      let uniqueDraftIndex = 0;
+
+      for (const row of rows) {
+        const postId = Number(row.civitai_post_id);
+        if (!postId || seenPosts.has(postId)) continue;
+        seenPosts.add(postId);
+        const currentDraftIndex = uniqueDraftIndex;
+        uniqueDraftIndex += 1;
+
+        const needsBreakdownBackfill =
+          row.status === 'published' &&
+          Number(row.reaction_count || 0) > 0 &&
+          Number(row.heart_count || 0) +
+            Number(row.like_count || 0) +
+            Number(row.laugh_count || 0) +
+            Number(row.cry_count || 0) ===
+            0;
+        const lastSyncMs = parseSqliteUtcMs(row.stats_synced_at);
+        if (
+          !needsBreakdownBackfill &&
+          minIntervalMs > 0 &&
+          lastSyncMs > 0 &&
+          nowMs - lastSyncMs < minIntervalMs
+        ) {
+          skippedDraftPosts += 1;
+          continue;
+        }
+
+        const prevR = Number(row.reaction_count || 0);
+        const prevC = Number(row.comment_count || 0);
+        const changed = await syncPostIdStats(postId, row, postDeps, {
+          syncComments: true,
+          forceCommentCheck: false,
+          allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK,
+        });
+        checkedPosts += 1;
+        if (changed) {
+          changedPosts += 1;
+          if (draftChangeNotes.length < 4) {
+            const updated = db
+              .prepare(
+                `SELECT reaction_count, comment_count FROM image_civitai_drafts WHERE civitai_post_id = ? LIMIT 1`
+              )
+              .get(postId) as { reaction_count?: number; comment_count?: number } | undefined;
+            draftChangeNotes.push(
+              `#${postId} R:${prevR}->${Number(updated?.reaction_count ?? prevR)} C:${prevC}->${Number(updated?.comment_count ?? prevC)}`
+            );
+          }
+        }
+
+        if (!options?.deps?.fetchFn) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+      totalDraftPostIds = seenPosts.size;
     }
 
     // Notify connected UI clients immediately when local or account-wide post reactions/comments change
     if (changedPosts > 0 || changedAccountPosts > 0) {
       notifyWorkspaceDataChanged();
+    }
+
+    // Daily 5:45 PM PT creator profile, badges, and leaderboard refresh (runs once per day in background)
+    let profileLogSummary = 'profile=skip';
+    const shouldCheckDailyProfile = !options?.deps?.fetchFn;
+    if (shouldCheckDailyProfile) {
+      try {
+        const profRes = await syncDailyCivitaiProfileIfDue();
+        if (profRes.ran) {
+          profileLogSummary = `profile=refreshed(${profRes.reason})`;
+          if (profRes.connected) {
+            notifyWorkspaceDataChanged();
+          }
+        } else {
+          profileLogSummary = 'profile=cached(daily 17:45 PT)';
+        }
+      } catch (profErr) {
+        profileLogSummary = 'profile=err';
+        logger.warn('CivitaiSync', 'Failed daily Civitai profile/leaderboard refresh', profErr);
+      }
     }
 
     let checkedModels = 0;
@@ -986,20 +1017,27 @@ export async function syncAllCivitaiShareActivity(options?: {
     const unseenItems = listUnseenCivitaiActivity();
     const unseenLocal = unseenItems.filter((i) => i.imageId !== null).length;
     const unseenAccount = unseenItems.length - unseenLocal;
-    const draftSummary = [
-      `drafts=${checkedPosts}/${seenPosts.size}`,
-      skippedDraftPosts > 0 ? `(cooldownSkip=${skippedDraftPosts})` : '',
-      `changed=${changedPosts}`,
-      draftChangeNotes.length > 0 ? `[${draftChangeNotes.join(', ')}]` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
     const durationMs = Date.now() - pollStartedAt;
 
-    logger.info(
-      'CivitaiSync',
-      `Poll (${durationMs}ms) | ${draftSummary} | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary}`
-    );
+    if (shouldSyncAccountPosts) {
+      logger.info(
+        'CivitaiSync',
+        `Poll (${durationMs}ms) | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary} | ${profileLogSummary}`
+      );
+    } else {
+      const draftSummary = [
+        `drafts=${checkedPosts}/${totalDraftPostIds}`,
+        skippedDraftPosts > 0 ? `(cooldownSkip=${skippedDraftPosts})` : '',
+        `changed=${changedPosts}`,
+        draftChangeNotes.length > 0 ? `[${draftChangeNotes.join(', ')}]` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      logger.info(
+        'CivitaiSync',
+        `Poll (${durationMs}ms) | ${draftSummary} | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary}`
+      );
+    }
 
     return {
       checkedPosts,

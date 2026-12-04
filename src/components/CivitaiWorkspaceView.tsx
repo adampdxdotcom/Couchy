@@ -104,11 +104,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     void loadProfile(false);
   }, [loadProfile]);
 
-  // Silently refresh profile & model performance stats once per minute while the tab is visible
+  // Silently refresh model performance stats & read cached daily profile snapshot once per minute while visible
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      void loadProfile(true, { silent: true });
+      void loadProfile(false, { silent: true });
       setSilentStatsRefreshToken((t) => t + 1);
     }, STATS_AUTO_REFRESH_INTERVAL_MS);
 

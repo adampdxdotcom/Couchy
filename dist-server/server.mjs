@@ -15861,6 +15861,716 @@ var init_civitaiModelPerformanceService = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiEligibleCharacterStats.ts
+function readEligibleCharacterCivitaiStats() {
+  const eligibleRows = db.prepare(
+    `SELECT id
+       FROM characters
+       WHERE COALESCE(allow_civitai_share, 0) = 1
+         AND COALESCE(is_retired, 0) = 0`
+  ).all();
+  if (eligibleRows.length === 0) return [];
+  const statsMap = /* @__PURE__ */ new Map();
+  for (const row of eligibleRows) {
+    statsMap.set(Number(row.id), {
+      characterId: Number(row.id),
+      hasOwnCivitaiUpload: false,
+      modelDownloadCount: 0,
+      modelThumbsUpCount: 0,
+      modelThumbsDownCount: 0,
+      photoReactionCount: 0,
+      photoCommentCount: 0,
+      publishedPostCount: 0,
+      draftPostCount: 0
+    });
+  }
+  const loraRows = db.prepare(
+    `SELECT
+         c.id AS characterId,
+         m.id AS modelId,
+         m.civitai_id AS civitaiId,
+         COALESCE(m.is_own_civitai_upload, 0) AS isOwnUpload,
+         cl.lora_category AS charLoraCategory,
+         m.lora_category AS modelLoraCategory,
+         m.civitai_stats_json AS civitaiStatsJson
+       FROM characters c
+       JOIN character_loras cl ON cl.character_id = c.id
+       JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
+       WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0`
+  ).all();
+  const lorasByChar = /* @__PURE__ */ new Map();
+  for (const row of loraRows) {
+    const charId = Number(row.characterId);
+    const list = lorasByChar.get(charId);
+    if (list) list.push(row);
+    else lorasByChar.set(charId, [row]);
+  }
+  for (const [charId, rows] of lorasByChar.entries()) {
+    const entry = statsMap.get(charId);
+    if (!entry) continue;
+    const ownRows = rows.filter((r) => Number(r.isOwnUpload) === 1);
+    entry.hasOwnCivitaiUpload = ownRows.length > 0;
+    const scopedRows = ownRows.length > 0 ? ownRows : rows.filter((r) => {
+      const cat = String(r.charLoraCategory || r.modelLoraCategory || "").toLowerCase();
+      return cat === "character";
+    });
+    const seenModelKeys = /* @__PURE__ */ new Set();
+    for (const row of scopedRows) {
+      const parsed = parseCivitaiStatsJson(row.civitaiStatsJson);
+      if (!parsed) continue;
+      const key = row.civitaiId && String(row.civitaiId).trim() ? `civitai:${String(row.civitaiId).trim()}` : `model:${row.modelId}`;
+      if (seenModelKeys.has(key)) continue;
+      seenModelKeys.add(key);
+      entry.modelDownloadCount += parsed.downloadCount;
+      entry.modelThumbsUpCount += parsed.thumbsUpCount;
+      entry.modelThumbsDownCount += parsed.thumbsDownCount;
+    }
+  }
+  const draftRows = db.prepare(
+    `SELECT
+         ic.character_id AS characterId,
+         d.id AS draftId,
+         d.civitai_post_id AS civitaiPostId,
+         d.status AS status,
+         COALESCE(d.reaction_count, 0) AS reactionCount,
+         COALESCE(d.comment_count, 0) AS commentCount
+       FROM characters c
+       JOIN image_characters ic ON ic.character_id = c.id AND ic.status = 'confirmed'
+       JOIN image_civitai_drafts d
+         ON (ic.image_id IS NOT NULL AND d.image_id = ic.image_id)
+         OR d.image_content_hash = ic.image_content_hash
+       WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0
+       ORDER BY d.id DESC`
+  ).all();
+  const seenPostsByChar = /* @__PURE__ */ new Map();
+  for (const row of draftRows) {
+    const charId = Number(row.characterId);
+    const entry = statsMap.get(charId);
+    if (!entry) continue;
+    let seen = seenPostsByChar.get(charId);
+    if (!seen) {
+      seen = /* @__PURE__ */ new Set();
+      seenPostsByChar.set(charId, seen);
+    }
+    const postKey = row.civitaiPostId !== null && Number.isFinite(Number(row.civitaiPostId)) ? `post:${Number(row.civitaiPostId)}` : `draft:${Number(row.draftId)}`;
+    if (seen.has(postKey)) continue;
+    seen.add(postKey);
+    if (row.status === "published") {
+      entry.publishedPostCount += 1;
+      entry.photoReactionCount += Math.max(0, Number(row.reactionCount || 0));
+      entry.photoCommentCount += Math.max(0, Number(row.commentCount || 0));
+    } else {
+      entry.draftPostCount += 1;
+    }
+  }
+  return Array.from(statsMap.values()).sort((a, b) => {
+    if (b.modelDownloadCount !== a.modelDownloadCount) {
+      return b.modelDownloadCount - a.modelDownloadCount;
+    }
+    if (b.photoReactionCount !== a.photoReactionCount) {
+      return b.photoReactionCount - a.photoReactionCount;
+    }
+    if (b.modelThumbsUpCount !== a.modelThumbsUpCount) {
+      return b.modelThumbsUpCount - a.modelThumbsUpCount;
+    }
+    if (b.publishedPostCount !== a.publishedPostCount) {
+      return b.publishedPostCount - a.publishedPostCount;
+    }
+    return a.characterId - b.characterId;
+  });
+}
+var init_civitaiEligibleCharacterStats = __esm({
+  "src/server/services/civitai/civitaiEligibleCharacterStats.ts"() {
+    init_db();
+    init_civitaiModelStatsHelper();
+  }
+});
+
+// src/server/services/civitai/civitaiLeaderboardRanks.ts
+function unwrapTrpcArray(raw) {
+  if (!raw || typeof raw !== "object") return [];
+  const data = raw?.result?.data;
+  const payload = data && typeof data === "object" && "json" in data ? data.json : data;
+  return Array.isArray(payload) ? payload : [];
+}
+function toFiniteNumberOrNull(val) {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+function formatLeaderboardSlug(slug) {
+  const spaced = slug.trim().replace(/[-_]+/g, " ").replace(/([a-zA-Z])(\d)/g, "$1 $2").replace(/\s+/g, " ");
+  return spaced.split(" ").filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+function buildLeaderboardRankUrl(domain, leaderboardId, position) {
+  const host = domain === "civitai.red" ? "civitai.red" : "civitai.com";
+  return `https://${host}/leaderboard/${encodeURIComponent(leaderboardId)}#${position}`;
+}
+async function fetchTrpcJson(url, headers, fetchFn, timeoutMs = 6e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function fetchRawCivitaiLeaderboardData(params) {
+  const host = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
+  const positionsInput = encodeURIComponent(JSON.stringify({ json: { userId: params.userId } }));
+  const boardsInput = encodeURIComponent(JSON.stringify({ json: {} }));
+  const [positionsRaw, boardsRaw] = await Promise.all([
+    fetchTrpcJson(
+      `https://${host}/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
+      params.headers,
+      params.fetchFn
+    ),
+    fetchTrpcJson(
+      `https://${host}/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
+      params.headers,
+      params.fetchFn
+    )
+  ]);
+  const boardsById = /* @__PURE__ */ new Map();
+  for (const board of unwrapTrpcArray(boardsRaw)) {
+    const id = typeof board?.id === "string" ? board.id.trim() : "";
+    if (!id) continue;
+    const title = typeof board?.title === "string" && board.title.trim() ? board.title.trim() : formatLeaderboardSlug(id);
+    const description = typeof board?.description === "string" && board.description.trim() ? board.description.trim() : null;
+    boardsById.set(id.toLowerCase(), { title, description });
+  }
+  return {
+    positions: unwrapTrpcArray(positionsRaw),
+    boardsById
+  };
+}
+async function fetchRawCivitaiLeaderboardDataBothDomains(params) {
+  const [com, red] = await Promise.all([
+    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.com" }),
+    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.red" })
+  ]);
+  return { com, red };
+}
+function matchesFeaturedLeaderboard(key, featuredKey) {
+  if (!featuredKey) return false;
+  return key === featuredKey || key === `${featuredKey}-red`;
+}
+function buildCivitaiLeaderboardRanks(params) {
+  const domain = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
+  const boardsById = params.raw?.boardsById ?? /* @__PURE__ */ new Map();
+  const featuredKey = params.featuredLeaderboardId?.trim().toLowerCase() || null;
+  const byId = /* @__PURE__ */ new Map();
+  for (const row of params.raw?.positions ?? []) {
+    const leaderboardId = typeof row?.leaderboardId === "string" ? row.leaderboardId.trim() : "";
+    const position = toFiniteNumberOrNull(row?.position);
+    if (!leaderboardId || position === null || position <= 0) continue;
+    const key = leaderboardId.toLowerCase();
+    const existing = byId.get(key);
+    if (existing && existing.position <= position) continue;
+    const meta = boardsById.get(key);
+    byId.set(key, {
+      leaderboardId,
+      title: meta?.title || formatLeaderboardSlug(leaderboardId),
+      description: meta?.description ?? null,
+      position,
+      score: toFiniteNumberOrNull(row?.score),
+      isFeatured: matchesFeaturedLeaderboard(key, featuredKey),
+      url: buildLeaderboardRankUrl(domain, leaderboardId, position)
+    });
+  }
+  if (featuredKey && params.featuredLeaderboardId && params.featuredLeaderboardPosition !== null && params.featuredLeaderboardPosition !== void 0 && params.featuredLeaderboardPosition > 0 && !byId.has(featuredKey) && !byId.has(`${featuredKey}-red`)) {
+    const leaderboardId = params.featuredLeaderboardId.trim();
+    const meta = boardsById.get(featuredKey);
+    byId.set(featuredKey, {
+      leaderboardId,
+      title: meta?.title || formatLeaderboardSlug(leaderboardId),
+      description: meta?.description ?? null,
+      position: params.featuredLeaderboardPosition,
+      score: null,
+      isFeatured: true,
+      url: buildLeaderboardRankUrl(domain, leaderboardId, params.featuredLeaderboardPosition)
+    });
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.position !== b.position) return a.position - b.position;
+    if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+}
+var init_civitaiLeaderboardRanks = __esm({
+  "src/server/services/civitai/civitaiLeaderboardRanks.ts"() {
+  }
+});
+
+// src/server/services/civitai/civitaiUserProfileService.ts
+function getAppSetting2(key) {
+  const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key);
+  return row?.value ?? null;
+}
+function setAppSetting2(key, value) {
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).run(key, value);
+}
+function clearCivitaiUserProfileCache() {
+  cachedProfile = null;
+  try {
+    db.prepare(
+      `DELETE FROM app_settings WHERE key IN (?, ?, ?)`
+    ).run(PROFILE_CACHE_KEY, PROFILE_CACHE_KEY_TAG, PROFILE_DAILY_SYNC_DATE_KEY);
+  } catch {
+  }
+}
+function getPacificClockParts(now = /* @__PURE__ */ new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  });
+  const parts = formatter.formatToParts(now);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "00";
+  const year = get("year");
+  const month = get("month");
+  const day = get("day");
+  const rawHour = Number(get("hour"));
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(get("minute"));
+  return {
+    dateKey: `${year}-${month}-${day}`,
+    hour,
+    minute,
+    totalMinutes: hour * 60 + minute
+  };
+}
+function readPersistedProfileCache(keyPrefix) {
+  try {
+    if (getAppSetting2(PROFILE_CACHE_KEY_TAG) !== keyPrefix) return null;
+    const raw = getAppSetting2(PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.connected) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function writePersistedProfileCache(keyPrefix, data) {
+  try {
+    setAppSetting2(PROFILE_CACHE_KEY_TAG, keyPrefix);
+    setAppSetting2(PROFILE_CACHE_KEY, JSON.stringify(data));
+  } catch {
+  }
+}
+async function syncDailyCivitaiProfileIfDue(options) {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  if (!apiKey) {
+    return { ran: false, connected: false, reason: "no_key" };
+  }
+  const keyPrefix = apiKey.slice(0, 8);
+  const now = options?.now ?? /* @__PURE__ */ new Date();
+  const pt = getPacificClockParts(now);
+  const targetMinutes = DAILY_PROFILE_SYNC_HOUR_PT * 60 + DAILY_PROFILE_SYNC_MINUTE_PT;
+  const hasCache = Boolean(readPersistedProfileCache(keyPrefix));
+  const lastDailyDate = getAppSetting2(PROFILE_DAILY_SYNC_DATE_KEY);
+  const isPastDailySlot = pt.totalMinutes >= targetMinutes;
+  const dailySlotDue = isPastDailySlot && lastDailyDate !== pt.dateKey;
+  if (hasCache && !dailySlotDue) {
+    return { ran: false, connected: true, reason: "cached" };
+  }
+  const reason = dailySlotDue ? "daily_1745_pt" : "initial";
+  const profile = await getCivitaiUserProfile({
+    forceRefresh: true,
+    deps: options?.deps
+  });
+  if (profile.connected) {
+    if (options?.deps) {
+      writePersistedProfileCache(keyPrefix, profile);
+    }
+    if (isPastDailySlot) {
+      setAppSetting2(PROFILE_DAILY_SYNC_DATE_KEY, pt.dateKey);
+    }
+  }
+  return { ran: true, connected: profile.connected, reason };
+}
+function toSafeHttpUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+function resolveCivitaiImageUrl(raw, opts) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const direct = toSafeHttpUrl(trimmed);
+  if (direct) return direct;
+  if (/^[a-zA-Z0-9_-]{12,}$/.test(trimmed)) {
+    return opts?.original ? `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/original=true/${encodeURIComponent(trimmed)}` : `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/width=450/${encodeURIComponent(trimmed)}.jpeg`;
+  }
+  return null;
+}
+function stripHtmlToText(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\n{3,}/g, "\n\n").trim();
+  return cleaned || null;
+}
+function toFiniteNumberOrNull2(val) {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+function readCouchyCivitaiSummary() {
+  const charRow = db.prepare(
+    `SELECT
+         COUNT(*) AS totalCount,
+         SUM(CASE WHEN COALESCE(allow_civitai_share, 0) = 1 THEN 1 ELSE 0 END) AS eligibleCount
+       FROM characters
+       WHERE COALESCE(is_retired, 0) = 0`
+  ).get();
+  const draftRow = db.prepare(
+    `SELECT
+         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount,
+         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS publishedCount
+       FROM image_civitai_drafts`
+  ).get();
+  const modelRow = db.prepare(
+    `SELECT COUNT(*) AS ownCount FROM models WHERE COALESCE(is_own_civitai_upload, 0) = 1`
+  ).get();
+  return {
+    eligibleCharacterCount: Number(charRow?.eligibleCount || 0),
+    totalCharacterCount: Number(charRow?.totalCount || 0),
+    sharedDraftCount: Number(draftRow?.draftCount || 0),
+    publishedPostCount: Number(draftRow?.publishedCount || 0),
+    ownUploadedModelsCount: Number(modelRow?.ownCount || 0)
+  };
+}
+async function fetchJsonWithTimeout(url, headers, fetchFn, timeoutMs = 6e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function unwrapTrpcPayload(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw?.result?.data;
+  if (!data || typeof data !== "object") return null;
+  return data.json ?? data;
+}
+function extractBadgesAndNameplate(profileObj) {
+  const badgeEntries = [];
+  const seenBadgeKeys = /* @__PURE__ */ new Set();
+  let nameplate = null;
+  const cosmetics = Array.isArray(profileObj?.cosmetics) ? profileObj.cosmetics : [];
+  for (let idx = 0; idx < cosmetics.length; idx++) {
+    const entry = cosmetics[idx];
+    const cosmetic = entry?.cosmetic ?? entry;
+    if (!cosmetic || typeof cosmetic !== "object") continue;
+    const type = String(cosmetic.type || "").toLowerCase();
+    const data = cosmetic.data && typeof cosmetic.data === "object" ? cosmetic.data : {};
+    if (type === "badge") {
+      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badgeEntries.length}`;
+      const name = String(cosmetic.name || data.name || "Badge").trim();
+      const dedupeKey = `${id}:${name.toLowerCase()}`;
+      if (seenBadgeKeys.has(dedupeKey)) continue;
+      seenBadgeKeys.add(dedupeKey);
+      const rawDate = entry?.obtainedAt ?? entry?.equippedAt ?? cosmetic?.availableStart ?? cosmetic?.createdAt ?? null;
+      const parsedTime = rawDate ? Date.parse(String(rawDate)) : NaN;
+      const numericId = Number(cosmetic.id);
+      badgeEntries.push({
+        badge: {
+          id,
+          name,
+          description: stripHtmlToText(cosmetic.description ?? data.description),
+          imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
+          animated: Boolean(data.animated)
+        },
+        sortTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+        sortNumericId: Number.isFinite(numericId) ? numericId : 0,
+        originalIndex: idx
+      });
+    } else if (type === "nameplate" && !nameplate) {
+      const color = typeof data.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(data.color.trim()) ? data.color.trim() : null;
+      nameplate = {
+        name: typeof cosmetic.name === "string" ? cosmetic.name.trim() : null,
+        color
+      };
+    }
+  }
+  badgeEntries.sort((a, b) => {
+    if (b.sortTimeMs !== a.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
+    if (b.sortNumericId !== a.sortNumericId) return b.sortNumericId - a.sortNumericId;
+    return a.originalIndex - b.originalIndex;
+  });
+  return { badges: badgeEntries.map((item) => item.badge), nameplate };
+}
+function extractLinks(profileObj) {
+  const rawLinks = Array.isArray(profileObj?.links) ? profileObj.links : [];
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of rawLinks) {
+    const safeUrl = toSafeHttpUrl(item?.url);
+    if (!safeUrl || seen.has(safeUrl)) continue;
+    seen.add(safeUrl);
+    result.push({
+      url: safeUrl,
+      type: typeof item?.type === "string" && item.type.trim() ? item.type.trim() : "Website"
+    });
+  }
+  return result;
+}
+async function getCivitaiUserProfile(options) {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  const hasCivitaiKey = Boolean(apiKey);
+  const couchySummary = readCouchyCivitaiSummary();
+  const eligibleCharacterStats = readEligibleCharacterCivitaiStats();
+  if (!hasCivitaiKey) {
+    return {
+      hasCivitaiKey: false,
+      connected: false,
+      error: "CIVITAI_API_KEY is not configured.",
+      syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      userId: null,
+      username: null,
+      tier: null,
+      status: null,
+      isMember: false,
+      subscriptions: [],
+      isOnboarded: null,
+      muted: false,
+      isModerator: false,
+      createdAt: null,
+      avatarUrl: null,
+      coverImageUrl: null,
+      bio: null,
+      location: null,
+      nameplate: null,
+      badges: [],
+      leaderboardRanks: [],
+      leaderboardRanksByDomain: {
+        "civitai.com": [],
+        "civitai.red": []
+      },
+      links: [],
+      stats: {
+        uploadCount: null,
+        followerCount: null,
+        followingCount: null,
+        downloadCount: null,
+        thumbsUpCount: null,
+        generationCount: null,
+        tippedAmountCount: null,
+        leaderboardPosition: null,
+        leaderboardId: null
+      },
+      profileUrl: null,
+      accountSettingsUrl: "https://civitai.com/user/account",
+      couchySummary,
+      eligibleCharacterStats
+    };
+  }
+  const keyPrefix = apiKey.slice(0, 8);
+  if (!options?.forceRefresh && !options?.deps) {
+    if (cachedProfile && cachedProfile.keyPrefix === keyPrefix) {
+      return { ...cachedProfile.data, couchySummary, eligibleCharacterStats };
+    }
+    const persisted = readPersistedProfileCache(keyPrefix);
+    if (persisted) {
+      cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: persisted };
+      return { ...persisted, couchySummary, eligibleCharacterStats };
+    }
+  }
+  const fetchFn = options?.deps?.fetchFn ?? fetch;
+  const headers = {
+    ...getCivitaiHeaders(),
+    Authorization: `Bearer ${apiKey}`,
+    Accept: "application/json"
+  };
+  const whoamiPromise = (async () => {
+    try {
+      if (options?.deps?.whoamiFn) {
+        return await options.deps.whoamiFn();
+      }
+      const mcp = new CivitaiMcpClient(apiKey, { fetchFn });
+      return await mcp.getWhoAmI();
+    } catch {
+      return null;
+    }
+  })();
+  const restMePromise = fetchJsonWithTimeout("https://civitai.com/api/v1/me", headers, fetchFn);
+  const [whoami, restMe] = await Promise.all([whoamiPromise, restMePromise]);
+  const storedUsername = getAppSetting2("civitai_account_username")?.trim() || null;
+  const username = typeof whoami?.username === "string" && whoami.username.trim() || typeof restMe?.username === "string" && restMe.username.trim() || storedUsername || null;
+  if (username && username !== storedUsername && !options?.deps) {
+    setAppSetting2("civitai_account_username", username);
+    setAppSetting2("civitai_account_username_ts", String(Date.now()));
+  }
+  const userId = toFiniteNumberOrNull2(whoami?.userId) ?? toFiniteNumberOrNull2(restMe?.id) ?? null;
+  let richProfile = null;
+  let creatorObj = null;
+  let rawLeaderboardData = null;
+  const leaderboardPromise = userId !== null ? fetchRawCivitaiLeaderboardDataBothDomains({ userId, headers, fetchFn }) : Promise.resolve(null);
+  if (username) {
+    const trpcInput = encodeURIComponent(JSON.stringify({ json: { username } }));
+    const [profileRaw, creatorRaw, lbData] = await Promise.all([
+      fetchJsonWithTimeout(
+        `https://civitai.com/api/trpc/userProfile.get?input=${trpcInput}`,
+        headers,
+        fetchFn
+      ),
+      fetchJsonWithTimeout(
+        `https://civitai.com/api/trpc/user.getCreator?input=${trpcInput}`,
+        headers,
+        fetchFn
+      ),
+      leaderboardPromise
+    ]);
+    richProfile = unwrapTrpcPayload(profileRaw);
+    creatorObj = unwrapTrpcPayload(creatorRaw);
+    rawLeaderboardData = lbData;
+  } else {
+    rawLeaderboardData = await leaderboardPromise;
+  }
+  const mergedProfile = richProfile || creatorObj || {};
+  const resolvedUserId = userId ?? toFiniteNumberOrNull2(mergedProfile?.id);
+  if (!rawLeaderboardData && resolvedUserId !== null) {
+    rawLeaderboardData = await fetchRawCivitaiLeaderboardDataBothDomains({
+      userId: resolvedUserId,
+      headers,
+      fetchFn
+    });
+  }
+  const profileSub = mergedProfile?.profile || {};
+  const statsObj = mergedProfile?.stats || creatorObj?.stats || {};
+  const rankObj = mergedProfile?.rank || creatorObj?.rank || {};
+  const { badges, nameplate } = extractBadgesAndNameplate(
+    richProfile?.cosmetics ? richProfile : creatorObj || {}
+  );
+  const links = extractLinks(richProfile?.links ? richProfile : creatorObj || {});
+  const subscriptions = Array.isArray(restMe?.subscriptions) ? restMe.subscriptions.map((s) => String(s)).filter(Boolean) : [];
+  const tier = typeof restMe?.tier === "string" && restMe.tier.trim() || typeof whoami?.tier === "string" && whoami.tier.trim() || typeof mergedProfile?.tier === "string" && mergedProfile.tier.trim() || null;
+  const connected = Boolean(whoami || restMe || richProfile || creatorObj);
+  const stats = {
+    uploadCount: toFiniteNumberOrNull2(
+      statsObj.uploadCountAllTime ?? statsObj.uploadCount ?? mergedProfile?._count?.models
+    ),
+    followerCount: toFiniteNumberOrNull2(
+      statsObj.followerCountAllTime ?? statsObj.followerCount
+    ),
+    followingCount: toFiniteNumberOrNull2(
+      statsObj.followingCountAllTime ?? statsObj.followingCount
+    ),
+    downloadCount: toFiniteNumberOrNull2(
+      statsObj.downloadCountAllTime ?? statsObj.downloadCount
+    ),
+    thumbsUpCount: toFiniteNumberOrNull2(
+      statsObj.thumbsUpCountAllTime ?? statsObj.thumbsUpCount ?? statsObj.favoriteCountAllTime
+    ),
+    generationCount: toFiniteNumberOrNull2(
+      statsObj.generationCountAllTime ?? statsObj.generationCount
+    ),
+    tippedAmountCount: toFiniteNumberOrNull2(
+      statsObj.tippedAmountCountAllTime ?? statsObj.tippedAmountCount
+    ),
+    leaderboardPosition: toFiniteNumberOrNull2(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
+    leaderboardId: typeof rankObj.leaderboardId === "string" && rankObj.leaderboardId.trim() ? rankObj.leaderboardId.trim() : null
+  };
+  const comLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.com,
+    domain: "civitai.com",
+    featuredLeaderboardId: stats.leaderboardId,
+    featuredLeaderboardPosition: stats.leaderboardPosition
+  });
+  const redLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.red,
+    domain: "civitai.red",
+    featuredLeaderboardId: stats.leaderboardId,
+    // Do not fabricate a .com featured rank into .red if .red returned no positions
+    featuredLeaderboardPosition: null
+  });
+  const leaderboardRanks = comLeaderboardRanks;
+  const response = {
+    hasCivitaiKey: true,
+    connected,
+    error: connected ? null : "Could not reach Civitai right now. Verify your CIVITAI_API_KEY and internet access.",
+    syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    userId: resolvedUserId,
+    username,
+    tier,
+    status: typeof restMe?.status === "string" && restMe.status.trim() ? restMe.status.trim() : null,
+    isMember: Boolean(restMe?.isMember || tier && tier.toLowerCase() !== "free"),
+    subscriptions,
+    isOnboarded: whoami ? Boolean(whoami.isOnboarded) : null,
+    muted: Boolean(whoami?.muted),
+    isModerator: Boolean(whoami?.isModerator || mergedProfile?.isModerator),
+    createdAt: typeof mergedProfile?.createdAt === "string" ? mergedProfile.createdAt : typeof creatorObj?.createdAt === "string" ? creatorObj.createdAt : null,
+    avatarUrl: resolveCivitaiImageUrl(mergedProfile?.profilePicture?.url) ?? resolveCivitaiImageUrl(mergedProfile?.image) ?? resolveCivitaiImageUrl(creatorObj?.image) ?? null,
+    coverImageUrl: resolveCivitaiImageUrl(profileSub?.coverImage?.url) ?? resolveCivitaiImageUrl(mergedProfile?.coverImage?.url) ?? null,
+    bio: stripHtmlToText(profileSub?.bio ?? profileSub?.message ?? mergedProfile?.bio),
+    location: typeof profileSub?.location === "string" && profileSub.location.trim() ? profileSub.location.trim() : null,
+    nameplate,
+    badges,
+    leaderboardRanks,
+    leaderboardRanksByDomain: {
+      "civitai.com": comLeaderboardRanks,
+      "civitai.red": redLeaderboardRanks
+    },
+    links,
+    stats,
+    profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,
+    accountSettingsUrl: "https://civitai.com/user/account",
+    couchySummary,
+    eligibleCharacterStats
+  };
+  if (!options?.deps && connected) {
+    cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: response };
+    writePersistedProfileCache(keyPrefix, response);
+  }
+  return response;
+}
+var PROFILE_CACHE_KEY, PROFILE_CACHE_KEY_TAG, PROFILE_DAILY_SYNC_DATE_KEY, DAILY_PROFILE_SYNC_HOUR_PT, DAILY_PROFILE_SYNC_MINUTE_PT, CIVITAI_IMAGE_CDN_BASE, cachedProfile;
+var init_civitaiUserProfileService = __esm({
+  "src/server/services/civitai/civitaiUserProfileService.ts"() {
+    init_db();
+    init_config();
+    init_civitaiHttpClient();
+    init_civitaiMcpClient();
+    init_civitaiEligibleCharacterStats();
+    init_civitaiLeaderboardRanks();
+    PROFILE_CACHE_KEY = "civitai_profile_cache_json";
+    PROFILE_CACHE_KEY_TAG = "civitai_profile_cache_key_tag";
+    PROFILE_DAILY_SYNC_DATE_KEY = "civitai_profile_daily_sync_date";
+    DAILY_PROFILE_SYNC_HOUR_PT = 17;
+    DAILY_PROFILE_SYNC_MINUTE_PT = 45;
+    CIVITAI_IMAGE_CDN_BASE = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
+    cachedProfile = null;
+  }
+});
+
 // src/server/services/civitai/civitaiAccountPostsService.ts
 function parseSqliteUtcMs2(raw) {
   if (!raw || !String(raw).trim()) return 0;
@@ -15869,7 +16579,7 @@ function parseSqliteUtcMs2(raw) {
   const ms = Date.parse(normalized);
   return Number.isFinite(ms) ? ms : 0;
 }
-function toSafeHttpUrl(raw) {
+function toSafeHttpUrl2(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -15917,7 +16627,7 @@ async function fetchCreatorImagesForDomain(username, domain, fetchFn, maxPages =
           id,
           postId,
           domain,
-          url: toSafeHttpUrl(item?.url),
+          url: toSafeHttpUrl2(item?.url),
           createdAt: typeof item?.createdAt === "string" ? item.createdAt : null,
           index: typeof item?.index === "number" ? item.index : null,
           heartCount: Math.max(0, Number(stats.heartCount || 0)),
@@ -15928,7 +16638,7 @@ async function fetchCreatorImagesForDomain(username, domain, fetchFn, maxPages =
         });
       }
       const rawNext = data?.metadata?.nextPage;
-      const safeNext = toSafeHttpUrl(rawNext);
+      const safeNext = toSafeHttpUrl2(rawNext);
       nextUrl = safeNext && safeNext.includes(domain) ? safeNext : null;
     } catch (err) {
       clearTimeout(timer);
@@ -16036,9 +16746,12 @@ async function syncAccountCivitaiPosts(options) {
     redImages: 0,
     checkedPosts: 0,
     changedPosts: 0,
+    syncedLocalDraftPosts: 0,
+    changedLocalDraftPosts: 0,
     seededBaseline: false,
     topPostSummary: null,
-    changeNotes: []
+    changeNotes: [],
+    localDraftChangeNotes: []
   });
   const fetchFn = options?.deps?.fetchFn || fetch;
   if (!options?.deps?.fetchFn && !appConfig.civitaiApiKey?.trim()) {
@@ -16067,9 +16780,15 @@ async function syncAccountCivitaiPosts(options) {
   }
   const baselineRow = db.prepare(`SELECT COUNT(*) AS cnt FROM civitai_account_posts WHERE username = ?`).get(username);
   const hadExistingBaseline = Number(baselineRow?.cnt || 0) > 0;
-  const existingDraftPostIds = new Set(
-    db.prepare(`SELECT DISTINCT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'`).all().map((r) => Number(r.civitai_post_id))
-  );
+  const draftRowsByPostId = /* @__PURE__ */ new Map();
+  const allDraftRows = db.prepare(`SELECT * FROM image_civitai_drafts ORDER BY id ASC`).all();
+  for (const row of allDraftRows) {
+    const pid = Number(row.civitai_post_id);
+    if (!pid) continue;
+    const list = draftRowsByPostId.get(pid);
+    if (list) list.push(row);
+    else draftRowsByPostId.set(pid, [row]);
+  }
   const existingByPostId = /* @__PURE__ */ new Map();
   const existingRows = db.prepare(`SELECT * FROM civitai_account_posts WHERE username = ?`).all(username);
   for (const row of existingRows) {
@@ -16078,7 +16797,29 @@ async function syncAccountCivitaiPosts(options) {
   const canQueryComments = Boolean(options?.deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
   const nowMs = Date.now();
   let changedPosts = 0;
+  let syncedLocalDraftPosts = 0;
+  let changedLocalDraftPosts = 0;
   const changeNotes = [];
+  const localDraftChangeNotes = [];
+  const updateLocalDraftStmt = db.prepare(
+    `UPDATE image_civitai_drafts
+     SET status = 'published',
+         civitai_image_id = COALESCE(?, civitai_image_id),
+         published_url = ?,
+         reaction_count = ?,
+         heart_count = ?,
+         like_count = ?,
+         laugh_count = ?,
+         cry_count = ?,
+         comment_count = ?,
+         seen_reaction_count = MIN(seen_reaction_count, ?),
+         seen_comment_count = MIN(seen_comment_count, ?),
+         post_images_json = ?,
+         comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
+         comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
+         stats_synced_at = datetime('now')
+     WHERE id = ?`
+  );
   const insertStmt = db.prepare(
     `INSERT INTO civitai_account_posts (
        civitai_post_id, username, domain, primary_image_id, published_url, thumbnail_url,
@@ -16117,7 +16858,96 @@ async function syncAccountCivitaiPosts(options) {
   for (let idx = 0; idx < groupedPosts.length; idx++) {
     const post = groupedPosts[idx];
     const existing = existingByPostId.get(post.postId);
-    const isTrackedLocally = existingDraftPostIds.has(post.postId);
+    const localDraftRows = draftRowsByPostId.get(post.postId) || [];
+    const isTrackedLocally = localDraftRows.length > 0;
+    if (isTrackedLocally) {
+      syncedLocalDraftPosts += 1;
+      const sampleDraft = localDraftRows[0];
+      const prevDraftComments = Number(sampleDraft.comment_count || 0);
+      const prevDraftReaction = Number(sampleDraft.reaction_count || 0);
+      const prevDraftPostImages = safeParseJsonArray(
+        sampleDraft.post_images_json
+      );
+      const prevDraftRestComments = prevDraftPostImages.length > 0 ? prevDraftPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0) : prevDraftComments;
+      const mappedDraftImages = post.postImages.map((pi, imgIdx) => {
+        let localImageId = null;
+        if (localDraftRows.length === 1 && imgIdx === 0) {
+          localImageId = Number(localDraftRows[0].image_id);
+        } else if (post.postImages.length === localDraftRows.length) {
+          localImageId = Number(localDraftRows[imgIdx].image_id);
+        }
+        return { ...pi, localImageId };
+      });
+      let nextDraftComments = Math.max(post.restCommentCount, prevDraftComments);
+      let draftCommentsJson = null;
+      let shouldUpdateDraftComments = false;
+      const draftInCooldown = (accountCommentFailureUntilByPost.get(post.postId) ?? 0) > nowMs;
+      const draftRestChanged = post.restCommentCount !== prevDraftRestComments;
+      const draftMissingComments = !sampleDraft.comments_synced_at || post.restCommentCount > 0 && !sampleDraft.comments_json;
+      const draftLastCommentsMs = parseSqliteUtcMs2(sampleDraft.comments_synced_at);
+      const draftPeriodicDue = idx < RECENT_POSTS_FOR_MCP_COMMENT_SWEEP && draftLastCommentsMs > 0 && nowMs - draftLastCommentsMs >= POST_COMMENTS_RECHECK_INTERVAL_MS;
+      if (canQueryComments && !draftInCooldown && (draftRestChanged || draftMissingComments || draftPeriodicDue)) {
+        try {
+          const res = await fetchPostCommentsViaMcp({
+            postId: post.postId,
+            domain: post.domain,
+            postImages: mappedDraftImages,
+            apiKey: appConfig.civitaiApiKey,
+            fetchFn,
+            listCommentsFn: options?.deps?.listCommentsFn
+          });
+          if (res.ok) {
+            accountCommentFailureUntilByPost.delete(post.postId);
+            shouldUpdateDraftComments = true;
+            draftCommentsJson = JSON.stringify(res.comments);
+            nextDraftComments = Math.max(post.restCommentCount, res.comments.length);
+          } else {
+            accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+          }
+        } catch {
+          accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+        }
+      }
+      const draftChanged = localDraftRows.some((row) => {
+        const matched = mappedDraftImages.find((pi) => pi.localImageId === Number(row.image_id));
+        const rowImgId = matched?.civitaiImageId ?? post.primaryImageId;
+        return row.status !== "published" || (row.civitai_image_id ? Number(row.civitai_image_id) : null) !== rowImgId || Number(row.reaction_count || 0) !== post.reactionCount || Number(row.comment_count || 0) !== nextDraftComments || Number(row.heart_count || 0) !== post.heartCount || Number(row.like_count || 0) !== post.likeCount || Number(row.laugh_count || 0) !== post.laughCount || Number(row.cry_count || 0) !== post.cryCount || shouldUpdateDraftComments && draftCommentsJson !== (row.comments_json || null);
+      });
+      const mappedDraftImagesJson = JSON.stringify(mappedDraftImages);
+      const tx = db.transaction(() => {
+        for (const row of localDraftRows) {
+          const matched = mappedDraftImages.find((pi) => pi.localImageId === Number(row.image_id));
+          const rowImgId = matched?.civitaiImageId ?? post.primaryImageId;
+          const rowUrl = matched?.url ?? post.publishedUrl;
+          updateLocalDraftStmt.run(
+            rowImgId,
+            rowUrl,
+            post.reactionCount,
+            post.heartCount,
+            post.likeCount,
+            post.laughCount,
+            post.cryCount,
+            nextDraftComments,
+            post.reactionCount,
+            nextDraftComments,
+            mappedDraftImagesJson,
+            shouldUpdateDraftComments ? 1 : 0,
+            draftCommentsJson,
+            shouldUpdateDraftComments ? 1 : 0,
+            row.id
+          );
+        }
+      });
+      tx();
+      if (draftChanged) {
+        changedLocalDraftPosts += 1;
+        if (localDraftChangeNotes.length < 4) {
+          localDraftChangeNotes.push(
+            `#${post.postId} R:${prevDraftReaction}->${post.reactionCount} C:${prevDraftComments}->${nextDraftComments}`
+          );
+        }
+      }
+    }
     const prevComments = existing ? Number(existing.comment_count || 0) : 0;
     const prevPostImages = existing ? safeParseJsonArray(existing.post_images_json) : [];
     const prevRestComments = prevPostImages.length > 0 ? prevPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0) : prevComments;
@@ -16208,7 +17038,7 @@ async function syncAccountCivitaiPosts(options) {
       post.postCreatedAt,
       post.postId
     );
-    if (statsChanged) {
+    if (statsChanged && !isTrackedLocally) {
       changedPosts += 1;
       if (changeNotes.length < 4) {
         changeNotes.push(
@@ -16227,9 +17057,12 @@ async function syncAccountCivitaiPosts(options) {
     redImages: redRes.items.length,
     checkedPosts: groupedPosts.length,
     changedPosts,
+    syncedLocalDraftPosts,
+    changedLocalDraftPosts,
     seededBaseline: !hadExistingBaseline,
     topPostSummary,
-    changeNotes
+    changeNotes,
+    localDraftChangeNotes
   };
 }
 function listUnseenAccountCivitaiPosts(excludePostIds) {
@@ -16816,15 +17649,14 @@ async function syncAllCivitaiShareActivity(options) {
   let checkedPosts = 0;
   let changedPosts = 0;
   let skippedDraftPosts = 0;
+  let totalDraftPostIds = 0;
   const draftChangeNotes = [];
   let checkedAccountPosts = 0;
   let changedAccountPosts = 0;
   let accountLogSummary = notificationsEnabled ? "account=skipped" : "notifications=OFF";
   try {
-    const rows = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
     const minIntervalMs = options?.minIntervalMs ?? DEFAULT_POST_STATS_MIN_INTERVAL_MS;
     const nowMs = Date.now();
-    const seenPosts = /* @__PURE__ */ new Set();
     const sharedListCommentsFn = options?.deps?.listCommentsFn ?? createLazyMcpListCommentsFn({
       apiKey: appConfig.civitaiApiKey,
       fetchFn: options?.deps?.fetchFn
@@ -16834,42 +17666,6 @@ async function syncAllCivitaiShareActivity(options) {
       listCommentsFn: sharedListCommentsFn,
       whoAmIFn: options?.deps?.whoAmIFn
     };
-    let uniqueDraftIndex = 0;
-    for (const row of rows) {
-      const postId = Number(row.civitai_post_id);
-      if (!postId || seenPosts.has(postId)) continue;
-      seenPosts.add(postId);
-      const currentDraftIndex = uniqueDraftIndex;
-      uniqueDraftIndex += 1;
-      const needsBreakdownBackfill = row.status === "published" && Number(row.reaction_count || 0) > 0 && Number(row.heart_count || 0) + Number(row.like_count || 0) + Number(row.laugh_count || 0) + Number(row.cry_count || 0) === 0;
-      const lastSyncMs = parseSqliteUtcMs3(row.stats_synced_at);
-      if (!needsBreakdownBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
-        skippedDraftPosts += 1;
-        continue;
-      }
-      const prevR = Number(row.reaction_count || 0);
-      const prevC = Number(row.comment_count || 0);
-      const changed = await syncPostIdStats(postId, row, postDeps, {
-        syncComments: true,
-        forceCommentCheck: false,
-        allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK
-      });
-      checkedPosts += 1;
-      if (changed) {
-        changedPosts += 1;
-        if (draftChangeNotes.length < 4) {
-          const updated = db.prepare(
-            `SELECT reaction_count, comment_count FROM image_civitai_drafts WHERE civitai_post_id = ? LIMIT 1`
-          ).get(postId);
-          draftChangeNotes.push(
-            `#${postId} R:${prevR}->${Number(updated?.reaction_count ?? prevR)} C:${prevC}->${Number(updated?.comment_count ?? prevC)}`
-          );
-        }
-      }
-      if (!options?.deps?.fetchFn) {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
     const shouldSyncAccountPosts = (options?.includeAccountPosts ?? (!options?.deps?.fetchFn || Boolean(options?.deps?.whoAmIFn))) && notificationsEnabled;
     if (shouldSyncAccountPosts) {
       try {
@@ -16882,27 +17678,89 @@ async function syncAllCivitaiShareActivity(options) {
         });
         checkedAccountPosts = acctRes.checkedPosts;
         changedAccountPosts = acctRes.changedPosts;
+        checkedPosts = acctRes.syncedLocalDraftPosts;
+        changedPosts = acctRes.changedLocalDraftPosts;
+        draftChangeNotes.push(...acctRes.localDraftChangeNotes);
         const userLabel = acctRes.username ? `@${acctRes.username}` : "unresolved";
         const parts = [
           `account=${userLabel}`,
           `com=${acctRes.comStatus}(${acctRes.comImages}img)`,
           `red=${acctRes.redStatus}(${acctRes.redImages}img)`,
-          `posts=${acctRes.checkedPosts}`,
-          `changed=${acctRes.changedPosts}`
+          `posts=${acctRes.checkedPosts}(drafts=${acctRes.syncedLocalDraftPosts})`,
+          `changed=${acctRes.changedPosts + acctRes.changedLocalDraftPosts}`
         ];
         if (acctRes.seededBaseline) parts.push("baseline=seeded");
         if (acctRes.topPostSummary) parts.push(`top=${acctRes.topPostSummary}`);
-        if (acctRes.changeNotes.length > 0) {
-          parts.push(`[${acctRes.changeNotes.join(", ")}]`);
+        const combinedChanges = [...acctRes.localDraftChangeNotes, ...acctRes.changeNotes].slice(0, 4);
+        if (combinedChanges.length > 0) {
+          parts.push(`[${combinedChanges.join(", ")}]`);
         }
         accountLogSummary = parts.join(" ");
       } catch (acctErr) {
         accountLogSummary = "account=error";
         logger.warn("CivitaiSync", "Failed to sync account-wide Civitai posts", acctErr);
       }
+    } else {
+      const rows = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
+      const seenPosts = /* @__PURE__ */ new Set();
+      let uniqueDraftIndex = 0;
+      for (const row of rows) {
+        const postId = Number(row.civitai_post_id);
+        if (!postId || seenPosts.has(postId)) continue;
+        seenPosts.add(postId);
+        const currentDraftIndex = uniqueDraftIndex;
+        uniqueDraftIndex += 1;
+        const needsBreakdownBackfill = row.status === "published" && Number(row.reaction_count || 0) > 0 && Number(row.heart_count || 0) + Number(row.like_count || 0) + Number(row.laugh_count || 0) + Number(row.cry_count || 0) === 0;
+        const lastSyncMs = parseSqliteUtcMs3(row.stats_synced_at);
+        if (!needsBreakdownBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
+          skippedDraftPosts += 1;
+          continue;
+        }
+        const prevR = Number(row.reaction_count || 0);
+        const prevC = Number(row.comment_count || 0);
+        const changed = await syncPostIdStats(postId, row, postDeps, {
+          syncComments: true,
+          forceCommentCheck: false,
+          allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK
+        });
+        checkedPosts += 1;
+        if (changed) {
+          changedPosts += 1;
+          if (draftChangeNotes.length < 4) {
+            const updated = db.prepare(
+              `SELECT reaction_count, comment_count FROM image_civitai_drafts WHERE civitai_post_id = ? LIMIT 1`
+            ).get(postId);
+            draftChangeNotes.push(
+              `#${postId} R:${prevR}->${Number(updated?.reaction_count ?? prevR)} C:${prevC}->${Number(updated?.comment_count ?? prevC)}`
+            );
+          }
+        }
+        if (!options?.deps?.fetchFn) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+      totalDraftPostIds = seenPosts.size;
     }
     if (changedPosts > 0 || changedAccountPosts > 0) {
       notifyWorkspaceDataChanged();
+    }
+    let profileLogSummary = "profile=skip";
+    const shouldCheckDailyProfile = !options?.deps?.fetchFn;
+    if (shouldCheckDailyProfile) {
+      try {
+        const profRes = await syncDailyCivitaiProfileIfDue();
+        if (profRes.ran) {
+          profileLogSummary = `profile=refreshed(${profRes.reason})`;
+          if (profRes.connected) {
+            notifyWorkspaceDataChanged();
+          }
+        } else {
+          profileLogSummary = "profile=cached(daily 17:45 PT)";
+        }
+      } catch (profErr) {
+        profileLogSummary = "profile=err";
+        logger.warn("CivitaiSync", "Failed daily Civitai profile/leaderboard refresh", profErr);
+      }
     }
     let checkedModels = 0;
     let changedModels = 0;
@@ -16918,7 +17776,11 @@ async function syncAllCivitaiShareActivity(options) {
             listCommentsFn: sharedListCommentsFn
           }
         });
-        modelLogSummary = `models=${perf.items.length}(dl=${perf.totals.downloads})`;
+        const totalDownloads = perf.items.reduce(
+          (sum, m) => sum + Number(m.stats?.downloadCount || 0),
+          0
+        );
+        modelLogSummary = `models=${perf.items.length}(dl=${totalDownloads})`;
       } catch (snapErr) {
         modelLogSummary = "models=err";
         logger.warn("CivitaiSync", "Failed to record uploaded model metric snapshots", snapErr);
@@ -16950,17 +17812,24 @@ async function syncAllCivitaiShareActivity(options) {
     const unseenItems = listUnseenCivitaiActivity();
     const unseenLocal = unseenItems.filter((i) => i.imageId !== null).length;
     const unseenAccount = unseenItems.length - unseenLocal;
-    const draftSummary = [
-      `drafts=${checkedPosts}/${seenPosts.size}`,
-      skippedDraftPosts > 0 ? `(cooldownSkip=${skippedDraftPosts})` : "",
-      `changed=${changedPosts}`,
-      draftChangeNotes.length > 0 ? `[${draftChangeNotes.join(", ")}]` : ""
-    ].filter(Boolean).join(" ");
     const durationMs = Date.now() - pollStartedAt;
-    logger.info(
-      "CivitaiSync",
-      `Poll (${durationMs}ms) | ${draftSummary} | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary}`
-    );
+    if (shouldSyncAccountPosts) {
+      logger.info(
+        "CivitaiSync",
+        `Poll (${durationMs}ms) | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary} | ${profileLogSummary}`
+      );
+    } else {
+      const draftSummary = [
+        `drafts=${checkedPosts}/${totalDraftPostIds}`,
+        skippedDraftPosts > 0 ? `(cooldownSkip=${skippedDraftPosts})` : "",
+        `changed=${changedPosts}`,
+        draftChangeNotes.length > 0 ? `[${draftChangeNotes.join(", ")}]` : ""
+      ].filter(Boolean).join(" ");
+      logger.info(
+        "CivitaiSync",
+        `Poll (${durationMs}ms) | ${draftSummary} | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary}`
+      );
+    }
     return {
       checkedPosts,
       changedPosts,
@@ -17016,6 +17885,7 @@ var init_civitaiActivitySyncService = __esm({
     init_civitaiCommentsService();
     init_civitaiCreatorModelsService();
     init_civitaiModelPerformanceService();
+    init_civitaiUserProfileService();
     init_civitaiAccountPostsService();
     CIVITAI_STATS_REFRESH_INTERVAL_MS = 60 * 1e3;
     DEFAULT_BACKGROUND_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
@@ -26209,623 +27079,6 @@ var init_readinessService = __esm({
       "ComfySwitchNode",
       "TextGenerate"
     ];
-  }
-});
-
-// src/server/services/civitai/civitaiEligibleCharacterStats.ts
-function readEligibleCharacterCivitaiStats() {
-  const eligibleRows = db.prepare(
-    `SELECT id
-       FROM characters
-       WHERE COALESCE(allow_civitai_share, 0) = 1
-         AND COALESCE(is_retired, 0) = 0`
-  ).all();
-  if (eligibleRows.length === 0) return [];
-  const statsMap = /* @__PURE__ */ new Map();
-  for (const row of eligibleRows) {
-    statsMap.set(Number(row.id), {
-      characterId: Number(row.id),
-      hasOwnCivitaiUpload: false,
-      modelDownloadCount: 0,
-      modelThumbsUpCount: 0,
-      modelThumbsDownCount: 0,
-      photoReactionCount: 0,
-      photoCommentCount: 0,
-      publishedPostCount: 0,
-      draftPostCount: 0
-    });
-  }
-  const loraRows = db.prepare(
-    `SELECT
-         c.id AS characterId,
-         m.id AS modelId,
-         m.civitai_id AS civitaiId,
-         COALESCE(m.is_own_civitai_upload, 0) AS isOwnUpload,
-         cl.lora_category AS charLoraCategory,
-         m.lora_category AS modelLoraCategory,
-         m.civitai_stats_json AS civitaiStatsJson
-       FROM characters c
-       JOIN character_loras cl ON cl.character_id = c.id
-       JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
-       WHERE COALESCE(c.allow_civitai_share, 0) = 1
-         AND COALESCE(c.is_retired, 0) = 0`
-  ).all();
-  const lorasByChar = /* @__PURE__ */ new Map();
-  for (const row of loraRows) {
-    const charId = Number(row.characterId);
-    const list = lorasByChar.get(charId);
-    if (list) list.push(row);
-    else lorasByChar.set(charId, [row]);
-  }
-  for (const [charId, rows] of lorasByChar.entries()) {
-    const entry = statsMap.get(charId);
-    if (!entry) continue;
-    const ownRows = rows.filter((r) => Number(r.isOwnUpload) === 1);
-    entry.hasOwnCivitaiUpload = ownRows.length > 0;
-    const scopedRows = ownRows.length > 0 ? ownRows : rows.filter((r) => {
-      const cat = String(r.charLoraCategory || r.modelLoraCategory || "").toLowerCase();
-      return cat === "character";
-    });
-    const seenModelKeys = /* @__PURE__ */ new Set();
-    for (const row of scopedRows) {
-      const parsed = parseCivitaiStatsJson(row.civitaiStatsJson);
-      if (!parsed) continue;
-      const key = row.civitaiId && String(row.civitaiId).trim() ? `civitai:${String(row.civitaiId).trim()}` : `model:${row.modelId}`;
-      if (seenModelKeys.has(key)) continue;
-      seenModelKeys.add(key);
-      entry.modelDownloadCount += parsed.downloadCount;
-      entry.modelThumbsUpCount += parsed.thumbsUpCount;
-      entry.modelThumbsDownCount += parsed.thumbsDownCount;
-    }
-  }
-  const draftRows = db.prepare(
-    `SELECT
-         ic.character_id AS characterId,
-         d.id AS draftId,
-         d.civitai_post_id AS civitaiPostId,
-         d.status AS status,
-         COALESCE(d.reaction_count, 0) AS reactionCount,
-         COALESCE(d.comment_count, 0) AS commentCount
-       FROM characters c
-       JOIN image_characters ic ON ic.character_id = c.id AND ic.status = 'confirmed'
-       JOIN image_civitai_drafts d
-         ON (ic.image_id IS NOT NULL AND d.image_id = ic.image_id)
-         OR d.image_content_hash = ic.image_content_hash
-       WHERE COALESCE(c.allow_civitai_share, 0) = 1
-         AND COALESCE(c.is_retired, 0) = 0
-       ORDER BY d.id DESC`
-  ).all();
-  const seenPostsByChar = /* @__PURE__ */ new Map();
-  for (const row of draftRows) {
-    const charId = Number(row.characterId);
-    const entry = statsMap.get(charId);
-    if (!entry) continue;
-    let seen = seenPostsByChar.get(charId);
-    if (!seen) {
-      seen = /* @__PURE__ */ new Set();
-      seenPostsByChar.set(charId, seen);
-    }
-    const postKey = row.civitaiPostId !== null && Number.isFinite(Number(row.civitaiPostId)) ? `post:${Number(row.civitaiPostId)}` : `draft:${Number(row.draftId)}`;
-    if (seen.has(postKey)) continue;
-    seen.add(postKey);
-    if (row.status === "published") {
-      entry.publishedPostCount += 1;
-      entry.photoReactionCount += Math.max(0, Number(row.reactionCount || 0));
-      entry.photoCommentCount += Math.max(0, Number(row.commentCount || 0));
-    } else {
-      entry.draftPostCount += 1;
-    }
-  }
-  return Array.from(statsMap.values()).sort((a, b) => {
-    if (b.modelDownloadCount !== a.modelDownloadCount) {
-      return b.modelDownloadCount - a.modelDownloadCount;
-    }
-    if (b.photoReactionCount !== a.photoReactionCount) {
-      return b.photoReactionCount - a.photoReactionCount;
-    }
-    if (b.modelThumbsUpCount !== a.modelThumbsUpCount) {
-      return b.modelThumbsUpCount - a.modelThumbsUpCount;
-    }
-    if (b.publishedPostCount !== a.publishedPostCount) {
-      return b.publishedPostCount - a.publishedPostCount;
-    }
-    return a.characterId - b.characterId;
-  });
-}
-var init_civitaiEligibleCharacterStats = __esm({
-  "src/server/services/civitai/civitaiEligibleCharacterStats.ts"() {
-    init_db();
-    init_civitaiModelStatsHelper();
-  }
-});
-
-// src/server/services/civitai/civitaiLeaderboardRanks.ts
-function unwrapTrpcArray(raw) {
-  if (!raw || typeof raw !== "object") return [];
-  const data = raw?.result?.data;
-  const payload = data && typeof data === "object" && "json" in data ? data.json : data;
-  return Array.isArray(payload) ? payload : [];
-}
-function toFiniteNumberOrNull(val) {
-  if (val === null || val === void 0 || val === "") return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-function formatLeaderboardSlug(slug) {
-  const spaced = slug.trim().replace(/[-_]+/g, " ").replace(/([a-zA-Z])(\d)/g, "$1 $2").replace(/\s+/g, " ");
-  return spaced.split(" ").filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
-}
-function buildLeaderboardRankUrl(domain, leaderboardId, position) {
-  const host = domain === "civitai.red" ? "civitai.red" : "civitai.com";
-  return `https://${host}/leaderboard/${encodeURIComponent(leaderboardId)}#${position}`;
-}
-async function fetchTrpcJson(url, headers, fetchFn, timeoutMs = 6e3) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchFn(url, { headers, signal: controller.signal });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function fetchRawCivitaiLeaderboardData(params) {
-  const host = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
-  const positionsInput = encodeURIComponent(JSON.stringify({ json: { userId: params.userId } }));
-  const boardsInput = encodeURIComponent(JSON.stringify({ json: {} }));
-  const [positionsRaw, boardsRaw] = await Promise.all([
-    fetchTrpcJson(
-      `https://${host}/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
-      params.headers,
-      params.fetchFn
-    ),
-    fetchTrpcJson(
-      `https://${host}/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
-      params.headers,
-      params.fetchFn
-    )
-  ]);
-  const boardsById = /* @__PURE__ */ new Map();
-  for (const board of unwrapTrpcArray(boardsRaw)) {
-    const id = typeof board?.id === "string" ? board.id.trim() : "";
-    if (!id) continue;
-    const title = typeof board?.title === "string" && board.title.trim() ? board.title.trim() : formatLeaderboardSlug(id);
-    const description = typeof board?.description === "string" && board.description.trim() ? board.description.trim() : null;
-    boardsById.set(id.toLowerCase(), { title, description });
-  }
-  return {
-    positions: unwrapTrpcArray(positionsRaw),
-    boardsById
-  };
-}
-async function fetchRawCivitaiLeaderboardDataBothDomains(params) {
-  const [com, red] = await Promise.all([
-    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.com" }),
-    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.red" })
-  ]);
-  return { com, red };
-}
-function matchesFeaturedLeaderboard(key, featuredKey) {
-  if (!featuredKey) return false;
-  return key === featuredKey || key === `${featuredKey}-red`;
-}
-function buildCivitaiLeaderboardRanks(params) {
-  const domain = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
-  const boardsById = params.raw?.boardsById ?? /* @__PURE__ */ new Map();
-  const featuredKey = params.featuredLeaderboardId?.trim().toLowerCase() || null;
-  const byId = /* @__PURE__ */ new Map();
-  for (const row of params.raw?.positions ?? []) {
-    const leaderboardId = typeof row?.leaderboardId === "string" ? row.leaderboardId.trim() : "";
-    const position = toFiniteNumberOrNull(row?.position);
-    if (!leaderboardId || position === null || position <= 0) continue;
-    const key = leaderboardId.toLowerCase();
-    const existing = byId.get(key);
-    if (existing && existing.position <= position) continue;
-    const meta = boardsById.get(key);
-    byId.set(key, {
-      leaderboardId,
-      title: meta?.title || formatLeaderboardSlug(leaderboardId),
-      description: meta?.description ?? null,
-      position,
-      score: toFiniteNumberOrNull(row?.score),
-      isFeatured: matchesFeaturedLeaderboard(key, featuredKey),
-      url: buildLeaderboardRankUrl(domain, leaderboardId, position)
-    });
-  }
-  if (featuredKey && params.featuredLeaderboardId && params.featuredLeaderboardPosition !== null && params.featuredLeaderboardPosition !== void 0 && params.featuredLeaderboardPosition > 0 && !byId.has(featuredKey) && !byId.has(`${featuredKey}-red`)) {
-    const leaderboardId = params.featuredLeaderboardId.trim();
-    const meta = boardsById.get(featuredKey);
-    byId.set(featuredKey, {
-      leaderboardId,
-      title: meta?.title || formatLeaderboardSlug(leaderboardId),
-      description: meta?.description ?? null,
-      position: params.featuredLeaderboardPosition,
-      score: null,
-      isFeatured: true,
-      url: buildLeaderboardRankUrl(domain, leaderboardId, params.featuredLeaderboardPosition)
-    });
-  }
-  return Array.from(byId.values()).sort((a, b) => {
-    if (a.position !== b.position) return a.position - b.position;
-    if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
-    return a.title.localeCompare(b.title);
-  });
-}
-var init_civitaiLeaderboardRanks = __esm({
-  "src/server/services/civitai/civitaiLeaderboardRanks.ts"() {
-  }
-});
-
-// src/server/services/civitai/civitaiUserProfileService.ts
-function getAppSetting2(key) {
-  const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key);
-  return row?.value ?? null;
-}
-function setAppSetting2(key, value) {
-  db.prepare(
-    `INSERT INTO app_settings (key, value, updated_at)
-     VALUES (?, ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  ).run(key, value);
-}
-function clearCivitaiUserProfileCache() {
-  cachedProfile = null;
-}
-function toSafeHttpUrl2(raw) {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-function resolveCivitaiImageUrl(raw, opts) {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const direct = toSafeHttpUrl2(trimmed);
-  if (direct) return direct;
-  if (/^[a-zA-Z0-9_-]{12,}$/.test(trimmed)) {
-    return opts?.original ? `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/original=true/${encodeURIComponent(trimmed)}` : `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/width=450/${encodeURIComponent(trimmed)}.jpeg`;
-  }
-  return null;
-}
-function stripHtmlToText(raw) {
-  if (typeof raw !== "string") return null;
-  const cleaned = raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\n{3,}/g, "\n\n").trim();
-  return cleaned || null;
-}
-function toFiniteNumberOrNull2(val) {
-  if (val === null || val === void 0 || val === "") return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-function readCouchyCivitaiSummary() {
-  const charRow = db.prepare(
-    `SELECT
-         COUNT(*) AS totalCount,
-         SUM(CASE WHEN COALESCE(allow_civitai_share, 0) = 1 THEN 1 ELSE 0 END) AS eligibleCount
-       FROM characters
-       WHERE COALESCE(is_retired, 0) = 0`
-  ).get();
-  const draftRow = db.prepare(
-    `SELECT
-         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount,
-         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS publishedCount
-       FROM image_civitai_drafts`
-  ).get();
-  const modelRow = db.prepare(
-    `SELECT COUNT(*) AS ownCount FROM models WHERE COALESCE(is_own_civitai_upload, 0) = 1`
-  ).get();
-  return {
-    eligibleCharacterCount: Number(charRow?.eligibleCount || 0),
-    totalCharacterCount: Number(charRow?.totalCount || 0),
-    sharedDraftCount: Number(draftRow?.draftCount || 0),
-    publishedPostCount: Number(draftRow?.publishedCount || 0),
-    ownUploadedModelsCount: Number(modelRow?.ownCount || 0)
-  };
-}
-async function fetchJsonWithTimeout(url, headers, fetchFn, timeoutMs = 6e3) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchFn(url, { headers, signal: controller.signal });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-function unwrapTrpcPayload(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const data = raw?.result?.data;
-  if (!data || typeof data !== "object") return null;
-  return data.json ?? data;
-}
-function extractBadgesAndNameplate(profileObj) {
-  const badgeEntries = [];
-  const seenBadgeKeys = /* @__PURE__ */ new Set();
-  let nameplate = null;
-  const cosmetics = Array.isArray(profileObj?.cosmetics) ? profileObj.cosmetics : [];
-  for (let idx = 0; idx < cosmetics.length; idx++) {
-    const entry = cosmetics[idx];
-    const cosmetic = entry?.cosmetic ?? entry;
-    if (!cosmetic || typeof cosmetic !== "object") continue;
-    const type = String(cosmetic.type || "").toLowerCase();
-    const data = cosmetic.data && typeof cosmetic.data === "object" ? cosmetic.data : {};
-    if (type === "badge") {
-      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badgeEntries.length}`;
-      const name = String(cosmetic.name || data.name || "Badge").trim();
-      const dedupeKey = `${id}:${name.toLowerCase()}`;
-      if (seenBadgeKeys.has(dedupeKey)) continue;
-      seenBadgeKeys.add(dedupeKey);
-      const rawDate = entry?.obtainedAt ?? entry?.equippedAt ?? cosmetic?.availableStart ?? cosmetic?.createdAt ?? null;
-      const parsedTime = rawDate ? Date.parse(String(rawDate)) : NaN;
-      const numericId = Number(cosmetic.id);
-      badgeEntries.push({
-        badge: {
-          id,
-          name,
-          description: stripHtmlToText(cosmetic.description ?? data.description),
-          imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
-          animated: Boolean(data.animated)
-        },
-        sortTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
-        sortNumericId: Number.isFinite(numericId) ? numericId : 0,
-        originalIndex: idx
-      });
-    } else if (type === "nameplate" && !nameplate) {
-      const color = typeof data.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(data.color.trim()) ? data.color.trim() : null;
-      nameplate = {
-        name: typeof cosmetic.name === "string" ? cosmetic.name.trim() : null,
-        color
-      };
-    }
-  }
-  badgeEntries.sort((a, b) => {
-    if (b.sortTimeMs !== a.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
-    if (b.sortNumericId !== a.sortNumericId) return b.sortNumericId - a.sortNumericId;
-    return a.originalIndex - b.originalIndex;
-  });
-  return { badges: badgeEntries.map((item) => item.badge), nameplate };
-}
-function extractLinks(profileObj) {
-  const rawLinks = Array.isArray(profileObj?.links) ? profileObj.links : [];
-  const result = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of rawLinks) {
-    const safeUrl = toSafeHttpUrl2(item?.url);
-    if (!safeUrl || seen.has(safeUrl)) continue;
-    seen.add(safeUrl);
-    result.push({
-      url: safeUrl,
-      type: typeof item?.type === "string" && item.type.trim() ? item.type.trim() : "Website"
-    });
-  }
-  return result;
-}
-async function getCivitaiUserProfile(options) {
-  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
-  const hasCivitaiKey = Boolean(apiKey);
-  const couchySummary = readCouchyCivitaiSummary();
-  const eligibleCharacterStats = readEligibleCharacterCivitaiStats();
-  if (!hasCivitaiKey) {
-    return {
-      hasCivitaiKey: false,
-      connected: false,
-      error: "CIVITAI_API_KEY is not configured.",
-      syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      userId: null,
-      username: null,
-      tier: null,
-      status: null,
-      isMember: false,
-      subscriptions: [],
-      isOnboarded: null,
-      muted: false,
-      isModerator: false,
-      createdAt: null,
-      avatarUrl: null,
-      coverImageUrl: null,
-      bio: null,
-      location: null,
-      nameplate: null,
-      badges: [],
-      leaderboardRanks: [],
-      leaderboardRanksByDomain: {
-        "civitai.com": [],
-        "civitai.red": []
-      },
-      links: [],
-      stats: {
-        uploadCount: null,
-        followerCount: null,
-        followingCount: null,
-        downloadCount: null,
-        thumbsUpCount: null,
-        generationCount: null,
-        tippedAmountCount: null,
-        leaderboardPosition: null,
-        leaderboardId: null
-      },
-      profileUrl: null,
-      accountSettingsUrl: "https://civitai.com/user/account",
-      couchySummary,
-      eligibleCharacterStats
-    };
-  }
-  const keyPrefix = apiKey.slice(0, 8);
-  if (!options?.forceRefresh && !options?.deps && cachedProfile && cachedProfile.keyPrefix === keyPrefix && Date.now() - cachedProfile.fetchedAt < PROFILE_CACHE_TTL_MS) {
-    return { ...cachedProfile.data, couchySummary, eligibleCharacterStats };
-  }
-  const fetchFn = options?.deps?.fetchFn ?? fetch;
-  const headers = {
-    ...getCivitaiHeaders(),
-    Authorization: `Bearer ${apiKey}`,
-    Accept: "application/json"
-  };
-  const whoamiPromise = (async () => {
-    try {
-      if (options?.deps?.whoamiFn) {
-        return await options.deps.whoamiFn();
-      }
-      const mcp = new CivitaiMcpClient(apiKey, { fetchFn });
-      return await mcp.getWhoAmI();
-    } catch {
-      return null;
-    }
-  })();
-  const restMePromise = fetchJsonWithTimeout("https://civitai.com/api/v1/me", headers, fetchFn);
-  const [whoami, restMe] = await Promise.all([whoamiPromise, restMePromise]);
-  const storedUsername = getAppSetting2("civitai_account_username")?.trim() || null;
-  const username = typeof whoami?.username === "string" && whoami.username.trim() || typeof restMe?.username === "string" && restMe.username.trim() || storedUsername || null;
-  if (username && username !== storedUsername && !options?.deps) {
-    setAppSetting2("civitai_account_username", username);
-    setAppSetting2("civitai_account_username_ts", String(Date.now()));
-  }
-  const userId = toFiniteNumberOrNull2(whoami?.userId) ?? toFiniteNumberOrNull2(restMe?.id) ?? null;
-  let richProfile = null;
-  let creatorObj = null;
-  let rawLeaderboardData = null;
-  const leaderboardPromise = userId !== null ? fetchRawCivitaiLeaderboardDataBothDomains({ userId, headers, fetchFn }) : Promise.resolve(null);
-  if (username) {
-    const trpcInput = encodeURIComponent(JSON.stringify({ json: { username } }));
-    const [profileRaw, creatorRaw, lbData] = await Promise.all([
-      fetchJsonWithTimeout(
-        `https://civitai.com/api/trpc/userProfile.get?input=${trpcInput}`,
-        headers,
-        fetchFn
-      ),
-      fetchJsonWithTimeout(
-        `https://civitai.com/api/trpc/user.getCreator?input=${trpcInput}`,
-        headers,
-        fetchFn
-      ),
-      leaderboardPromise
-    ]);
-    richProfile = unwrapTrpcPayload(profileRaw);
-    creatorObj = unwrapTrpcPayload(creatorRaw);
-    rawLeaderboardData = lbData;
-  } else {
-    rawLeaderboardData = await leaderboardPromise;
-  }
-  const mergedProfile = richProfile || creatorObj || {};
-  const resolvedUserId = userId ?? toFiniteNumberOrNull2(mergedProfile?.id);
-  if (!rawLeaderboardData && resolvedUserId !== null) {
-    rawLeaderboardData = await fetchRawCivitaiLeaderboardDataBothDomains({
-      userId: resolvedUserId,
-      headers,
-      fetchFn
-    });
-  }
-  const profileSub = mergedProfile?.profile || {};
-  const statsObj = mergedProfile?.stats || creatorObj?.stats || {};
-  const rankObj = mergedProfile?.rank || creatorObj?.rank || {};
-  const { badges, nameplate } = extractBadgesAndNameplate(
-    richProfile?.cosmetics ? richProfile : creatorObj || {}
-  );
-  const links = extractLinks(richProfile?.links ? richProfile : creatorObj || {});
-  const subscriptions = Array.isArray(restMe?.subscriptions) ? restMe.subscriptions.map((s) => String(s)).filter(Boolean) : [];
-  const tier = typeof restMe?.tier === "string" && restMe.tier.trim() || typeof whoami?.tier === "string" && whoami.tier.trim() || typeof mergedProfile?.tier === "string" && mergedProfile.tier.trim() || null;
-  const connected = Boolean(whoami || restMe || richProfile || creatorObj);
-  const stats = {
-    uploadCount: toFiniteNumberOrNull2(
-      statsObj.uploadCountAllTime ?? statsObj.uploadCount ?? mergedProfile?._count?.models
-    ),
-    followerCount: toFiniteNumberOrNull2(
-      statsObj.followerCountAllTime ?? statsObj.followerCount
-    ),
-    followingCount: toFiniteNumberOrNull2(
-      statsObj.followingCountAllTime ?? statsObj.followingCount
-    ),
-    downloadCount: toFiniteNumberOrNull2(
-      statsObj.downloadCountAllTime ?? statsObj.downloadCount
-    ),
-    thumbsUpCount: toFiniteNumberOrNull2(
-      statsObj.thumbsUpCountAllTime ?? statsObj.thumbsUpCount ?? statsObj.favoriteCountAllTime
-    ),
-    generationCount: toFiniteNumberOrNull2(
-      statsObj.generationCountAllTime ?? statsObj.generationCount
-    ),
-    tippedAmountCount: toFiniteNumberOrNull2(
-      statsObj.tippedAmountCountAllTime ?? statsObj.tippedAmountCount
-    ),
-    leaderboardPosition: toFiniteNumberOrNull2(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
-    leaderboardId: typeof rankObj.leaderboardId === "string" && rankObj.leaderboardId.trim() ? rankObj.leaderboardId.trim() : null
-  };
-  const comLeaderboardRanks = buildCivitaiLeaderboardRanks({
-    raw: rawLeaderboardData?.com,
-    domain: "civitai.com",
-    featuredLeaderboardId: stats.leaderboardId,
-    featuredLeaderboardPosition: stats.leaderboardPosition
-  });
-  const redLeaderboardRanks = buildCivitaiLeaderboardRanks({
-    raw: rawLeaderboardData?.red,
-    domain: "civitai.red",
-    featuredLeaderboardId: stats.leaderboardId,
-    // Do not fabricate a .com featured rank into .red if .red returned no positions
-    featuredLeaderboardPosition: null
-  });
-  const leaderboardRanks = comLeaderboardRanks;
-  const response = {
-    hasCivitaiKey: true,
-    connected,
-    error: connected ? null : "Could not reach Civitai right now. Verify your CIVITAI_API_KEY and internet access.",
-    syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    userId: resolvedUserId,
-    username,
-    tier,
-    status: typeof restMe?.status === "string" && restMe.status.trim() ? restMe.status.trim() : null,
-    isMember: Boolean(restMe?.isMember || tier && tier.toLowerCase() !== "free"),
-    subscriptions,
-    isOnboarded: whoami ? Boolean(whoami.isOnboarded) : null,
-    muted: Boolean(whoami?.muted),
-    isModerator: Boolean(whoami?.isModerator || mergedProfile?.isModerator),
-    createdAt: typeof mergedProfile?.createdAt === "string" ? mergedProfile.createdAt : typeof creatorObj?.createdAt === "string" ? creatorObj.createdAt : null,
-    avatarUrl: resolveCivitaiImageUrl(mergedProfile?.profilePicture?.url) ?? resolveCivitaiImageUrl(mergedProfile?.image) ?? resolveCivitaiImageUrl(creatorObj?.image) ?? null,
-    coverImageUrl: resolveCivitaiImageUrl(profileSub?.coverImage?.url) ?? resolveCivitaiImageUrl(mergedProfile?.coverImage?.url) ?? null,
-    bio: stripHtmlToText(profileSub?.bio ?? profileSub?.message ?? mergedProfile?.bio),
-    location: typeof profileSub?.location === "string" && profileSub.location.trim() ? profileSub.location.trim() : null,
-    nameplate,
-    badges,
-    leaderboardRanks,
-    leaderboardRanksByDomain: {
-      "civitai.com": comLeaderboardRanks,
-      "civitai.red": redLeaderboardRanks
-    },
-    links,
-    stats,
-    profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,
-    accountSettingsUrl: "https://civitai.com/user/account",
-    couchySummary,
-    eligibleCharacterStats
-  };
-  if (!options?.deps && connected) {
-    cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: response };
-  }
-  return response;
-}
-var PROFILE_CACHE_TTL_MS, CIVITAI_IMAGE_CDN_BASE, cachedProfile;
-var init_civitaiUserProfileService = __esm({
-  "src/server/services/civitai/civitaiUserProfileService.ts"() {
-    init_db();
-    init_config();
-    init_civitaiHttpClient();
-    init_civitaiMcpClient();
-    init_civitaiEligibleCharacterStats();
-    init_civitaiLeaderboardRanks();
-    PROFILE_CACHE_TTL_MS = 60 * 1e3;
-    CIVITAI_IMAGE_CDN_BASE = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
-    cachedProfile = null;
   }
 });
 

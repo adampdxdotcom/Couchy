@@ -30,7 +30,12 @@ function setAppSetting(key: string, value: string): void {
   ).run(key, value);
 }
 
-const PROFILE_CACHE_TTL_MS = 60 * 1000;
+const PROFILE_CACHE_KEY = 'civitai_profile_cache_json';
+const PROFILE_CACHE_KEY_TAG = 'civitai_profile_cache_key_tag';
+const PROFILE_DAILY_SYNC_DATE_KEY = 'civitai_profile_daily_sync_date';
+export const DAILY_PROFILE_SYNC_HOUR_PT = 17;
+export const DAILY_PROFILE_SYNC_MINUTE_PT = 45;
+
 const CIVITAI_IMAGE_CDN_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
 
 let cachedProfile: { fetchedAt: number; keyPrefix: string; data: CivitaiUserProfileResponse } | null =
@@ -50,9 +55,115 @@ export interface CivitaiUserProfileDeps {
   }>;
 }
 
-/** Clears cached Civitai user profile (primarily for tests or after key changes). */
+/** Clears cached Civitai user profile from memory and SQLite (for tests or key changes). */
 export function clearCivitaiUserProfileCache(): void {
   cachedProfile = null;
+  try {
+    db.prepare(
+      `DELETE FROM app_settings WHERE key IN (?, ?, ?)`
+    ).run(PROFILE_CACHE_KEY, PROFILE_CACHE_KEY_TAG, PROFILE_DAILY_SYNC_DATE_KEY);
+  } catch {
+    // Ignore if DB not initialized
+  }
+}
+
+/** Returns current Pacific calendar date (`YYYY-MM-DD`) and minutes since midnight in America/Los_Angeles. */
+export function getPacificClockParts(now: Date = new Date()): {
+  dateKey: string;
+  hour: number;
+  minute: number;
+  totalMinutes: number;
+} {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  const year = get('year');
+  const month = get('month');
+  const day = get('day');
+  const rawHour = Number(get('hour'));
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(get('minute'));
+  return {
+    dateKey: `${year}-${month}-${day}`,
+    hour,
+    minute,
+    totalMinutes: hour * 60 + minute,
+  };
+}
+
+function readPersistedProfileCache(keyPrefix: string): CivitaiUserProfileResponse | null {
+  try {
+    if (getAppSetting(PROFILE_CACHE_KEY_TAG) !== keyPrefix) return null;
+    const raw = getAppSetting(PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CivitaiUserProfileResponse;
+    if (!parsed || typeof parsed !== 'object' || !parsed.connected) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedProfileCache(keyPrefix: string, data: CivitaiUserProfileResponse): void {
+  try {
+    setAppSetting(PROFILE_CACHE_KEY_TAG, keyPrefix);
+    setAppSetting(PROFILE_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Non-fatal if settings write fails
+  }
+}
+
+/**
+ * Checks whether the daily 5:45 PM PT profile/badges/leaderboard sync is due (or if no cached
+ * snapshot exists yet) and refreshes it in the background when needed.
+ */
+export async function syncDailyCivitaiProfileIfDue(options?: {
+  now?: Date;
+  deps?: CivitaiUserProfileDeps;
+}): Promise<{ ran: boolean; connected: boolean; reason: 'initial' | 'daily_1745_pt' | 'cached' | 'no_key' }> {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    return { ran: false, connected: false, reason: 'no_key' };
+  }
+
+  const keyPrefix = apiKey.slice(0, 8);
+  const now = options?.now ?? new Date();
+  const pt = getPacificClockParts(now);
+  const targetMinutes = DAILY_PROFILE_SYNC_HOUR_PT * 60 + DAILY_PROFILE_SYNC_MINUTE_PT;
+  const hasCache = Boolean(readPersistedProfileCache(keyPrefix));
+  const lastDailyDate = getAppSetting(PROFILE_DAILY_SYNC_DATE_KEY);
+  const isPastDailySlot = pt.totalMinutes >= targetMinutes;
+  const dailySlotDue = isPastDailySlot && lastDailyDate !== pt.dateKey;
+
+  if (hasCache && !dailySlotDue) {
+    return { ran: false, connected: true, reason: 'cached' };
+  }
+
+  const reason = dailySlotDue ? 'daily_1745_pt' : 'initial';
+  const profile = await getCivitaiUserProfile({
+    forceRefresh: true,
+    deps: options?.deps,
+  });
+
+  if (profile.connected) {
+    // Persist cache even when invoked with test deps so daily gate tests observe the cached snapshot
+    if (options?.deps) {
+      writePersistedProfileCache(keyPrefix, profile);
+    }
+    if (isPastDailySlot) {
+      setAppSetting(PROFILE_DAILY_SYNC_DATE_KEY, pt.dateKey);
+    }
+  }
+
+  return { ran: true, connected: profile.connected, reason };
 }
 
 /** Validates external HTTP(S) URLs so untrusted/javascript: links are never rendered. */
@@ -317,14 +428,15 @@ export async function getCivitaiUserProfile(options?: {
   }
 
   const keyPrefix = apiKey.slice(0, 8);
-  if (
-    !options?.forceRefresh &&
-    !options?.deps &&
-    cachedProfile &&
-    cachedProfile.keyPrefix === keyPrefix &&
-    Date.now() - cachedProfile.fetchedAt < PROFILE_CACHE_TTL_MS
-  ) {
-    return { ...cachedProfile.data, couchySummary, eligibleCharacterStats };
+  if (!options?.forceRefresh && !options?.deps) {
+    if (cachedProfile && cachedProfile.keyPrefix === keyPrefix) {
+      return { ...cachedProfile.data, couchySummary, eligibleCharacterStats };
+    }
+    const persisted = readPersistedProfileCache(keyPrefix);
+    if (persisted) {
+      cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: persisted };
+      return { ...persisted, couchySummary, eligibleCharacterStats };
+    }
   }
 
   const fetchFn = options?.deps?.fetchFn ?? fetch;
@@ -523,6 +635,7 @@ export async function getCivitaiUserProfile(options?: {
 
   if (!options?.deps && connected) {
     cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: response };
+    writePersistedProfileCache(keyPrefix, response);
   }
 
   return response;

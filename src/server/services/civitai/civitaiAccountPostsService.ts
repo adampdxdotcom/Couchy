@@ -104,9 +104,12 @@ export interface SyncAccountPostsResult {
   redImages: number;
   checkedPosts: number;
   changedPosts: number;
+  syncedLocalDraftPosts: number;
+  changedLocalDraftPosts: number;
   seededBaseline: boolean;
   topPostSummary: string | null;
   changeNotes: string[];
+  localDraftChangeNotes: string[];
 }
 
 /** Fetches up to `maxPages` of a creator's newest images on a given Civitai domain. */
@@ -300,9 +303,12 @@ export async function syncAccountCivitaiPosts(options?: {
     redImages: 0,
     checkedPosts: 0,
     changedPosts: 0,
+    syncedLocalDraftPosts: 0,
+    changedLocalDraftPosts: 0,
     seededBaseline: false,
     topPostSummary: null,
     changeNotes: [],
+    localDraftChangeNotes: [],
   });
 
   const fetchFn = options?.deps?.fetchFn || fetch;
@@ -340,13 +346,18 @@ export async function syncAccountCivitaiPosts(options?: {
     .get(username) as { cnt?: number } | undefined;
   const hadExistingBaseline = Number(baselineRow?.cnt || 0) > 0;
 
-  const existingDraftPostIds = new Set<number>(
-    (
-      db
-        .prepare(`SELECT DISTINCT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'`)
-        .all() as Array<{ civitai_post_id: number }>
-    ).map((r) => Number(r.civitai_post_id))
-  );
+  // Group all local image_civitai_drafts rows by postId so the account feed updates them directly
+  const draftRowsByPostId = new Map<number, any[]>();
+  const allDraftRows = db
+    .prepare(`SELECT * FROM image_civitai_drafts ORDER BY id ASC`)
+    .all() as any[];
+  for (const row of allDraftRows) {
+    const pid = Number(row.civitai_post_id);
+    if (!pid) continue;
+    const list = draftRowsByPostId.get(pid);
+    if (list) list.push(row);
+    else draftRowsByPostId.set(pid, [row]);
+  }
 
   const existingByPostId = new Map<number, any>();
   const existingRows = db
@@ -359,7 +370,30 @@ export async function syncAccountCivitaiPosts(options?: {
   const canQueryComments = Boolean(options?.deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
   const nowMs = Date.now();
   let changedPosts = 0;
+  let syncedLocalDraftPosts = 0;
+  let changedLocalDraftPosts = 0;
   const changeNotes: string[] = [];
+  const localDraftChangeNotes: string[] = [];
+
+  const updateLocalDraftStmt = db.prepare(
+    `UPDATE image_civitai_drafts
+     SET status = 'published',
+         civitai_image_id = COALESCE(?, civitai_image_id),
+         published_url = ?,
+         reaction_count = ?,
+         heart_count = ?,
+         like_count = ?,
+         laugh_count = ?,
+         cry_count = ?,
+         comment_count = ?,
+         seen_reaction_count = MIN(seen_reaction_count, ?),
+         seen_comment_count = MIN(seen_comment_count, ?),
+         post_images_json = ?,
+         comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
+         comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
+         stats_synced_at = datetime('now')
+     WHERE id = ?`
+  );
 
   const insertStmt = db.prepare(
     `INSERT INTO civitai_account_posts (
@@ -401,7 +435,127 @@ export async function syncAccountCivitaiPosts(options?: {
   for (let idx = 0; idx < groupedPosts.length; idx++) {
     const post = groupedPosts[idx];
     const existing = existingByPostId.get(post.postId);
-    const isTrackedLocally = existingDraftPostIds.has(post.postId);
+    const localDraftRows = draftRowsByPostId.get(post.postId) || [];
+    const isTrackedLocally = localDraftRows.length > 0;
+
+    // Update matching local Image Inspector draft rows directly from the account feed
+    if (isTrackedLocally) {
+      syncedLocalDraftPosts += 1;
+      const sampleDraft = localDraftRows[0];
+      const prevDraftComments = Number(sampleDraft.comment_count || 0);
+      const prevDraftReaction = Number(sampleDraft.reaction_count || 0);
+      const prevDraftPostImages = safeParseJsonArray<CivitaiPostImageStats>(
+        sampleDraft.post_images_json
+      );
+      const prevDraftRestComments =
+        prevDraftPostImages.length > 0
+          ? prevDraftPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0)
+          : prevDraftComments;
+
+      const mappedDraftImages = post.postImages.map((pi, imgIdx) => {
+        let localImageId: number | null = null;
+        if (localDraftRows.length === 1 && imgIdx === 0) {
+          localImageId = Number(localDraftRows[0].image_id);
+        } else if (post.postImages.length === localDraftRows.length) {
+          localImageId = Number(localDraftRows[imgIdx].image_id);
+        }
+        return { ...pi, localImageId };
+      });
+
+      let nextDraftComments = Math.max(post.restCommentCount, prevDraftComments);
+      let draftCommentsJson: string | null = null;
+      let shouldUpdateDraftComments = false;
+
+      const draftInCooldown = (accountCommentFailureUntilByPost.get(post.postId) ?? 0) > nowMs;
+      const draftRestChanged = post.restCommentCount !== prevDraftRestComments;
+      const draftMissingComments =
+        !sampleDraft.comments_synced_at ||
+        (post.restCommentCount > 0 && !sampleDraft.comments_json);
+      const draftLastCommentsMs = parseSqliteUtcMs(sampleDraft.comments_synced_at);
+      const draftPeriodicDue =
+        idx < RECENT_POSTS_FOR_MCP_COMMENT_SWEEP &&
+        draftLastCommentsMs > 0 &&
+        nowMs - draftLastCommentsMs >= POST_COMMENTS_RECHECK_INTERVAL_MS;
+
+      if (
+        canQueryComments &&
+        !draftInCooldown &&
+        (draftRestChanged || draftMissingComments || draftPeriodicDue)
+      ) {
+        try {
+          const res = await fetchPostCommentsViaMcp({
+            postId: post.postId,
+            domain: post.domain,
+            postImages: mappedDraftImages,
+            apiKey: appConfig.civitaiApiKey,
+            fetchFn,
+            listCommentsFn: options?.deps?.listCommentsFn,
+          });
+          if (res.ok) {
+            accountCommentFailureUntilByPost.delete(post.postId);
+            shouldUpdateDraftComments = true;
+            draftCommentsJson = JSON.stringify(res.comments);
+            nextDraftComments = Math.max(post.restCommentCount, res.comments.length);
+          } else {
+            accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+          }
+        } catch {
+          accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+        }
+      }
+
+      const draftChanged = localDraftRows.some((row) => {
+        const matched = mappedDraftImages.find((pi) => pi.localImageId === Number(row.image_id));
+        const rowImgId = matched?.civitaiImageId ?? post.primaryImageId;
+        return (
+          row.status !== 'published' ||
+          (row.civitai_image_id ? Number(row.civitai_image_id) : null) !== rowImgId ||
+          Number(row.reaction_count || 0) !== post.reactionCount ||
+          Number(row.comment_count || 0) !== nextDraftComments ||
+          Number(row.heart_count || 0) !== post.heartCount ||
+          Number(row.like_count || 0) !== post.likeCount ||
+          Number(row.laugh_count || 0) !== post.laughCount ||
+          Number(row.cry_count || 0) !== post.cryCount ||
+          (shouldUpdateDraftComments && draftCommentsJson !== (row.comments_json || null))
+        );
+      });
+
+      const mappedDraftImagesJson = JSON.stringify(mappedDraftImages);
+      const tx = db.transaction(() => {
+        for (const row of localDraftRows) {
+          const matched = mappedDraftImages.find((pi) => pi.localImageId === Number(row.image_id));
+          const rowImgId = matched?.civitaiImageId ?? post.primaryImageId;
+          const rowUrl = matched?.url ?? post.publishedUrl;
+          updateLocalDraftStmt.run(
+            rowImgId,
+            rowUrl,
+            post.reactionCount,
+            post.heartCount,
+            post.likeCount,
+            post.laughCount,
+            post.cryCount,
+            nextDraftComments,
+            post.reactionCount,
+            nextDraftComments,
+            mappedDraftImagesJson,
+            shouldUpdateDraftComments ? 1 : 0,
+            draftCommentsJson,
+            shouldUpdateDraftComments ? 1 : 0,
+            row.id
+          );
+        }
+      });
+      tx();
+
+      if (draftChanged) {
+        changedLocalDraftPosts += 1;
+        if (localDraftChangeNotes.length < 4) {
+          localDraftChangeNotes.push(
+            `#${post.postId} R:${prevDraftReaction}->${post.reactionCount} C:${prevDraftComments}->${nextDraftComments}`
+          );
+        }
+      }
+    }
 
     const prevComments = existing ? Number(existing.comment_count || 0) : 0;
     const prevPostImages = existing
@@ -525,7 +679,7 @@ export async function syncAccountCivitaiPosts(options?: {
       post.postId
     );
 
-    if (statsChanged) {
+    if (statsChanged && !isTrackedLocally) {
       changedPosts += 1;
       if (changeNotes.length < 4) {
         changeNotes.push(
@@ -548,9 +702,12 @@ export async function syncAccountCivitaiPosts(options?: {
     redImages: redRes.items.length,
     checkedPosts: groupedPosts.length,
     changedPosts,
+    syncedLocalDraftPosts,
+    changedLocalDraftPosts,
     seededBaseline: !hadExistingBaseline,
     topPostSummary,
     changeNotes,
+    localDraftChangeNotes,
   };
 }
 
