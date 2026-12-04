@@ -1,5 +1,5 @@
 {
-  "name": "ComfyUI Gallery",
+  "name": "Couchy",
   "description": "Local-first AI image library, metadata and workflow explorer, character organization system, dependency auditor, and ComfyUI reproduction platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

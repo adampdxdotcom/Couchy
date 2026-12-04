@@ -43,6 +43,18 @@ export async function startConfirmedModelDownload(params: {
   mentionAutomation?: LoraMentionAutomation | null;
   scheduledFor?: string | null;
 }): Promise<any> {
+  // Validate download URL scheme up front before creating any directory or DB job
+  const cleanSourceUrl = String(params.sourceUrl || '').trim();
+  let parsedSourceUrl: URL;
+  try {
+    parsedSourceUrl = new URL(cleanSourceUrl);
+  } catch {
+    throw new Error('Download source URL must be a valid HTTP or HTTPS URL.');
+  }
+  if (parsedSourceUrl.protocol !== 'http:' && parsedSourceUrl.protocol !== 'https:') {
+    throw new Error('Download source URL must use http:// or https://.');
+  }
+
   // Sanitize filename and subfolder against path traversal
   const safeFilename = path.basename(params.filename.trim());
   if (!safeFilename || safeFilename.startsWith('.')) {
@@ -60,7 +72,10 @@ export async function startConfirmedModelDownload(params: {
   const resolvedRoot = path.resolve(appConfig.downloadsDir);
   const resolvedTargetDir = path.resolve(targetDir);
 
-  if (!resolvedTargetDir.startsWith(resolvedRoot)) {
+  if (
+    resolvedTargetDir !== resolvedRoot &&
+    !resolvedTargetDir.startsWith(resolvedRoot + path.sep)
+  ) {
     throw new Error('Destination directory validation failed.');
   }
 
@@ -153,7 +168,7 @@ export async function startConfirmedModelDownload(params: {
       params.provider,
       params.modelName,
       effectiveModelType,
-      params.sourceUrl,
+      cleanSourceUrl,
       destinationPath,
       params.expectedHash || null,
       initialStatus,
@@ -171,7 +186,7 @@ export async function startConfirmedModelDownload(params: {
         safeFilename,
         effectiveModelType,
         destinationPath,
-        sourceUrl: params.sourceUrl,
+        sourceUrl: cleanSourceUrl,
         expectedHash: params.expectedHash || null,
         hfRepoId: params.hfRepoId || null,
         civitaiMeta: params.civitaiMeta || null,

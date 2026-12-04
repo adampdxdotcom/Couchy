@@ -153,6 +153,65 @@ async function probeCivitaiEarlyAccessOnAuthError(
   }
 }
 
+const CIVITAI_AUTH_DOMAINS = ['civitai.com', 'civitai.red'] as const;
+const HUGGINGFACE_AUTH_DOMAINS = ['huggingface.co', 'hf.co'] as const;
+
+function matchesAllowedDomain(hostname: string, allowedDomains: readonly string[]): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.+$/, '');
+  return allowedDomains.some(
+    (domain) => normalized === domain || normalized.endsWith(`.${domain}`)
+  );
+}
+
+/**
+ * Returns provider Authorization headers only when `sourceUrl` uses HTTPS and targets
+ * an official Civitai or Hugging Face hostname, preventing credential leakage to arbitrary URLs.
+ */
+export function buildAuthorizedDownloadHeaders(
+  provider: 'civitai' | 'huggingface' | 'direct',
+  sourceUrl: string
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  let parsed: URL;
+  try {
+    parsed = new URL(sourceUrl);
+  } catch {
+    return headers;
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return headers;
+  }
+
+  if (
+    provider === 'civitai' &&
+    appConfig.civitaiApiKey &&
+    matchesAllowedDomain(parsed.hostname, CIVITAI_AUTH_DOMAINS)
+  ) {
+    headers.Authorization = `Bearer ${appConfig.civitaiApiKey}`;
+  } else if (
+    provider === 'huggingface' &&
+    appConfig.hfApiToken &&
+    matchesAllowedDomain(parsed.hostname, HUGGINGFACE_AUTH_DOMAINS)
+  ) {
+    headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
+  }
+
+  return headers;
+}
+
+function isCivitaiDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      matchesAllowedDomain(parsed.hostname, CIVITAI_AUTH_DOMAINS)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Streams a remote model file to disk (.part.<jobId> -> atomic rename), verifies SHA-256,
  * and delegates DB registration, Civitai previews, and ComfyUI inventory sync.
@@ -175,22 +234,31 @@ export async function executeDownloadJob(
   let fileStream: fs.WriteStream | null = null;
 
   try {
-    fs.mkdirSync(path.dirname(params.destinationPath), { recursive: true });
-
-    const headers: Record<string, string> = {};
-    if (params.provider === 'civitai' && appConfig.civitaiApiKey) {
-      headers.Authorization = `Bearer ${appConfig.civitaiApiKey}`;
-    } else if (params.provider === 'huggingface' && appConfig.hfApiToken) {
-      headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
+    let parsedSourceUrl: URL;
+    try {
+      parsedSourceUrl = new URL(params.sourceUrl);
+    } catch {
+      throw new Error('Invalid download source URL.');
+    }
+    if (parsedSourceUrl.protocol !== 'http:' && parsedSourceUrl.protocol !== 'https:') {
+      throw new Error('Download source URL must use http:// or https://.');
     }
 
+    fs.mkdirSync(path.dirname(params.destinationPath), { recursive: true });
+
+    const headers = buildAuthorizedDownloadHeaders(params.provider, params.sourceUrl);
+
     let res = await fetch(params.sourceUrl, { headers, signal: abortController.signal });
-    if ((!res.ok || !res.body) && /^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(params.sourceUrl)) {
-      const altDomain: CivitaiDomain = /civitai\.red/i.test(params.sourceUrl)
+    if ((!res.ok || !res.body) && isCivitaiDownloadUrl(params.sourceUrl)) {
+      const altDomain: CivitaiDomain = matchesAllowedDomain(parsedSourceUrl.hostname, ['civitai.red'])
         ? 'civitai.com'
         : 'civitai.red';
       const altUrl = rewriteCivitaiDownloadUrl(params.sourceUrl, altDomain);
-      const retryRes = await fetch(altUrl, { headers, signal: abortController.signal });
+      const retryHeaders = buildAuthorizedDownloadHeaders(params.provider, altUrl);
+      const retryRes = await fetch(altUrl, {
+        headers: retryHeaders,
+        signal: abortController.signal,
+      });
       if (retryRes.ok && retryRes.body) {
         res = retryRes;
       }

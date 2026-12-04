@@ -1,12 +1,14 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
 docker-compose.yml
+public/assets/aistudio/
 data/
 gallery-data/
 mounted-data/
