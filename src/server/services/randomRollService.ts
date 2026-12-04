@@ -182,12 +182,14 @@ export function selectRolledCharacter(preferredCharacterId?: number | null) {
            AND COALESCE(i.is_uploaded_reference, 0) = 0
          LEFT JOIN ratings r ON r.content_hash = i.content_hash
          WHERE (COALESCE(r.is_rejected, 0) = 0 OR i.id IS NULL)
+           AND COALESCE(c.is_retired, 0) = 0
            AND EXISTS (
              SELECT 1
              FROM character_loras cl
              JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
              WHERE cl.character_id = c.id
                AND COALESCE(m.is_installed, 0) = 1
+               AND COALESCE(m.is_hidden, 0) = 0
            )
          GROUP BY c.id`
       )

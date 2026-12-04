@@ -419,26 +419,29 @@ export const GalleryFilterBar: React.FC<GalleryFilterBarProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-              {characters.length === 0 ? (
+              {characters.filter((ch) => !ch.isRetired || filters.characterIds.includes(ch.id))
+                .length === 0 ? (
                 <span className="text-zinc-500">No characters created yet.</span>
               ) : (
-                characters.map((ch) => {
-                  const active = filters.characterIds.includes(ch.id);
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => toggleCharacter(ch.id)}
-                      className={`px-2.5 py-1 rounded border text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-indigo-600/25 border-indigo-500 text-indigo-200'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                      }`}
-                    >
-                      {ch.name} · <span className="font-mono tabular-nums">{ch.confirmedImageCount}</span>
-                    </button>
-                  );
-                })
+                characters
+                  .filter((ch) => !ch.isRetired || filters.characterIds.includes(ch.id))
+                  .map((ch) => {
+                    const active = filters.characterIds.includes(ch.id);
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => toggleCharacter(ch.id)}
+                        className={`px-2.5 py-1 rounded border text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-indigo-600/25 border-indigo-500 text-indigo-200'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {ch.name} · <span className="font-mono tabular-nums">{ch.confirmedImageCount}</span>
+                      </button>
+                    );
+                  })
               )}
             </div>
             <label className="inline-flex items-center gap-2 text-zinc-400 cursor-pointer pt-1">

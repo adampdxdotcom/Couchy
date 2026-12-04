@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   GitMerge,
   Plus,
   Search,
@@ -33,6 +34,7 @@ export const CharacterRosterView: React.FC<CharacterRosterViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'images' | 'rating' | 'recent'>('images');
   const [civitaiEligibleOnly, setCivitaiEligibleOnly] = useState(false);
+  const [showRetiredOnly, setShowRetiredOnly] = useState(false);
 
   // Gracefully reset CivitAI filter if the API key becomes inactive
   useEffect(() => {
@@ -41,10 +43,13 @@ export const CharacterRosterView: React.FC<CharacterRosterViewProps> = ({
     }
   }, [civitaiApiActive, civitaiEligibleOnly]);
 
-  const civitaiEligibleCount = characters.filter((c) => c.allowCivitaiShare).length;
-  const isCivitaiFilterActive = civitaiApiActive && civitaiEligibleOnly;
+  const activeCharacters = characters.filter((c) => !c.isRetired);
+  const retiredCharacters = characters.filter((c) => c.isRetired);
+  const civitaiEligibleCount = activeCharacters.filter((c) => c.allowCivitaiShare).length;
+  const isCivitaiFilterActive = !showRetiredOnly && civitaiApiActive && civitaiEligibleOnly;
+  const scopedRoster = showRetiredOnly ? retiredCharacters : activeCharacters;
 
-  const filteredCharacters = characters
+  const filteredCharacters = scopedRoster
     .filter((c) => {
       if (isCivitaiFilterActive && !c.allowCivitaiShare) return false;
       if (!searchQuery.trim()) return true;
@@ -87,7 +92,7 @@ export const CharacterRosterView: React.FC<CharacterRosterViewProps> = ({
             <span>Run Assisted Character Identification</span>
           </button>
 
-          {characters.length >= 2 && (
+          {activeCharacters.length >= 2 && (
             <button
               type="button"
               onClick={onOpenMergeModal}
@@ -128,11 +133,34 @@ export const CharacterRosterView: React.FC<CharacterRosterViewProps> = ({
           />
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            aria-pressed={showRetiredOnly}
+            onClick={() => {
+              setShowRetiredOnly((prev) => {
+                const next = !prev;
+                if (next) setCivitaiEligibleOnly(false);
+                return next;
+              });
+            }}
+            title="View retired characters and reactivate them"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              showRetiredOnly
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100'
+            }`}
+          >
+            <Archive className="w-3.5 h-3.5 shrink-0" />
+            <span>Retired ({retiredCharacters.length})</span>
+          </button>
           {civitaiApiActive && (
             <button
               type="button"
               aria-pressed={isCivitaiFilterActive}
-              onClick={() => setCivitaiEligibleOnly((prev) => !prev)}
+              onClick={() => {
+                setShowRetiredOnly(false);
+                setCivitaiEligibleOnly((prev) => !prev);
+              }}
               title="Show only characters with Share on CivitAI enabled"
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                 isCivitaiFilterActive
@@ -180,30 +208,39 @@ export const CharacterRosterView: React.FC<CharacterRosterViewProps> = ({
           </div>
         ) : (
           <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-12 text-center space-y-3">
-            {isCivitaiFilterActive ? (
+            {showRetiredOnly ? (
+              <Archive className="w-10 h-10 text-zinc-600 mx-auto" />
+            ) : isCivitaiFilterActive ? (
               <Share2 className="w-10 h-10 text-zinc-600 mx-auto" />
             ) : (
               <Search className="w-10 h-10 text-zinc-600 mx-auto" />
             )}
             <h3 className="text-sm font-display font-semibold text-zinc-200">
-              {isCivitaiFilterActive
+              {showRetiredOnly
+                ? retiredCharacters.length === 0
+                  ? 'No Retired Characters'
+                  : 'No Retired Characters Match Your Search'
+                : isCivitaiFilterActive
                 ? 'No CivitAI-Eligible Characters Match'
                 : 'No Characters Match Your Search'}
             </h3>
             <p className="text-xs text-zinc-400 max-w-md mx-auto">
-              {isCivitaiFilterActive && !searchQuery.trim()
+              {showRetiredOnly && retiredCharacters.length === 0
+                ? 'Use the Retire button inside any character profile to hide them and optionally free LoRA disk space.'
+                : isCivitaiFilterActive && !searchQuery.trim()
                 ? 'Turn on "Share on CivitAI" inside any character profile to include them here.'
-                : 'Try adjusting your search query or clearing active filters to see all characters.'}
+                : 'Try adjusting your search query or clearing active filters to see active characters.'}
             </p>
             <button
               type="button"
               onClick={() => {
                 setSearchQuery('');
                 setCivitaiEligibleOnly(false);
+                setShowRetiredOnly(false);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-lg cursor-pointer"
             >
-              <span>Show All Characters</span>
+              <span>Show Active Characters</span>
             </button>
           </div>
         )

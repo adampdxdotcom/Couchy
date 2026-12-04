@@ -2,6 +2,9 @@ import type {
   AspectRatioPreset,
   CharacterDownloadAutomation,
   CharacterProfile,
+  CharacterReactivateResult,
+  CharacterRetirePreview,
+  CharacterRetireResult,
   CivitaiImageImportResult,
   ComfyUiLiveStatus,
   ExternalModelFileOption,
@@ -339,6 +342,21 @@ export const api = {
     requestJson<{ character: CharacterProfile }>(`/api/characters/${targetId}/merge`, {
       method: 'POST',
       body: JSON.stringify({ sourceCharacterId }),
+    }),
+
+  getCharacterRetirePreview: (id: number) =>
+    requestJson<{ preview: CharacterRetirePreview }>(`/api/characters/${id}/retire-preview`),
+
+  retireCharacter: (id: number, payload?: { deleteLoraFiles?: boolean }) =>
+    requestJson<CharacterRetireResult>(`/api/characters/${id}/retire`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  reactivateCharacter: (id: number, payload?: { redownloadMissingLoras?: boolean }) =>
+    requestJson<CharacterReactivateResult>(`/api/characters/${id}/reactivate`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
     }),
 
   linkLoraToCharacter: (

@@ -56,6 +56,8 @@ function assembleCharacterProfile(
     portraitThumbnailUrl: deps.portraitId ? `/api/images/${deps.portraitId}/thumbnail` : null,
     portraitCrop: normalizePortraitCrop(row.portrait_crop_json),
     allowCivitaiShare: Boolean(row.allow_civitai_share),
+    isRetired: Boolean(row.is_retired),
+    retiredAt: row.retired_at || null,
     aliases: deps.aliases,
     loras: deps.loras,
     workflows: deps.workflows,

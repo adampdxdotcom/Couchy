@@ -26,6 +26,12 @@ export {
   runAssistedCharacterIdentificationForImage,
 } from './characters/characterIdentificationService.ts';
 
+export {
+  getCharacterRetirePreview,
+  reactivateCharacter,
+  retireCharacter,
+} from './characters/characterRetireService.ts';
+
 /** Updates a LoRA's category and optional notes in the local models catalog. */
 export function updateLoraCategory(loraName: string, category: LoraCategory, notes?: string): void {
   db.prepare(

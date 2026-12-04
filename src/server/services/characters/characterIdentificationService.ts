@@ -179,7 +179,9 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
     .get(imageId) as { id: number; content_hash: string; positive_prompt: string | null } | undefined;
   if (!img) return 0;
 
-  const characters = db.prepare('SELECT id, name FROM characters').all() as {
+  const characters = db
+    .prepare('SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0')
+    .all() as {
     id: number;
     name: string;
   }[];
@@ -262,7 +264,9 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
  * Bulk-loads character rules and image metadata to evaluate the entire library in one transaction.
  */
 export function runAssistedCharacterIdentificationForAll(): number {
-  const characters = db.prepare('SELECT id, name FROM characters').all() as {
+  const characters = db
+    .prepare('SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0')
+    .all() as {
     id: number;
     name: string;
   }[];

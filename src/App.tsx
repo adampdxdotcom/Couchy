@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { api } from './api/client.ts';
 import type { GenerationReadinessResponse } from './shared/apiTypes.ts';
@@ -95,6 +95,10 @@ export default function App() {
 
   const toasts = useAppToasts();
   const workspace = useWorkspaceData(activeTab);
+  const activeCharacters = useMemo(
+    () => workspace.characters.filter((c) => !c.isRetired),
+    [workspace.characters]
+  );
 
   const livePolling = useLiveStatusPolling({
     visibleImages: workspace.images,
@@ -388,6 +392,16 @@ export default function App() {
             onClearSelection={imageActions.handleClearSelection}
             onOpenInspector={(img) => openInspectedImage(img.id, null, img, img.seriesId ?? null)}
             onOpenCharacterGallery={(charId) => {
+              const target = workspace.characters.find((c) => c.id === charId);
+              if (target?.isRetired) {
+                workspace.setGalleryPage(1);
+                workspace.setFilters({
+                  ...INITIAL_FILTERS,
+                  characterIds: [charId],
+                });
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+              }
               setSelectedCharacterId(charId);
               setActiveTab('characters');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -416,7 +430,7 @@ export default function App() {
                 archiveName: 'couchy-selected-export',
               });
             }}
-            characters={workspace.characters}
+            characters={activeCharacters}
             collections={workspace.collections}
             mountedOutputDir={workspace.healthData?.config?.comfyuiOutputDir || '/data/output'}
             onTriggerScan={imageActions.handleTriggerScan}
@@ -485,7 +499,7 @@ export default function App() {
 
         {activeTab === 'generation' && (
           <GenerationStudioView
-            characters={workspace.characters}
+            characters={activeCharacters}
             loras={workspace.visibleLoras}
             models={workspace.models}
             workflows={workspace.workflows}
@@ -525,7 +539,7 @@ export default function App() {
 
         {activeTab === 'civitai' && hasCivitaiKey && (
           <CivitaiWorkspaceView
-            characters={workspace.characters}
+            characters={activeCharacters}
             onOpenCharacter={(charId) => {
               setSelectedCharacterId(charId);
               setActiveTab('characters');
@@ -624,7 +638,7 @@ export default function App() {
           }}
           onOpenConversation={imageActions.handleOpenConversationForImage}
           onReusePrompt={imageActions.handleReusePrompt}
-          characters={workspace.characters}
+          characters={activeCharacters}
           collections={workspace.collections}
           onFilterByLora={(loraName) => {
             workspace.setFilters({ ...INITIAL_FILTERS, loras: [loraName] });
@@ -651,7 +665,7 @@ export default function App() {
       {/* Floating Quick Generation Bar (Visible across all tabs and over Image Inspector) */}
       {showQuickGenBar && (
         <FloatingQuickGenBar
-          characters={workspace.characters}
+          characters={activeCharacters}
           loras={workspace.visibleLoras}
           models={workspace.models}
           presets={workspace.presets}

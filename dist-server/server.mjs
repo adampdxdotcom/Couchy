@@ -1117,6 +1117,24 @@ var init_migrationsV35 = __esm({
   }
 });
 
+// src/server/db/migrationsV36.ts
+var migrationsV36;
+var init_migrationsV36 = __esm({
+  "src/server/db/migrationsV36.ts"() {
+    migrationsV36 = [
+      {
+        version: 36,
+        name: "characters_retire_lifecycle",
+        sql: `
+      ALTER TABLE characters ADD COLUMN is_retired INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE characters ADD COLUMN retired_at TEXT;
+      CREATE INDEX IF NOT EXISTS idx_characters_is_retired ON characters(is_retired);
+    `
+      }
+    ];
+  }
+});
+
 // src/shared/agentPromptDefaults.ts
 var DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT;
 var init_agentPromptDefaults = __esm({
@@ -1886,6 +1904,7 @@ var init_db = __esm({
     init_migrationsV33();
     init_migrationsV34();
     init_migrationsV35();
+    init_migrationsV36();
     init_seedPromptsAndLlm();
     init_seedWorkflowsAndInstances();
     db = new Database(appConfig.databasePath);
@@ -1902,7 +1921,8 @@ var init_db = __esm({
       ...migrationsV32,
       ...migrationsV33,
       ...migrationsV34,
-      ...migrationsV35
+      ...migrationsV35,
+      ...migrationsV36
     ];
   }
 });
@@ -5637,6 +5657,8 @@ function assembleCharacterProfile(row, deps) {
     portraitThumbnailUrl: deps.portraitId ? `/api/images/${deps.portraitId}/thumbnail` : null,
     portraitCrop: normalizePortraitCrop(row.portrait_crop_json),
     allowCivitaiShare: Boolean(row.allow_civitai_share),
+    isRetired: Boolean(row.is_retired),
+    retiredAt: row.retired_at || null,
     aliases: deps.aliases,
     loras: deps.loras,
     workflows: deps.workflows,
@@ -6089,7 +6111,7 @@ function runAssistedCharacterIdentificationForImage(imageId) {
        WHERE i.id = ?`
   ).get(imageId);
   if (!img) return 0;
-  const characters = db.prepare("SELECT id, name FROM characters").all();
+  const characters = db.prepare("SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0").all();
   if (characters.length === 0) return 0;
   const imageLoras = db.prepare("SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?").all(img.id).map((il) => ({
     lname: il.lname,
@@ -6130,7 +6152,7 @@ function runAssistedCharacterIdentificationForImage(imageId) {
   return createdCount;
 }
 function runAssistedCharacterIdentificationForAll() {
-  const characters = db.prepare("SELECT id, name FROM characters").all();
+  const characters = db.prepare("SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0").all();
   if (characters.length === 0) return 0;
   const allImages = db.prepare(
     `SELECT i.id, i.content_hash, m.positive_prompt
@@ -6343,25 +6365,72 @@ var init_characterMergeService = __esm({
   }
 });
 
-// src/server/services/characterService.ts
-function updateLoraCategory(loraName, category, notes) {
-  db.prepare(
-    `INSERT INTO models (name, filename, model_type, lora_category, user_notes)
-     VALUES (?, ?, 'lora', ?, ?)
-     ON CONFLICT(filename) DO UPDATE SET
-       lora_category = excluded.lora_category,
-       user_notes = COALESCE(excluded.user_notes, models.user_notes)`
-  ).run(loraName.replace(/\.(safetensors|pt|ckpt)$/i, ""), loraName, category, notes ?? null);
-  invalidateInstalledModelsCache();
+// src/server/services/settingsService.ts
+function getSettingsMap(keys) {
+  if (keys && keys.length === 0) {
+    return /* @__PURE__ */ new Map();
+  }
+  const rows = keys ? db.prepare(
+    `SELECT key, value FROM app_settings WHERE key IN (${keys.map(() => "?").join(", ")})`
+  ).all(...keys) : db.prepare("SELECT key, value FROM app_settings").all();
+  return new Map(rows.map((r) => [r.key, r.value]));
 }
-var init_characterService = __esm({
-  "src/server/services/characterService.ts"() {
+function getSetting(key, defaultValue, prefetched) {
+  if (prefetched) {
+    return prefetched.has(key) ? prefetched.get(key) : defaultValue;
+  }
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = ?").get(key);
+  return row !== void 0 ? row.value : defaultValue;
+}
+function getBoolSetting(key, defaultValue = false, prefetched) {
+  const raw = getSetting(key, void 0, prefetched);
+  if (raw === void 0) return defaultValue;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  return defaultValue;
+}
+function getNumberSetting(key, defaultValue, prefetched) {
+  const raw = getSetting(key, void 0, prefetched);
+  if (raw === void 0 || raw.trim() === "") return defaultValue;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : defaultValue;
+}
+function getJsonSetting(key, defaultValue, prefetched) {
+  const raw = getSetting(key, void 0, prefetched);
+  if (!raw) return defaultValue;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return defaultValue;
+  }
+}
+function setSetting(key, value) {
+  db.prepare(UPSERT_SETTING_SQL).run(key, value);
+}
+function setBoolSetting(key, enabled, format = "1_0") {
+  const serialized = format === "true_false" ? enabled ? "true" : "false" : enabled ? "1" : "0";
+  setSetting(key, serialized);
+}
+function setSettings(entries) {
+  if (entries.length === 0) return;
+  const stmt = db.prepare(UPSERT_SETTING_SQL);
+  const tx = db.transaction((items) => {
+    for (const [key, value] of items) {
+      stmt.run(key, value);
+    }
+  });
+  tx(entries);
+}
+var UPSERT_SETTING_SQL;
+var init_settingsService = __esm({
+  "src/server/services/settingsService.ts"() {
     init_db();
-    init_civitaiModelEnrichmentService();
-    init_characterPortraitService();
-    init_characterProfileService();
-    init_characterMergeService();
-    init_characterIdentificationService();
+    UPSERT_SETTING_SQL = `
+  INSERT INTO app_settings (key, value, updated_at)
+  VALUES (?, ?, datetime('now'))
+  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+`;
   }
 });
 
@@ -6482,6 +6551,2693 @@ var init_fsWalkService = __esm({
       diffusion_models: "diffusion"
     };
     STAT_CONCURRENCY = 24;
+  }
+});
+
+// src/server/services/modelCleanupService.ts
+var modelCleanupService_exports = {};
+__export(modelCleanupService_exports, {
+  getModelCleanupSettings: () => getModelCleanupSettings,
+  getModelCleanupStatus: () => getModelCleanupStatus,
+  scanAndCleanCopiedDownloads: () => scanAndCleanCopiedDownloads,
+  startModelCleanupScheduler: () => startModelCleanupScheduler,
+  updateModelCleanupSettings: () => updateModelCleanupSettings
+});
+import fs9 from "fs";
+import path9 from "path";
+import crypto2 from "crypto";
+function isPathInsideDir(targetPath, rootDir) {
+  const resolvedTarget = path9.resolve(targetPath);
+  const resolvedRoot = path9.resolve(rootDir);
+  if (resolvedTarget === resolvedRoot) return false;
+  return resolvedTarget.startsWith(resolvedRoot + path9.sep);
+}
+function hasDirectoryOverlap(dirA, dirB) {
+  const a = path9.resolve(dirA);
+  const b = path9.resolve(dirB);
+  return a === b || a.startsWith(b + path9.sep) || b.startsWith(a + path9.sep);
+}
+function computeFileSha256Stream2(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto2.createHash("sha256");
+    const stream = fs9.createReadStream(filePath, { highWaterMark: 4 * 1024 * 1024 });
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex").toLowerCase()));
+  });
+}
+function getModelCleanupSettings() {
+  const map = getSettingsMap(["auto_clean_copied_models", "auto_clean_copied_models_hours"]);
+  const enabled = getBoolSetting("auto_clean_copied_models", false, map);
+  const parsedHours = getNumberSetting(
+    "auto_clean_copied_models_hours",
+    DEFAULT_RETENTION_HOURS,
+    map
+  );
+  const retentionHours = parsedHours >= 0 ? Math.min(8760, Math.round(parsedHours)) : DEFAULT_RETENTION_HOURS;
+  return { enabled, retentionHours };
+}
+function updateModelCleanupSettings(params) {
+  const updates = [];
+  if (params.enabled !== void 0) {
+    updates.push(["auto_clean_copied_models", params.enabled ? "1" : "0"]);
+  }
+  if (params.retentionHours !== void 0) {
+    const clamped = Number.isFinite(Number(params.retentionHours)) ? Math.max(0, Math.min(8760, Math.round(Number(params.retentionHours)))) : DEFAULT_RETENTION_HOURS;
+    updates.push(["auto_clean_copied_models_hours", String(clamped)]);
+  }
+  setSettings(updates);
+  invalidateStorageUsageStatsCache();
+  return getModelCleanupSettings();
+}
+function getModelCleanupStatus() {
+  const { enabled, retentionHours } = getModelCleanupSettings();
+  const sameDirectoryConflict = hasDirectoryOverlap(
+    appConfig.downloadsDir,
+    appConfig.comfyuiModelsDir
+  );
+  const rows = db.prepare(
+    `SELECT download_path, filename, file_size, comfy_path, verified_sha256, verified_at
+       FROM downloaded_model_copies
+       WHERE verified_at IS NOT NULL AND comfy_path IS NOT NULL AND verified_sha256 IS NOT NULL
+       ORDER BY verified_at ASC`
+  ).all();
+  const nowMs = Date.now();
+  const retentionMs = retentionHours * 36e5;
+  const candidates = [];
+  let totalReclaimableBytes = 0;
+  let eligibleCount = 0;
+  for (const row of rows) {
+    if (!fs9.existsSync(row.download_path)) continue;
+    const verifiedMs = Date.parse(row.verified_at);
+    if (!Number.isFinite(verifiedMs)) continue;
+    const eligibleMs = verifiedMs + retentionMs;
+    const msRemaining = Math.max(0, eligibleMs - nowMs);
+    const isEligible = nowMs >= eligibleMs;
+    if (isEligible) eligibleCount += 1;
+    totalReclaimableBytes += row.file_size;
+    candidates.push({
+      downloadPath: row.download_path,
+      comfyPath: row.comfy_path,
+      filename: row.filename,
+      fileSize: row.file_size,
+      verifiedSha256: row.verified_sha256,
+      verifiedAt: row.verified_at,
+      eligibleAt: new Date(eligibleMs).toISOString(),
+      hoursRemaining: Number((msRemaining / 36e5).toFixed(1)),
+      isEligible
+    });
+  }
+  return {
+    enabled,
+    retentionHours,
+    downloadsDir: appConfig.downloadsDir,
+    comfyuiModelsDir: appConfig.comfyuiModelsDir,
+    sameDirectoryConflict,
+    isScanning: isCleanupRunning,
+    lastScanAt,
+    lastDeletedCount,
+    lastDeletedBytes,
+    lastCleanupAt,
+    totalReclaimableBytes,
+    eligibleCount,
+    candidates
+  };
+}
+async function scanAndCleanCopiedDownloads(options) {
+  if (isCleanupRunning) {
+    return { status: getModelCleanupStatus(), deletedFiles: [], freedBytes: 0 };
+  }
+  const { enabled, retentionHours } = getModelCleanupSettings();
+  const shouldDelete = options?.deleteEligible ?? enabled;
+  const forceImmediate = Boolean(options?.forceImmediate);
+  if (hasDirectoryOverlap(appConfig.downloadsDir, appConfig.comfyuiModelsDir)) {
+    lastScanAt = (/* @__PURE__ */ new Date()).toISOString();
+    return { status: getModelCleanupStatus(), deletedFiles: [], freedBytes: 0 };
+  }
+  isCleanupRunning = true;
+  const deletedFiles = [];
+  let freedBytes = 0;
+  try {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const nowMs = Date.now();
+    const [downloadFiles, comfyFiles] = await Promise.all([
+      walkDirectoryFilesAsync(appConfig.downloadsDir, {
+        extensions: MODEL_EXTS,
+        includeStat: true,
+        minSizeBytes: 1
+      }),
+      walkDirectoryFilesAsync(appConfig.comfyuiModelsDir, {
+        extensions: MODEL_EXTS,
+        includeStat: true,
+        minSizeBytes: 1
+      })
+    ]);
+    const activeJobPaths = new Set(
+      db.prepare(
+        `SELECT destination_path FROM download_jobs
+             WHERE status IN ('downloading', 'pending', 'scheduled')`
+      ).all().map((r) => path9.resolve(r.destination_path))
+    );
+    const comfyByLowerName = /* @__PURE__ */ new Map();
+    for (const cf of comfyFiles) {
+      const key = cf.filename.toLowerCase();
+      const list = comfyByLowerName.get(key);
+      if (list) list.push(cf);
+      else comfyByLowerName.set(key, [cf]);
+    }
+    const existingRows = /* @__PURE__ */ new Map();
+    for (const r of db.prepare("SELECT * FROM downloaded_model_copies").all()) {
+      existingRows.set(r.download_path, r);
+    }
+    const seenDownloadPaths = /* @__PURE__ */ new Set();
+    const upsertStmt = db.prepare(`
+      INSERT INTO downloaded_model_copies
+        (download_path, filename, file_size, dl_mtime_ms, comfy_path, comfy_mtime_ms, verified_sha256, verified_at, last_checked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(download_path) DO UPDATE SET
+        filename = excluded.filename,
+        file_size = excluded.file_size,
+        dl_mtime_ms = excluded.dl_mtime_ms,
+        comfy_path = excluded.comfy_path,
+        comfy_mtime_ms = excluded.comfy_mtime_ms,
+        verified_sha256 = excluded.verified_sha256,
+        verified_at = excluded.verified_at,
+        last_checked_at = excluded.last_checked_at
+    `);
+    for (const dl of downloadFiles) {
+      const resolvedDl = path9.resolve(dl.fullPath);
+      if (!isPathInsideDir(resolvedDl, appConfig.downloadsDir)) continue;
+      if (activeJobPaths.has(resolvedDl)) continue;
+      seenDownloadPaths.add(dl.fullPath);
+      const cached = existingRows.get(dl.fullPath);
+      const sizeMatches = comfyFiles.length > 0 && comfyByLowerName.get(dl.filename.toLowerCase()) || [];
+      const candidates = sizeMatches.filter(
+        (cf) => cf.size === dl.size && nowMs - cf.mtimeMs >= COPY_STABILITY_MS
+      );
+      let matchedComfy = null;
+      let verifiedSha256 = null;
+      let verifiedAt = null;
+      if (candidates.length > 0) {
+        if (cached && cached.verified_at && cached.verified_sha256 && cached.file_size === dl.size && cached.dl_mtime_ms === dl.mtimeMs) {
+          const sameComfy = candidates.find(
+            (cf) => cf.fullPath === cached.comfy_path && cf.mtimeMs === cached.comfy_mtime_ms
+          );
+          if (sameComfy) {
+            matchedComfy = sameComfy;
+            verifiedSha256 = cached.verified_sha256;
+            verifiedAt = cached.verified_at;
+          }
+        }
+        if (!matchedComfy) {
+          const dlSha = await computeFileSha256Stream2(dl.fullPath);
+          for (const cf of candidates) {
+            const comfySha = await computeFileSha256Stream2(cf.fullPath);
+            if (comfySha === dlSha) {
+              matchedComfy = cf;
+              verifiedSha256 = dlSha;
+              verifiedAt = cached?.verified_sha256 === dlSha && cached?.verified_at ? cached.verified_at : nowIso;
+              break;
+            }
+          }
+        }
+      }
+      upsertStmt.run(
+        dl.fullPath,
+        dl.filename,
+        dl.size,
+        dl.mtimeMs,
+        matchedComfy?.fullPath ?? null,
+        matchedComfy?.mtimeMs ?? null,
+        verifiedSha256,
+        verifiedAt,
+        nowIso
+      );
+      if (shouldDelete && matchedComfy && verifiedAt && verifiedSha256) {
+        const verifiedMs = Date.parse(verifiedAt);
+        const retentionMs = retentionHours * 36e5;
+        const isDue = forceImmediate || Number.isFinite(verifiedMs) && nowMs - verifiedMs >= retentionMs;
+        if (isDue) {
+          try {
+            const [dlExists, comfyStat] = await Promise.all([
+              pathExistsAsync(dl.fullPath),
+              fs9.promises.stat(matchedComfy.fullPath).catch(() => null)
+            ]);
+            if (isPathInsideDir(dl.fullPath, appConfig.downloadsDir) && isPathInsideDir(matchedComfy.fullPath, appConfig.comfyuiModelsDir) && dlExists && comfyStat !== null && comfyStat.isFile() && comfyStat.size === dl.size && !activeJobPaths.has(resolvedDl)) {
+              await fs9.promises.unlink(dl.fullPath);
+              db.prepare("DELETE FROM downloaded_model_copies WHERE download_path = ?").run(dl.fullPath);
+              db.prepare(
+                `UPDATE models
+                 SET file_path = ?,
+                     download_file_path = NULL,
+                     comfyui_path = COALESCE(comfyui_path, ?),
+                     is_installed = 1,
+                     last_seen_at = datetime('now')
+                 WHERE LOWER(filename) = LOWER(?)`
+              ).run(matchedComfy.fullPath, dl.filename, dl.filename);
+              invalidateInstalledModelsCache();
+              deletedFiles.push(dl.filename);
+              freedBytes += dl.size;
+              logger.info(
+                "ModelCleanup",
+                `Deleted duplicate ${dl.filename} from ${appConfig.downloadsDir} (${(dl.size / (1024 * 1024)).toFixed(1)} MB freed; verified copy at ${matchedComfy.fullPath})`
+              );
+            }
+          } catch (err) {
+            logger.warn("ModelCleanup", `Failed to remove duplicate ${dl.fullPath}: ${err?.message}`);
+          }
+        }
+      }
+    }
+    for (const oldPath of existingRows.keys()) {
+      if (!seenDownloadPaths.has(oldPath)) {
+        db.prepare("DELETE FROM downloaded_model_copies WHERE download_path = ?").run(oldPath);
+      }
+    }
+    lastScanAt = nowIso;
+    if (deletedFiles.length > 0) {
+      lastDeletedCount = deletedFiles.length;
+      lastDeletedBytes = freedBytes;
+      lastCleanupAt = nowIso;
+    }
+  } catch (err) {
+    logger.error("ModelCleanup", "Model cleanup scan failed", err);
+  } finally {
+    isCleanupRunning = false;
+    invalidateStorageUsageStatsCache();
+  }
+  return { status: getModelCleanupStatus(), deletedFiles, freedBytes };
+}
+function startModelCleanupScheduler() {
+  if (cleanupTimer) return cleanupTimer;
+  cleanupTimer = setInterval(() => {
+    scanAndCleanCopiedDownloads().catch(() => {
+    });
+  }, CLEANUP_TICK_MS);
+  return cleanupTimer;
+}
+var COPY_STABILITY_MS, CLEANUP_TICK_MS, DEFAULT_RETENTION_HOURS, isCleanupRunning, cleanupTimer, lastScanAt, lastDeletedCount, lastDeletedBytes, lastCleanupAt;
+var init_modelCleanupService = __esm({
+  "src/server/services/modelCleanupService.ts"() {
+    init_db();
+    init_config();
+    init_logger();
+    init_fsWalkService();
+    init_civitaiModelEnrichmentService();
+    init_settingsService();
+    init_storageStatsService();
+    COPY_STABILITY_MS = 6e4;
+    CLEANUP_TICK_MS = 15 * 6e4;
+    DEFAULT_RETENTION_HOURS = 24;
+    isCleanupRunning = false;
+    cleanupTimer = null;
+    lastScanAt = null;
+    lastDeletedCount = 0;
+    lastDeletedBytes = 0;
+    lastCleanupAt = null;
+  }
+});
+
+// src/server/services/storageStatsService.ts
+function invalidateStorageUsageStatsCache() {
+  storageStatsGeneration += 1;
+  cachedStorageStats = null;
+  inFlightStorageStats = null;
+}
+async function measureDirectoryBytes(rootDir) {
+  if (!rootDir) return { count: 0, sizeBytes: 0 };
+  const files = await walkDirectoryFilesAsync(rootDir, {
+    skipHidden: true,
+    includeStat: true
+  });
+  let sizeBytes = 0;
+  for (const file of files) {
+    sizeBytes += file.size;
+  }
+  return { count: files.length, sizeBytes };
+}
+function queryModelCategoryStat(modelTypes) {
+  const placeholders = modelTypes.map(() => "?").join(", ");
+  const row = db.prepare(
+    `SELECT COUNT(*) AS count,
+              COALESCE(SUM(COALESCE(file_size, 0)), 0) AS sizeBytes,
+              COALESCE(SUM(CASE WHEN file_size IS NULL OR file_size <= 0 THEN 1 ELSE 0 END), 0) AS unsizedCount
+       FROM models
+       WHERE is_installed = 1
+         AND model_type IN (${placeholders})`
+  ).get(...modelTypes);
+  return {
+    count: Number(row?.count || 0),
+    sizeBytes: Number(row?.sizeBytes || 0),
+    unsizedCount: Number(row?.unsizedCount || 0)
+  };
+}
+async function computeStorageUsageStats() {
+  const loras = queryModelCategoryStat(["lora"]);
+  const baseModels = queryModelCategoryStat(["diffusion", "checkpoint"]);
+  const photosRow = db.prepare(
+    `SELECT COUNT(*) AS count,
+              COALESCE(SUM(COALESCE(file_size, 0)), 0) AS sizeBytes
+       FROM images
+       WHERE is_missing = 0
+         AND COALESCE(is_uploaded_reference, 0) = 0`
+  ).get();
+  const photos = {
+    count: Number(photosRow?.count || 0),
+    sizeBytes: Number(photosRow?.sizeBytes || 0)
+  };
+  const [importedImages, thumbnails] = await Promise.all([
+    measureDirectoryBytes(appConfig.uploadedImagesDir),
+    measureDirectoryBytes(appConfig.thumbnailPath)
+  ]);
+  const cleanupStatus = getModelCleanupStatus();
+  const pendingDeleteModels = {
+    count: cleanupStatus.candidates.length,
+    sizeBytes: cleanupStatus.totalReclaimableBytes,
+    eligibleCount: cleanupStatus.eligibleCount,
+    retentionHours: cleanupStatus.retentionHours,
+    lastScanAt: cleanupStatus.lastScanAt
+  };
+  const comfyTotalBytes = loras.sizeBytes + baseModels.sizeBytes + photos.sizeBytes;
+  const localTotalBytes = importedImages.sizeBytes + thumbnails.sizeBytes + pendingDeleteModels.sizeBytes;
+  return {
+    comfy: {
+      loras,
+      baseModels,
+      photos,
+      totalBytes: comfyTotalBytes
+    },
+    local: {
+      importedImages,
+      thumbnails,
+      pendingDeleteModels,
+      totalBytes: localTotalBytes
+    },
+    totalTrackedBytes: comfyTotalBytes + localTotalBytes,
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+async function getStorageUsageStats(options) {
+  const now = Date.now();
+  if (!options?.bypassCache && cachedStorageStats && cachedStorageStats.expiresAt > now) {
+    return cachedStorageStats.value;
+  }
+  if (!options?.bypassCache && inFlightStorageStats) {
+    return inFlightStorageStats;
+  }
+  const startGeneration = storageStatsGeneration;
+  const promise = computeStorageUsageStats().then((result) => {
+    if (startGeneration === storageStatsGeneration) {
+      cachedStorageStats = {
+        value: result,
+        expiresAt: Date.now() + STORAGE_STATS_TTL_MS
+      };
+    }
+    return result;
+  }).finally(() => {
+    if (inFlightStorageStats === promise) {
+      inFlightStorageStats = null;
+    }
+  });
+  if (!options?.bypassCache) {
+    inFlightStorageStats = promise;
+  }
+  return promise;
+}
+var STORAGE_STATS_TTL_MS, cachedStorageStats, inFlightStorageStats, storageStatsGeneration;
+var init_storageStatsService = __esm({
+  "src/server/services/storageStatsService.ts"() {
+    init_db();
+    init_config();
+    init_fsWalkService();
+    init_modelCleanupService();
+    STORAGE_STATS_TTL_MS = 45e3;
+    cachedStorageStats = null;
+    inFlightStorageStats = null;
+    storageStatsGeneration = 0;
+  }
+});
+
+// src/server/services/civitai/civitaiImageShareService.ts
+import crypto3 from "crypto";
+import fs10 from "fs";
+import path10 from "path";
+import sharp2 from "sharp";
+function clampWeight(val, fallback = 1) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(-10, Math.min(10, Number(n.toFixed(2))));
+}
+function stripLoraTagsFromPrompt(rawPrompt) {
+  return rawPrompt.replace(/<lora:[^>]+>/gi, "").replace(/\s*,\s*,+/g, ", ").replace(/^[,\s]+|[,\s]+$/g, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+async function fetchCivitaiImageMetadata(rawUrl) {
+  const parsed = parseCivitaiShareUrl(rawUrl);
+  if (!parsed) {
+    throw new Error("Please paste a valid Civitai image or post URL.");
+  }
+  const headers = getCivitaiHeaders();
+  let activeDomain = parsed.domain;
+  let restItem = null;
+  const restEndpoint = parsed.kind === "post" ? `/api/v1/images?postId=${parsed.id}&nsfw=X&limit=1` : `/api/v1/images?imageId=${parsed.id}&nsfw=X&limit=1`;
+  const restRes = await fetchCivitaiJsonWithFallback(restEndpoint, headers, activeDomain, 1e4);
+  if (restRes?.data) {
+    activeDomain = restRes.domain;
+    const items = Array.isArray(restRes.data?.items) ? restRes.data.items : [];
+    if (parsed.kind === "image") {
+      restItem = items.find((it) => Number(it?.id) === parsed.id) || null;
+    } else {
+      restItem = items[0] || null;
+    }
+  }
+  const targetImageId = Number(restItem?.id || (parsed.kind === "image" ? parsed.id : 0));
+  let trpcGenData = null;
+  if (targetImageId > 0) {
+    const trpcInput = encodeURIComponent(JSON.stringify({ json: { id: targetImageId } }));
+    const trpcRes = await fetchCivitaiJsonWithFallback(
+      `/api/trpc/image.getGenerationData?input=${trpcInput}`,
+      headers,
+      activeDomain,
+      1e4
+    );
+    if (trpcRes?.data?.result?.data?.json) {
+      activeDomain = trpcRes.domain;
+      trpcGenData = trpcRes.data.result.data.json;
+    }
+  }
+  if (!restItem && !trpcGenData) {
+    throw new Error("Could not retrieve that image from Civitai.");
+  }
+  const meta = (trpcGenData?.meta && typeof trpcGenData.meta === "object" ? { ...restItem?.meta || {}, ...trpcGenData.meta } : restItem?.meta) || {};
+  const width = Number(restItem?.width || 0);
+  const height = Number(restItem?.height || 0);
+  const aspectRatio = width > 0 && height > 0 ? resolveClosestAspectRatio(width, height) : null;
+  const rawPrompt = typeof meta?.prompt === "string" ? meta.prompt : "";
+  const negativePrompt = typeof meta?.negativePrompt === "string" ? meta.negativePrompt.trim() : "";
+  const loraCandidates = [];
+  const seenLoraKeys = /* @__PURE__ */ new Set();
+  const pushLoraCandidate = (cand) => {
+    const key = cand.versionId ? `v:${cand.versionId}` : cand.hash ? `h:${cand.hash.toLowerCase()}` : `n:${normalizeModelStem(cand.name)}`;
+    if (!key || key === "n:" || seenLoraKeys.has(key)) return;
+    seenLoraKeys.add(key);
+    loraCandidates.push(cand);
+  };
+  const baseCandidates = [];
+  const seenBaseKeys = /* @__PURE__ */ new Set();
+  const pushBaseCandidate = (cand) => {
+    if (!cand.versionId && !cand.name && !cand.hash) return;
+    const key = cand.versionId ? `v:${cand.versionId}` : cand.hash ? `h:${cand.hash.toLowerCase()}` : `n:${normalizeModelStem(cand.name)}`;
+    if (!key || key === "n:" || seenBaseKeys.has(key)) return;
+    seenBaseKeys.add(key);
+    baseCandidates.push(cand);
+  };
+  const resourceLists = [
+    Array.isArray(trpcGenData?.resources) ? trpcGenData.resources : [],
+    Array.isArray(meta?.civitaiResources) ? meta.civitaiResources : [],
+    Array.isArray(meta?.resources) ? meta.resources : []
+  ];
+  for (const list of resourceLists) {
+    for (const r of list) {
+      if (!r || typeof r !== "object") continue;
+      const rType = r.modelType ?? r.type;
+      const vId = r.versionId || r.modelVersionId ? String(r.versionId || r.modelVersionId).trim() : null;
+      const rName = String(r.modelName || r.name || r.versionName || "").trim();
+      const rHash = typeof r.hash === "string" ? r.hash.trim() : null;
+      if (isLoraResourceType(rType)) {
+        pushLoraCandidate({
+          versionId: vId,
+          name: rName || (vId ? `LoRA #${vId}` : "Unknown LoRA"),
+          hash: rHash,
+          weight: clampWeight(r.strength ?? r.weight, 1)
+        });
+      } else if (isBaseModelResourceType(rType)) {
+        pushBaseCandidate({
+          versionId: vId,
+          name: rName,
+          hash: rHash
+        });
+      }
+    }
+  }
+  if (rawPrompt) {
+    const tagRegex = /<lora:([^:>]+)(?::([^:>]+))?(?::[^>]+)?>/gi;
+    let match;
+    while ((match = tagRegex.exec(rawPrompt)) !== null) {
+      const tokenName = match[1].trim();
+      const weightVal = match[2] !== void 0 ? clampWeight(match[2], 1) : 1;
+      const loraHash = meta?.hashes && typeof meta.hashes === "object" ? meta.hashes[`lora:${tokenName}`] || null : null;
+      pushLoraCandidate({
+        versionId: null,
+        name: tokenName,
+        hash: typeof loraHash === "string" ? loraHash : null,
+        weight: weightVal
+      });
+    }
+  }
+  if (meta?.hashes && typeof meta.hashes === "object") {
+    for (const [key, val] of Object.entries(meta.hashes)) {
+      if (typeof val !== "string" || !val.trim()) continue;
+      if (key.toLowerCase().startsWith("lora:")) {
+        pushLoraCandidate({
+          versionId: null,
+          name: key.slice(5).trim(),
+          hash: val.trim(),
+          weight: 1
+        });
+      } else if (key.toLowerCase() === "model") {
+        pushBaseCandidate({
+          versionId: null,
+          name: typeof meta?.Model === "string" ? meta.Model.trim() : "",
+          hash: val.trim()
+        });
+      }
+    }
+  }
+  if (baseCandidates.length === 0 && typeof meta?.Model === "string" && meta.Model.trim()) {
+    pushBaseCandidate({ versionId: null, name: meta.Model.trim(), hash: null });
+  }
+  const sourceBaseModel = typeof restItem?.baseModel === "string" && restItem.baseModel.trim() || typeof trpcGenData?.baseModel === "string" && trpcGenData.baseModel.trim() || null;
+  return {
+    parsed,
+    activeDomain,
+    targetImageId,
+    restItem,
+    trpcGenData,
+    meta,
+    sourceBaseModel,
+    rawPrompt,
+    negativePrompt,
+    aspectRatio,
+    loraCandidates,
+    baseCandidates
+  };
+}
+function isSaveCivitaiImportImagesEnabled() {
+  return getBoolSetting("save_civitai_import_images", true);
+}
+async function fetchAndSaveCivitaiInspirationImage(imageUrl) {
+  if (!isSaveCivitaiImportImagesEnabled()) return null;
+  const trimmedUrl = String(imageUrl || "").trim();
+  if (!/^https?:\/\//i.test(trimmedUrl)) return null;
+  if (/\.(mp4|webm|mov|avi)(\?|$)/i.test(trimmedUrl)) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    const res = await fetch(trimmedUrl, {
+      signal: controller.signal,
+      headers: {
+        Accept: "image/*,*/*;q=0.8",
+        "User-Agent": "Couchy-ComfyUI-Gallery/1.0"
+      }
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (contentType && !contentType.startsWith("image/")) {
+      return null;
+    }
+    const arrayBuf = await res.arrayBuffer();
+    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > CIVITAI_INSPIRATION_MAX_BYTES) {
+      return null;
+    }
+    const inputBuf = Buffer.from(arrayBuf);
+    const { data: rotatedBuf, info: rotatedInfo } = await sharp2(inputBuf).rotate().toBuffer({ resolveWithObject: true });
+    const srcW = Number(rotatedInfo.width || 0);
+    const srcH = Number(rotatedInfo.height || 0);
+    if (srcW <= 0 || srcH <= 0) return null;
+    const totalPixels = srcW * srcH;
+    let pipeline = sharp2(rotatedBuf);
+    let outW = srcW;
+    let outH = srcH;
+    if (totalPixels > CIVITAI_INSPIRATION_MAX_PIXELS) {
+      const scale = Math.sqrt(CIVITAI_INSPIRATION_MAX_PIXELS / totalPixels);
+      outW = Math.max(1, Math.round(srcW * scale));
+      outH = Math.max(1, Math.round(srcH * scale));
+      pipeline = pipeline.resize(outW, outH, { fit: "inside", withoutEnlargement: true });
+    }
+    const { data: outBuf, info: outInfo } = await pipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer({ resolveWithObject: true });
+    if (outBuf.length === 0) return null;
+    fs10.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
+    const hashPrefix = crypto3.createHash("sha256").update(outBuf).digest("hex").slice(0, 10);
+    const timestamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    const filename = `civitai-1mp-${timestamp}-${hashPrefix}.jpg`;
+    fs10.writeFileSync(path10.join(appConfig.uploadedImagesDir, filename), outBuf);
+    invalidateStorageUsageStatsCache();
+    return {
+      filename,
+      width: Number(outInfo.width || outW),
+      height: Number(outInfo.height || outH)
+    };
+  } catch {
+    return null;
+  }
+}
+async function importCivitaiImageForQuickGen(rawUrl) {
+  const {
+    parsed,
+    activeDomain,
+    targetImageId,
+    restItem,
+    trpcGenData,
+    sourceBaseModel,
+    rawPrompt,
+    negativePrompt,
+    aspectRatio,
+    loraCandidates,
+    baseCandidates
+  } = await fetchCivitaiImageMetadata(rawUrl);
+  const rawMediaType = String(restItem?.type || trpcGenData?.type || "").toLowerCase();
+  const sourceImageUrl = rawMediaType === "video" ? null : typeof restItem?.url === "string" && restItem.url.trim() || typeof trpcGenData?.url === "string" && trpcGenData.url.trim() || null;
+  const savedInspiration = await fetchAndSaveCivitaiInspirationImage(sourceImageUrl);
+  const resolvedAspectRatio = aspectRatio || (savedInspiration && savedInspiration.width > 0 && savedInspiration.height > 0 ? resolveClosestAspectRatio(savedInspiration.width, savedInspiration.height) : null);
+  const baseCandidate = baseCandidates[0] || null;
+  const { loras: installedLoras, bases: installedBases } = getVisibleInstalledModelBuckets();
+  let checkpointName = null;
+  let skippedCheckpoint = null;
+  if (baseCandidate) {
+    const matchedBase = findInstalledModelMatch(baseCandidate, installedBases);
+    if (matchedBase) {
+      checkpointName = matchedBase.filename;
+    } else if (baseCandidate.name) {
+      skippedCheckpoint = baseCandidate.name;
+    }
+  }
+  const matchedLoras = [];
+  const skippedLoras = [];
+  const addedFilenames = /* @__PURE__ */ new Set();
+  for (const cand of loraCandidates) {
+    const matched = findInstalledModelMatch(cand, installedLoras);
+    if (!matched) {
+      skippedLoras.push(cand.name);
+      continue;
+    }
+    const lowerFile = matched.filename.toLowerCase();
+    if (addedFilenames.has(lowerFile)) continue;
+    if (matchedLoras.length >= MAX_SYSTEM_LORAS) {
+      skippedLoras.push(matched.nickname || matched.name || matched.filename);
+      continue;
+    }
+    addedFilenames.add(lowerFile);
+    const strength = clampWeight(cand.weight, matched.default_model_strength ?? 1);
+    matchedLoras.push({
+      loraName: matched.filename,
+      modelStrength: strength,
+      clipStrength: strength,
+      triggerWord: matched.trigger_word || "",
+      nickname: matched.nickname || matched.name
+    });
+  }
+  const cleanedPrompt = stripLoraTagsFromPrompt(rawPrompt);
+  return {
+    sourceUrl: parsed.cleanUrl,
+    civitaiDomain: activeDomain,
+    imageId: targetImageId || parsed.id,
+    prompt: cleanedPrompt,
+    negativePrompt,
+    aspectRatio: resolvedAspectRatio,
+    checkpointName,
+    loras: matchedLoras,
+    skippedLoras,
+    skippedCheckpoint,
+    sourceBaseModel,
+    hasPromptMetadata: cleanedPrompt.length > 0,
+    inspirationFilename: savedInspiration?.filename ?? null
+  };
+}
+async function resolveCivitaiResourceCard(params) {
+  const headers = getCivitaiHeaders();
+  let detectedDomain = params.domain;
+  let targetVer = null;
+  if (params.versionId) {
+    const res = await fetchCivitaiJsonWithFallback(
+      `/api/v1/model-versions/${encodeURIComponent(params.versionId)}`,
+      headers,
+      detectedDomain,
+      9e3
+    );
+    if (res?.data) {
+      targetVer = res.data;
+      detectedDomain = res.domain;
+    }
+  } else if (params.hash) {
+    const res = await fetchCivitaiJsonWithFallback(
+      `/api/v1/model-versions/by-hash/${encodeURIComponent(params.hash)}`,
+      headers,
+      detectedDomain,
+      9e3
+    );
+    if (res?.data) {
+      targetVer = res.data;
+      detectedDomain = res.domain;
+    }
+  }
+  if (!targetVer) return null;
+  let parentModel = null;
+  const parentId = targetVer.modelId;
+  if (parentId) {
+    const parentRes = await fetchCivitaiParentModelWithDomain(
+      parentId,
+      headers,
+      detectedDomain
+    );
+    parentModel = parentRes.model;
+    if (parentRes.domain === "civitai.red") detectedDomain = "civitai.red";
+  }
+  let finalDomain = resolveCivitaiDomain(parentModel, targetVer, detectedDomain);
+  if (finalDomain === "civitai.com" && parentId) {
+    finalDomain = await probeCivitaiWebDomain(parentId, finalDomain);
+  }
+  const rawType = String(
+    parentModel?.type || targetVer?.model?.type || (params.preferredType === "lora" ? "LORA" : "Checkpoint")
+  );
+  const availableVersions = extractCivitaiVersions(
+    parentModel,
+    targetVer,
+    rawType,
+    finalDomain
+  );
+  const activeVersion = availableVersions.find((v) => v.versionId === String(targetVer.id)) || availableVersions[0];
+  if (!activeVersion) return null;
+  return buildCivitaiSearchResultCard({
+    parentModel,
+    targetVer,
+    availableVersions,
+    activeVersion,
+    fallbackDescription: "Resolved from Civitai Image URL"
+  });
+}
+async function resolveCivitaiImageModelsForDownloader(rawUrl, typeFilter) {
+  const {
+    activeDomain,
+    sourceBaseModel,
+    baseCandidates,
+    loraCandidates
+  } = await fetchCivitaiImageMetadata(rawUrl);
+  const imageIsExplicitNonKrea = Boolean(sourceBaseModel) && sourceBaseModel.toLowerCase() !== "other" && !isKrea2BaseModel(sourceBaseModel);
+  if (imageIsExplicitNonKrea) {
+    const err = new Error(
+      `Only Krea 2 images are supported (this image uses ${sourceBaseModel}).`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  const resolvableTasks = [];
+  let unlinkedCount = 0;
+  for (const b of baseCandidates) {
+    if (b.versionId || b.hash) {
+      resolvableTasks.push({
+        kind: "checkpoint",
+        versionId: b.versionId,
+        hash: b.hash,
+        label: b.name || "Base Model"
+      });
+    } else if (b.name) {
+      unlinkedCount += 1;
+    }
+  }
+  for (const l of loraCandidates) {
+    if (l.versionId || l.hash) {
+      resolvableTasks.push({
+        kind: "lora",
+        versionId: l.versionId,
+        hash: l.hash,
+        label: l.name || "LoRA"
+      });
+    } else if (l.name) {
+      unlinkedCount += 1;
+    }
+  }
+  if (resolvableTasks.length === 0) {
+    const err = new Error(
+      isKrea2BaseModel(sourceBaseModel) ? "No linked downloadable Civitai models were found on this Krea 2 image." : "Only Krea 2 images are supported (no linked Krea 2 models found on this image)."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  const settled = await Promise.allSettled(
+    resolvableTasks.map(
+      (t) => resolveCivitaiResourceCard({
+        versionId: t.versionId,
+        hash: t.hash,
+        domain: activeDomain,
+        preferredType: t.kind
+      })
+    )
+  );
+  const seenCardIds = /* @__PURE__ */ new Set();
+  const kreaCards = [];
+  const nonKreaLabels = /* @__PURE__ */ new Set();
+  let failedLookups = 0;
+  for (const res of settled) {
+    if (res.status !== "fulfilled" || !res.value) {
+      failedLookups += 1;
+      continue;
+    }
+    const card = res.value;
+    const dedupeKey = `${card.provider}-${card.id}-${card.versionId || card.filename}`;
+    if (seenCardIds.has(dedupeKey)) continue;
+    seenCardIds.add(dedupeKey);
+    const cardBase = card.baseModel ? card.baseModel.trim() : "";
+    const isCardKrea = isKrea2BaseModel(cardBase) || (!cardBase || cardBase.toLowerCase() === "other") && isKrea2BaseModel(sourceBaseModel);
+    if (!isCardKrea) {
+      nonKreaLabels.add(cardBase || card.name);
+      continue;
+    }
+    kreaCards.push(card);
+  }
+  if (kreaCards.length === 0) {
+    const detectedList = Array.from(nonKreaLabels);
+    const err = new Error(
+      detectedList.length > 0 ? `Only Krea 2 images are supported (detected ${detectedList.join(", ")}).` : "Only Krea 2 images are supported \u2014 no Krea 2 models were found on this image."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  const filteredCards = kreaCards.filter((c) => {
+    if (!typeFilter) return true;
+    if (typeFilter === "lora") return c.modelType === "lora";
+    if (typeFilter === "checkpoint") {
+      return c.modelType === "checkpoint" || c.modelType === "diffusion";
+    }
+    return c.modelType === typeFilter;
+  });
+  const annotated = annotateInstalledSearchResults(filteredCards);
+  const noticeParts = [];
+  if (nonKreaLabels.size > 0) {
+    noticeParts.push(
+      `Only Krea 2 models shown \xB7 skipped non-Krea (${Array.from(nonKreaLabels).join(", ")})`
+    );
+  }
+  if (unlinkedCount > 0 || failedLookups > 0) {
+    const skippedTotal = unlinkedCount + failedLookups;
+    noticeParts.push(
+      `${skippedTotal} unlinked/unavailable resource${skippedTotal === 1 ? "" : "s"} omitted`
+    );
+  }
+  return {
+    items: annotated,
+    notice: noticeParts.length > 0 ? noticeParts.join(" \xB7 ") : null
+  };
+}
+var MAX_SYSTEM_LORAS, CIVITAI_INSPIRATION_MAX_PIXELS, CIVITAI_INSPIRATION_MAX_BYTES;
+var init_civitaiImageShareService = __esm({
+  "src/server/services/civitai/civitaiImageShareService.ts"() {
+    init_config();
+    init_civitaiHttpAndParse();
+    init_civitaiModelEnrichmentService();
+    init_settingsService();
+    init_storageStatsService();
+    init_utils();
+    MAX_SYSTEM_LORAS = 5;
+    CIVITAI_INSPIRATION_MAX_PIXELS = 1e6;
+    CIVITAI_INSPIRATION_MAX_BYTES = 25 * 1024 * 1024;
+  }
+});
+
+// src/server/services/modelSearchService.ts
+import path11 from "path";
+async function searchCivitaiModels(query, typeFilter) {
+  const trimmed = query.trim();
+  if (/^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(trimmed)) {
+    const resolved = await resolveDirectModelUrl(trimmed);
+    return [resolved];
+  }
+  const headers = getCivitaiHeaders();
+  if (/^[a-fA-F0-9]{10,64}$/.test(trimmed)) {
+    try {
+      const hashLookup = await fetchCivitaiJsonWithFallback(
+        `/api/v1/model-versions/by-hash/${encodeURIComponent(trimmed)}`,
+        headers,
+        "civitai.com",
+        9e3
+      );
+      if (hashLookup?.data) {
+        const ver = hashLookup.data;
+        let detectedDomain = hashLookup.domain;
+        let parentModel = null;
+        if (ver.modelId) {
+          const parentRes = await fetchCivitaiParentModelWithDomain(
+            ver.modelId,
+            headers,
+            detectedDomain
+          );
+          parentModel = parentRes.model;
+          if (parentRes.domain === "civitai.red") {
+            detectedDomain = "civitai.red";
+          }
+        }
+        const resolvedModelId = parentModel?.id || ver.modelId;
+        let finalDomain = resolveCivitaiDomain(parentModel, ver, detectedDomain);
+        if (finalDomain === "civitai.com" && resolvedModelId) {
+          finalDomain = await probeCivitaiWebDomain(resolvedModelId, finalDomain);
+        }
+        const rawType = String(parentModel?.type || ver.model?.type || "LORA");
+        const availableVersions = extractCivitaiVersions(
+          parentModel,
+          ver,
+          rawType,
+          finalDomain
+        );
+        const activeVersion = availableVersions.find((v) => v.versionId === String(ver.id)) || availableVersions[0];
+        if (activeVersion) {
+          const excerpt = activeVersion.civitaiDescription?.slice(0, 220) || `Matched exact model hash ${trimmed}`;
+          return annotateInstalledSearchResults([
+            {
+              provider: "civitai",
+              id: String(resolvedModelId || ver.id),
+              versionId: activeVersion.versionId,
+              civitaiUrl: activeVersion.civitaiUrl,
+              name: parentModel?.name || ver.model?.name || activeVersion.filename,
+              modelType: activeVersion.modelType,
+              suggestedSubfolder: activeVersion.suggestedSubfolder,
+              suggestedLoraCategory: activeVersion.suggestedLoraCategory ?? null,
+              subfolderHint: activeVersion.subfolderHint || null,
+              versionName: activeVersion.versionName,
+              baseModel: activeVersion.baseModel,
+              trainedWords: activeVersion.trainedWords,
+              recommendedWeight: activeVersion.recommendedWeight,
+              previewImageUrl: activeVersion.previewImageUrl,
+              previewImages: activeVersion.previewImages,
+              civitaiDescription: activeVersion.civitaiDescription,
+              filename: activeVersion.filename,
+              fileSize: activeVersion.fileSize,
+              sha256Hash: activeVersion.sha256Hash,
+              downloadUrl: activeVersion.downloadUrl,
+              creator: parentModel?.creator?.username || ver.model?.creator?.username || "Civitai Creator",
+              description: excerpt,
+              availableFiles: activeVersion.availableFiles,
+              totalRepoFilesCount: activeVersion.availableFiles.length,
+              availableVersions,
+              earlyAccessEndsAt: activeVersion.earlyAccessEndsAt,
+              isEarlyAccessActive: activeVersion.isEarlyAccessActive,
+              availability: activeVersion.availability,
+              earlyAccessConfig: activeVersion.earlyAccessConfig
+            }
+          ]);
+        }
+      }
+    } catch {
+    }
+  }
+  const params = new URLSearchParams();
+  params.set("limit", "12");
+  if (trimmed) params.set("query", trimmed);
+  if (typeFilter === "checkpoint") params.set("types", "Checkpoint");
+  else if (typeFilter === "lora") {
+    params.append("types", "LORA");
+    params.append("types", "LoCon");
+    params.append("types", "DoRA");
+  } else if (typeFilter === "controlnet") params.set("types", "Controlnet");
+  else if (typeFilter === "vae") params.set("types", "VAE");
+  else if (typeFilter === "upscaler") params.set("types", "Upscaler");
+  else if (typeFilter === "embedding") params.set("types", "TextualInversion");
+  const searchPath = `/api/v1/models?${params.toString()}`;
+  const searchRes = await fetchCivitaiJsonWithFallback(searchPath, headers, "civitai.com", 9e3);
+  if (!searchRes) {
+    throw new Error("Civitai API search failed on both civitai.com and civitai.red");
+  }
+  let items = Array.isArray(searchRes.data?.items) ? searchRes.data.items : [];
+  let searchDomain = searchRes.domain;
+  if (items.length === 0 && trimmed && searchDomain === "civitai.com") {
+    const redFallback = await fetchCivitaiJsonWithFallback(searchPath, headers, "civitai.red", 7e3);
+    if (redFallback?.data?.items?.length) {
+      items = redFallback.data.items;
+      searchDomain = "civitai.red";
+    }
+  }
+  const results = [];
+  for (const item of items) {
+    const latestVer = (item.modelVersions || [])[0];
+    if (!latestVer) continue;
+    const itemDomain = resolveCivitaiDomain(item, latestVer, searchDomain);
+    const rawType = String(item.type || "LORA");
+    const availableVersions = extractCivitaiVersions(item, latestVer, rawType, itemDomain);
+    const activeVersion = availableVersions[0];
+    if (!activeVersion) continue;
+    results.push({
+      provider: "civitai",
+      id: String(item.id),
+      versionId: activeVersion.versionId,
+      civitaiUrl: activeVersion.civitaiUrl,
+      name: item.name,
+      modelType: activeVersion.modelType,
+      suggestedSubfolder: activeVersion.suggestedSubfolder,
+      suggestedLoraCategory: activeVersion.suggestedLoraCategory ?? null,
+      subfolderHint: activeVersion.subfolderHint || null,
+      versionName: activeVersion.versionName,
+      baseModel: activeVersion.baseModel,
+      trainedWords: activeVersion.trainedWords,
+      recommendedWeight: activeVersion.recommendedWeight,
+      previewImageUrl: activeVersion.previewImageUrl,
+      previewImages: activeVersion.previewImages,
+      civitaiDescription: activeVersion.civitaiDescription,
+      filename: activeVersion.filename,
+      fileSize: activeVersion.fileSize,
+      sha256Hash: activeVersion.sha256Hash,
+      downloadUrl: activeVersion.downloadUrl,
+      creator: item.creator?.username || "Unknown",
+      description: activeVersion.civitaiDescription?.slice(0, 220) || String(item.description || "").replace(/<[^>]+>/g, "").slice(0, 220),
+      availableFiles: activeVersion.availableFiles,
+      totalRepoFilesCount: activeVersion.availableFiles.length,
+      availableVersions,
+      earlyAccessEndsAt: activeVersion.earlyAccessEndsAt,
+      isEarlyAccessActive: activeVersion.isEarlyAccessActive,
+      availability: activeVersion.availability,
+      earlyAccessConfig: activeVersion.earlyAccessConfig
+    });
+  }
+  return annotateInstalledSearchResults(results);
+}
+async function searchHuggingFaceModels(query, typeFilter) {
+  const trimmed = query.trim();
+  const directRepo = parseHuggingFaceRepoAndFile(trimmed);
+  if (directRepo && /^https?:\/\//i.test(trimmed)) {
+    const resolved = await resolveDirectModelUrl(trimmed);
+    return [resolved];
+  }
+  const headers = {};
+  if (appConfig.hfApiToken) {
+    headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
+  }
+  const results = [];
+  const seenRepos = /* @__PURE__ */ new Set();
+  if (directRepo) {
+    try {
+      const resolved = await resolveDirectModelUrl(directRepo.repoId);
+      results.push(resolved);
+      seenRepos.add(resolved.id.toLowerCase());
+    } catch {
+    }
+  }
+  const typeHint = typeFilter === "clip" ? "text_encoders clip safetensors" : typeFilter === "diffusion" ? "gguf diffusion safetensors" : typeFilter ? `${typeFilter} safetensors` : "safetensors comfyui";
+  const searchTerm = trimmed ? typeFilter === "clip" && !/clip|t5|encoder/i.test(trimmed) ? `${trimmed} clip` : trimmed : typeHint;
+  const url = new URL("https://huggingface.co/api/models");
+  url.searchParams.set("search", searchTerm);
+  url.searchParams.set("limit", "10");
+  url.searchParams.set("full", "true");
+  const res = await fetch(url.toString(), { headers });
+  if (!res.ok) {
+    throw new Error(`Hugging Face API returned HTTP ${res.status}`);
+  }
+  const items = await res.json();
+  for (const repo of items || []) {
+    const repoId = String(repo.id || "");
+    if (!repoId || seenRepos.has(repoId.toLowerCase())) continue;
+    const tags = Array.isArray(repo.tags) ? repo.tags : [];
+    const siblings = Array.isArray(repo.siblings) ? repo.siblings : [];
+    const availableFiles = [];
+    for (const s of siblings) {
+      const rfilename = String(s.rfilename || "");
+      const ext = path11.extname(rfilename).toLowerCase();
+      if (!DOWNLOAD_WEIGHT_EXTS.has(ext)) continue;
+      const inferred = inferSubfolderAndTypeFromPath(rfilename, tags);
+      const encodedPath = rfilename.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+      availableFiles.push({
+        rfilename,
+        filename: path11.basename(rfilename),
+        fileSize: typeof s.size === "number" ? s.size : s.lfs?.size ?? null,
+        sha256Hash: s.lfs?.oid ? String(s.lfs.oid).toUpperCase() : null,
+        downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${encodedPath}`,
+        modelType: inferred.modelType,
+        suggestedSubfolder: inferred.suggestedSubfolder
+      });
+    }
+    if (availableFiles.length === 0) continue;
+    const matchingFile = typeFilter ? availableFiles.find(
+      (f) => f.modelType === typeFilter || typeFilter === "checkpoint" && f.modelType === "diffusion" || typeFilter === "diffusion" && f.modelType === "checkpoint"
+    ) : availableFiles.find(
+      (f) => f.modelType === "diffusion" || f.modelType === "checkpoint" || f.modelType === "lora"
+    ) || availableFiles[0];
+    if (typeFilter && !matchingFile) continue;
+    const primary = matchingFile || availableFiles[0];
+    const suggestedLoraCategory = primary.modelType === "lora" ? classifyLoraFromMetadata({
+      name: repoId,
+      filename: primary.filename,
+      tags
+    }) : null;
+    results.push({
+      provider: "huggingface",
+      id: repoId,
+      hfRepoId: repoId,
+      name: repoId,
+      modelType: primary.modelType,
+      suggestedSubfolder: primary.suggestedSubfolder,
+      suggestedLoraCategory,
+      versionName: "main",
+      filename: primary.filename,
+      fileSize: primary.fileSize,
+      sha256Hash: primary.sha256Hash,
+      downloadUrl: primary.downloadUrl,
+      creator: repoId.split("/")[0] || "HuggingFace",
+      description: `Hugging Face repository ${repoId} (${repo.downloads || 0} downloads \xB7 ${availableFiles.length} weight file${availableFiles.length === 1 ? "" : "s"})`,
+      availableFiles,
+      totalRepoFilesCount: availableFiles.length
+    });
+  }
+  return annotateInstalledSearchResults(results);
+}
+async function resolveDirectModelUrl(rawInput) {
+  const input = rawInput.trim();
+  if (!input) {
+    throw new Error("Please paste a URL or Hugging Face repository ID.");
+  }
+  const hfParsed = parseHuggingFaceRepoAndFile(input);
+  if (hfParsed) {
+    const repoData = await listHuggingFaceRepoFiles(hfParsed.repoId, hfParsed.branch);
+    if (repoData.files.length === 0) {
+      throw new Error(`No supported model weight files found in Hugging Face repo ${hfParsed.repoId}.`);
+    }
+    const matchedFile = (hfParsed.filePath ? repoData.files.find(
+      (f) => f.rfilename.toLowerCase() === hfParsed.filePath.toLowerCase() || f.filename.toLowerCase() === path11.basename(hfParsed.filePath).toLowerCase()
+    ) : null) || repoData.files[0];
+    const suggestedLoraCategory = matchedFile.modelType === "lora" ? classifyLoraFromMetadata({
+      name: repoData.repoId,
+      filename: matchedFile.filename,
+      tags: repoData.tags
+    }) : null;
+    return annotateInstalledSearchResults([
+      {
+        provider: "huggingface",
+        id: repoData.repoId,
+        hfRepoId: repoData.repoId,
+        name: repoData.repoId,
+        modelType: matchedFile.modelType,
+        suggestedSubfolder: matchedFile.suggestedSubfolder,
+        suggestedLoraCategory,
+        versionName: hfParsed.branch,
+        filename: matchedFile.filename,
+        fileSize: matchedFile.fileSize,
+        sha256Hash: matchedFile.sha256Hash,
+        downloadUrl: matchedFile.downloadUrl,
+        creator: repoData.repoId.split("/")[0] || "HuggingFace",
+        description: `Hugging Face repository ${repoData.repoId} (${repoData.files.length} weight file${repoData.files.length === 1 ? "" : "s"})`,
+        availableFiles: repoData.files,
+        totalRepoFilesCount: repoData.files.length
+      }
+    ])[0];
+  }
+  if (/^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(input)) {
+    const result = await resolveCivitaiModelUrl(input);
+    return annotateInstalledSearchResults([result])[0];
+  }
+  if (/^https?:\/\//i.test(input)) {
+    const parsedUrl = new URL(input);
+    const rawBasename = decodeURIComponent(path11.basename(parsedUrl.pathname)) || "downloaded_model.safetensors";
+    const cleanFilename = DOWNLOAD_WEIGHT_EXTS.has(path11.extname(rawBasename).toLowerCase()) ? rawBasename : `${rawBasename}.safetensors`;
+    const inferred = inferSubfolderAndTypeFromPath(parsedUrl.pathname);
+    const suggestedLoraCategory = inferred.modelType === "lora" ? classifyLoraFromMetadata({
+      name: cleanFilename,
+      filename: cleanFilename
+    }) : null;
+    return annotateInstalledSearchResults([
+      {
+        provider: "direct",
+        id: cleanFilename,
+        name: cleanFilename.replace(/\.(safetensors|gguf|ckpt|pt|pth|bin|sft)$/i, ""),
+        modelType: inferred.modelType,
+        suggestedSubfolder: inferred.suggestedSubfolder,
+        suggestedLoraCategory,
+        versionName: "Direct URL",
+        filename: cleanFilename,
+        fileSize: null,
+        sha256Hash: null,
+        downloadUrl: input,
+        creator: parsedUrl.hostname,
+        description: `Direct download from ${parsedUrl.hostname}`,
+        availableFiles: [
+          {
+            rfilename: cleanFilename,
+            filename: cleanFilename,
+            fileSize: null,
+            sha256Hash: null,
+            downloadUrl: input,
+            modelType: inferred.modelType,
+            suggestedSubfolder: inferred.suggestedSubfolder
+          }
+        ],
+        totalRepoFilesCount: 1
+      }
+    ])[0];
+  }
+  throw new Error(
+    "Unrecognized URL or repository format. Paste a Civitai URL, Hugging Face URL/repo (owner/repo), or direct model file link."
+  );
+}
+async function smartSearchModels(query, typeFilter) {
+  const trimmed = query.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    const resolved = await resolveDirectModelUrl(trimmed);
+    return [resolved];
+  }
+  const hfRepo = parseHuggingFaceRepoAndFile(trimmed);
+  if (hfRepo) {
+    const resolved = await resolveDirectModelUrl(trimmed);
+    return [resolved];
+  }
+  if (/^[a-fA-F0-9]{10,64}$/.test(trimmed)) {
+    const civitaiHashMatches = await searchCivitaiModels(trimmed, typeFilter);
+    if (civitaiHashMatches.length > 0) {
+      return civitaiHashMatches;
+    }
+  }
+  const shouldQueryCivitai = typeFilter !== "clip";
+  const [civitaiRes, hfRes] = await Promise.allSettled([
+    shouldQueryCivitai ? searchCivitaiModels(trimmed, typeFilter) : Promise.resolve([]),
+    searchHuggingFaceModels(trimmed, typeFilter)
+  ]);
+  const combined = [];
+  if (civitaiRes.status === "fulfilled") {
+    combined.push(...civitaiRes.value);
+  }
+  if (hfRes.status === "fulfilled") {
+    combined.push(...hfRes.value);
+  }
+  if (combined.length === 0 && civitaiRes.status === "rejected" && hfRes.status === "rejected") {
+    throw new Error(
+      civitaiRes.reason?.message || hfRes.reason?.message || "External model search failed"
+    );
+  }
+  return combined;
+}
+async function smartSearchModelsWithNotice(query, typeFilter) {
+  const trimmed = query.trim();
+  if (parseCivitaiShareUrl(trimmed)) {
+    return resolveCivitaiImageModelsForDownloader(trimmed, typeFilter);
+  }
+  const items = await smartSearchModels(query, typeFilter);
+  return { items, notice: null };
+}
+var init_modelSearchService = __esm({
+  "src/server/services/modelSearchService.ts"() {
+    init_config();
+    init_modelDownloadPaths();
+    init_huggingFaceMetadataService();
+    init_civitaiHttpAndParse();
+    init_civitaiModelEnrichmentService();
+    init_civitaiImageShareService();
+    init_loraClassifierService();
+  }
+});
+
+// src/server/services/liveMonitor/liveMonitorState.ts
+function recordComfyExecutionError(params) {
+  const { promptId, message, recovery = null } = params;
+  if (promptId && liveMonitorState.cancelledPromptIds.has(promptId)) {
+    return;
+  }
+  if (promptId) {
+    liveMonitorState.runningPromptIds.delete(promptId);
+    liveMonitorState.pendingPromptIds.delete(promptId);
+    liveMonitorState.promptProgressMap.delete(promptId);
+    liveMonitorState.finishedPromptIds.delete(promptId);
+  }
+  if (promptId && liveMonitorState.lastError?.promptId === promptId && Date.now() - liveMonitorState.lastError.timestamp < 15e3) {
+    if (recovery && !liveMonitorState.lastError.recovery) {
+      liveMonitorState.lastError = { ...liveMonitorState.lastError, recovery };
+    }
+    return;
+  }
+  liveMonitorState.lastError = {
+    id: `${promptId || "err"}-${Date.now()}`,
+    promptId,
+    message: message.trim() || "ComfyUI execution error",
+    timestamp: Date.now(),
+    recovery
+  };
+  logger.error(
+    "ComfyUI",
+    `Execution failed (${promptId || "unknown"}): ${liveMonitorState.lastError.message}`
+  );
+}
+function registerQueuedPromptSeriesTarget(promptId, meta) {
+  if (!promptId) return;
+  liveMonitorState.queuePromptSeriesMap.set(promptId, {
+    ...meta,
+    registeredAtMs: Date.now()
+  });
+}
+function invalidateComfyQueueCache() {
+  liveMonitorState.lastQueueFetchMs = 0;
+}
+function markPromptSubmitted(promptId) {
+  const pid = (promptId || "").trim();
+  if (!pid) return;
+  liveMonitorState.recentlySubmittedPromptIds.set(pid, Date.now());
+  invalidateComfyQueueCache();
+}
+function isPromptRecentlySubmitted(promptId, now = Date.now()) {
+  if (!promptId) return false;
+  const submittedAt = liveMonitorState.recentlySubmittedPromptIds.get(promptId);
+  return submittedAt !== void 0 && now - submittedAt <= RECENT_SUBMIT_GRACE_MS;
+}
+function isPromptActiveOrFinishedInComfy(promptId) {
+  return Boolean(
+    promptId && (liveMonitorState.runningPromptIds.has(promptId) || liveMonitorState.pendingPromptIds.has(promptId) || liveMonitorState.finishedPromptIds.has(promptId))
+  );
+}
+function markPromptsCancelled(promptIds, batchId) {
+  const now = Date.now();
+  if (typeof batchId === "number" && batchId > 0) {
+    liveMonitorState.cancelledBatchIds.set(batchId, now);
+  }
+  for (const rawPid of promptIds) {
+    const pid = rawPid.trim();
+    if (!pid) continue;
+    liveMonitorState.cancelledPromptIds.set(pid, now);
+    liveMonitorState.runningPromptIds.delete(pid);
+    liveMonitorState.pendingPromptIds.delete(pid);
+    liveMonitorState.promptProgressMap.delete(pid);
+    liveMonitorState.finishedPromptIds.delete(pid);
+    liveMonitorState.queuePromptMetaMap.delete(pid);
+    liveMonitorState.queuePromptSeriesMap.delete(pid);
+    liveMonitorState.recentlySubmittedPromptIds.delete(pid);
+    if (liveMonitorState.activePromptId === pid) {
+      liveMonitorState.activePromptId = null;
+      liveMonitorState.progressPercent = null;
+      liveMonitorState.step = null;
+      liveMonitorState.maxSteps = null;
+      liveMonitorState.currentNode = null;
+    }
+  }
+}
+function isPromptCancelled(promptId) {
+  return Boolean(promptId && liveMonitorState.cancelledPromptIds.has(promptId));
+}
+function isBatchCancelled(batchId) {
+  return Boolean(typeof batchId === "number" && liveMonitorState.cancelledBatchIds.has(batchId));
+}
+function syncRunJobCounts(totalRemaining) {
+  if (totalRemaining <= 0) {
+    liveMonitorState.runTotalJobs = 0;
+    liveMonitorState.prevTotalRemaining = 0;
+    return;
+  }
+  if (liveMonitorState.runTotalJobs === 0) {
+    liveMonitorState.runTotalJobs = totalRemaining;
+  } else if (totalRemaining > liveMonitorState.prevTotalRemaining) {
+    liveMonitorState.runTotalJobs += totalRemaining - liveMonitorState.prevTotalRemaining;
+  }
+  liveMonitorState.runTotalJobs = Math.max(liveMonitorState.runTotalJobs, totalRemaining);
+  liveMonitorState.prevTotalRemaining = totalRemaining;
+}
+function notifyWorkspaceDataChanged() {
+  liveMonitorState.workspaceVersion = Math.max(liveMonitorState.workspaceVersion + 1, Date.now());
+}
+function notifyImageIndexed() {
+  liveMonitorState.lastIndexedAt = Date.now();
+  notifyWorkspaceDataChanged();
+}
+function resolvePromptProgressState(pid, dbStatus, hasOutputImage, isFallbackActiveJob) {
+  if (dbStatus === "completed" || hasOutputImage || pid && liveMonitorState.finishedPromptIds.has(pid)) {
+    return { cardState: "indexing", progressPercent: 100 };
+  }
+  if (pid && liveMonitorState.promptProgressMap.has(pid)) {
+    const pct = liveMonitorState.promptProgressMap.get(pid);
+    return { cardState: "generating", progressPercent: pct };
+  }
+  if (pid && liveMonitorState.pendingPromptIds.has(pid)) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  const activePid = liveMonitorState.activePromptId;
+  if (activePid && pid !== activePid) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  if (liveMonitorState.runningPromptIds.size > 0 && (!pid || !liveMonitorState.runningPromptIds.has(pid))) {
+    return { cardState: "queued", progressPercent: null };
+  }
+  const isConfirmedRunningPid = Boolean(
+    pid && (pid === activePid || liveMonitorState.runningPromptIds.has(pid))
+  );
+  const hasNoIdentifiedRunningPrompt = !activePid && liveMonitorState.runningPromptIds.size === 0;
+  if ((isConfirmedRunningPid || isFallbackActiveJob && hasNoIdentifiedRunningPrompt) && liveMonitorState.runningCount > 0 && liveMonitorState.progressPercent !== null) {
+    return { cardState: "generating", progressPercent: liveMonitorState.progressPercent };
+  }
+  return { cardState: "queued", progressPercent: null };
+}
+function pruneStaleMonitorEntries(now) {
+  for (const [pid, ts] of liveMonitorState.finishedPromptIds.entries()) {
+    if (now - ts > 6e4) {
+      liveMonitorState.finishedPromptIds.delete(pid);
+      liveMonitorState.promptProgressMap.delete(pid);
+      liveMonitorState.queuePromptMetaMap.delete(pid);
+      liveMonitorState.queuePromptSeriesMap.delete(pid);
+    }
+  }
+  for (const [pid, reg] of liveMonitorState.queuePromptSeriesMap.entries()) {
+    if (now - reg.registeredAtMs > 30 * 6e4) {
+      liveMonitorState.queuePromptSeriesMap.delete(pid);
+    }
+  }
+  for (const [pid, ts] of liveMonitorState.cancelledPromptIds.entries()) {
+    if (now - ts > 5 * 6e4) {
+      liveMonitorState.cancelledPromptIds.delete(pid);
+    }
+  }
+  for (const [bid, ts] of liveMonitorState.cancelledBatchIds.entries()) {
+    if (now - ts > 5 * 6e4) {
+      liveMonitorState.cancelledBatchIds.delete(bid);
+    }
+  }
+  for (const [pid, ts] of liveMonitorState.recentlySubmittedPromptIds.entries()) {
+    if (now - ts > RECENT_SUBMIT_GRACE_MS) {
+      liveMonitorState.recentlySubmittedPromptIds.delete(pid);
+    }
+  }
+}
+var COUCHY_COMFY_CLIENT_ID, liveMonitorState, RECENT_SUBMIT_GRACE_MS;
+var init_liveMonitorState = __esm({
+  "src/server/services/liveMonitor/liveMonitorState.ts"() {
+    init_logger();
+    COUCHY_COMFY_CLIENT_ID = "couchy-studio-client";
+    liveMonitorState = {
+      online: false,
+      runningCount: 0,
+      queuedCount: 0,
+      progressPercent: null,
+      step: null,
+      maxSteps: null,
+      currentNode: null,
+      activePromptId: null,
+      runningPromptIds: /* @__PURE__ */ new Set(),
+      pendingPromptIds: /* @__PURE__ */ new Set(),
+      promptProgressMap: /* @__PURE__ */ new Map(),
+      finishedPromptIds: /* @__PURE__ */ new Map(),
+      queuePromptMetaMap: /* @__PURE__ */ new Map(),
+      queuePromptSeriesMap: /* @__PURE__ */ new Map(),
+      runTotalJobs: 0,
+      prevTotalRemaining: 0,
+      lastQueueFetchMs: 0,
+      lastIndexedAt: Date.now(),
+      workspaceVersion: Date.now(),
+      lastError: null,
+      cancelledPromptIds: /* @__PURE__ */ new Map(),
+      cancelledBatchIds: /* @__PURE__ */ new Map(),
+      recentlySubmittedPromptIds: /* @__PURE__ */ new Map()
+    };
+    RECENT_SUBMIT_GRACE_MS = 25e3;
+  }
+});
+
+// src/server/services/modelInventoryService.ts
+var modelInventoryService_exports = {};
+__export(modelInventoryService_exports, {
+  extractComfyObjectInfoChoices: () => extractComfyObjectInfoChoices,
+  listModelInventory: () => listModelInventory,
+  syncModelInventory: () => syncModelInventory,
+  updateLoraMentionConfig: () => updateLoraMentionConfig,
+  updateLoraVisibility: () => updateLoraVisibility,
+  updateModelConfig: () => updateModelConfig,
+  updateModelVisibility: () => updateModelVisibility
+});
+import fs11 from "fs";
+import path12 from "path";
+import crypto4 from "crypto";
+function extractComfyObjectInfoChoices(objectInfo, nodeClass, inputField) {
+  const nodeDef = objectInfo?.[nodeClass];
+  const fieldDef = nodeDef?.input?.required?.[inputField] ?? nodeDef?.input?.optional?.[inputField];
+  if (!Array.isArray(fieldDef)) return [];
+  let rawOptions = null;
+  if (Array.isArray(fieldDef[0])) {
+    rawOptions = fieldDef[0];
+  } else if (fieldDef[0] === "COMBO" && Array.isArray(fieldDef[1]?.options)) {
+    rawOptions = fieldDef[1].options;
+  }
+  if (!rawOptions) return [];
+  return rawOptions.map((v) => String(v ?? "").trim()).filter((v) => Boolean(v) && v !== "None");
+}
+async function computeModelHashesIfFeasible(filePath, size) {
+  if (size > 350 * 1024 * 1024) {
+    return { sha256: null, autov2: null };
+  }
+  try {
+    const data = await fs11.promises.readFile(filePath);
+    const hex = crypto4.createHash("sha256").update(data).digest("hex");
+    return { sha256: hex, autov2: hex.slice(0, 10) };
+  } catch {
+    return { sha256: null, autov2: null };
+  }
+}
+function syncModelInventory() {
+  if (inFlightModelSync) {
+    queuedModelSync = true;
+    return inFlightModelSync;
+  }
+  const run = (async () => {
+    try {
+      let result = await runSyncModelInventoryOnce();
+      while (queuedModelSync) {
+        queuedModelSync = false;
+        result = await runSyncModelInventoryOnce();
+      }
+      return result;
+    } finally {
+      inFlightModelSync = null;
+    }
+  })();
+  inFlightModelSync = run;
+  return run;
+}
+async function runSyncModelInventoryOnce() {
+  const walkModelRoot = async (rootDir, defaultType, includeSubfolderRelPath) => {
+    const found = /* @__PURE__ */ new Map();
+    if (!rootDir) return found;
+    const entries = await walkDirectoryFilesAsync(rootDir, {
+      extensions: MODEL_EXTS,
+      includeStat: true,
+      minSizeBytes: 1,
+      initialModelType: defaultType,
+      modelTypeByDirName: MODEL_DIR_TYPE_MAP
+    });
+    for (const entry of entries) {
+      const key = entry.filename.toLowerCase();
+      if (!found.has(key)) {
+        found.set(key, {
+          fullPath: entry.fullPath,
+          filename: entry.filename,
+          relativeToCategory: includeSubfolderRelPath ? entry.relativeToCategory || entry.filename : entry.filename,
+          modelType: entry.modelType,
+          size: entry.size
+        });
+      }
+    }
+    return found;
+  };
+  const downloadsDirResolved = path12.resolve(appConfig.downloadsDir || "");
+  const comfyDirResolved = path12.resolve(appConfig.comfyuiModelsDir || "");
+  const dirsOverlap = Boolean(downloadsDirResolved && comfyDirResolved) && (downloadsDirResolved === comfyDirResolved || downloadsDirResolved.startsWith(comfyDirResolved + path12.sep));
+  const [comfyModelsDirExists, downloadsDirExists, comfyDiskMap, downloadsDiskMap] = await Promise.all([
+    pathExistsAsync(appConfig.comfyuiModelsDir),
+    pathExistsAsync(appConfig.downloadsDir),
+    walkModelRoot(appConfig.comfyuiModelsDir, "other", true),
+    dirsOverlap ? Promise.resolve(/* @__PURE__ */ new Map()) : walkModelRoot(appConfig.downloadsDir, "lora", false)
+  ]);
+  let comfyApiOnline = false;
+  const comfyApiMap = /* @__PURE__ */ new Map();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3e3);
+    const res = await fetch(`${appConfig.comfyuiUrl}/object_info`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      comfyApiOnline = true;
+      const objInfo = await res.json();
+      const extractList = (nodeName, inputKey, mType) => {
+        const list = extractComfyObjectInfoChoices(objInfo, nodeName, inputKey);
+        for (const rawEntry of list) {
+          const normalizedRaw = rawEntry.replace(/\\/g, "/").trim();
+          const filename = normalizedRaw.split("/").pop() || normalizedRaw;
+          const key = filename.toLowerCase();
+          if (!comfyApiMap.has(key)) {
+            comfyApiMap.set(key, { filename, rawName: normalizedRaw, modelType: mType });
+          }
+        }
+      };
+      extractList("CheckpointLoaderSimple", "ckpt_name", "checkpoint");
+      extractList("LoraLoader", "lora_name", "lora");
+      extractList("VAELoader", "vae_name", "vae");
+      extractList("ControlNetLoader", "control_net_name", "controlnet");
+      extractList("UpscaleModelLoader", "model_name", "upscaler");
+      extractList("CLIPLoader", "clip_name", "clip");
+      extractList("DualCLIPLoader", "clip_name1", "clip");
+      extractList("DualCLIPLoader", "clip_name2", "clip");
+      extractList("CLIPLoaderGGUF", "clip_name", "clip");
+      extractList("UNETLoader", "unet_name", "diffusion");
+      extractList("UnetLoaderGGUF", "unet_name", "diffusion");
+    }
+  } catch {
+  }
+  const allSeenKeys = /* @__PURE__ */ new Set([
+    ...comfyDiskMap.keys(),
+    ...downloadsDiskMap.keys(),
+    ...comfyApiMap.keys()
+  ]);
+  const verifiedInstalledKeys = /* @__PURE__ */ new Set();
+  const existingByFilename = /* @__PURE__ */ new Map();
+  let existingInstalledCount = 0;
+  for (const row of db.prepare(
+    `SELECT id, filename, file_path, file_size, sha256_hash, autov2_hash,
+              is_installed, comfyui_path, download_file_path
+       FROM models`
+  ).all()) {
+    existingByFilename.set(String(row.filename).toLowerCase(), row);
+    if (row.is_installed) existingInstalledCount += 1;
+  }
+  let inventoryChanged = false;
+  for (const key of allSeenKeys) {
+    const comfyDisk = comfyDiskMap.get(key) || null;
+    const dlDisk = downloadsDiskMap.get(key) || null;
+    const apiEntry = comfyApiMap.get(key) || null;
+    const hasCompleteComfyDiskCopy = Boolean(
+      comfyDisk && (!dlDisk || comfyDisk.size === dlDisk.size)
+    );
+    const isComfyAvailable = Boolean(apiEntry || hasCompleteComfyDiskCopy);
+    const primaryDisk = comfyDisk || dlDisk;
+    const canonicalFilename = apiEntry?.filename || primaryDisk?.filename || key;
+    const resolvedType = apiEntry?.modelType || (comfyDisk && comfyDisk.modelType !== "other" ? comfyDisk.modelType : null) || dlDisk?.modelType || "other";
+    const resolvedPath = comfyDisk?.fullPath || dlDisk?.fullPath || null;
+    const resolvedSize = comfyDisk?.size ?? dlDisk?.size ?? null;
+    const comfyuiPath = isComfyAvailable ? apiEntry?.rawName || comfyDisk?.relativeToCategory || canonicalFilename : null;
+    const downloadFilePath = dlDisk?.fullPath || null;
+    const existing = existingByFilename.get(key);
+    let sha256 = existing?.sha256_hash || null;
+    let autov2 = existing?.autov2_hash || null;
+    if (primaryDisk && (!sha256 || existing?.file_size !== primaryDisk.size)) {
+      const computed = await computeModelHashesIfFeasible(primaryDisk.fullPath, primaryDisk.size);
+      sha256 = computed.sha256;
+      autov2 = computed.autov2;
+    }
+    const sourceType = apiEntry && !comfyDisk && !dlDisk ? "comfyui_api" : "filesystem";
+    const installedFlag = isComfyAvailable ? 1 : 0;
+    if (isComfyAvailable) {
+      verifiedInstalledKeys.add(key);
+    }
+    const nextFilePath = resolvedPath ?? existing?.file_path ?? null;
+    const nextFileSize = resolvedSize ?? existing?.file_size ?? null;
+    if (!existing || Boolean(existing.is_installed) !== Boolean(installedFlag) || (existing.comfyui_path || null) !== comfyuiPath || (existing.download_file_path || null) !== downloadFilePath || (existing.file_path || null) !== nextFilePath || (existing.file_size ?? null) !== nextFileSize) {
+      inventoryChanged = true;
+    }
+    db.prepare(
+      `INSERT INTO models
+        (name, filename, model_type, file_path, file_size, sha256_hash, autov2_hash, is_installed, source_type, comfyui_path, download_file_path, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(filename) DO UPDATE SET
+         model_type = CASE WHEN excluded.model_type != 'other' THEN excluded.model_type ELSE models.model_type END,
+         file_path = COALESCE(excluded.file_path, models.file_path),
+         file_size = COALESCE(excluded.file_size, models.file_size),
+         sha256_hash = COALESCE(excluded.sha256_hash, models.sha256_hash),
+         autov2_hash = COALESCE(excluded.autov2_hash, models.autov2_hash),
+         is_installed = excluded.is_installed,
+         source_type = CASE WHEN excluded.source_type = 'filesystem' THEN 'filesystem' ELSE models.source_type END,
+         comfyui_path = excluded.comfyui_path,
+         download_file_path = excluded.download_file_path,
+         last_seen_at = datetime('now')`
+    ).run(
+      canonicalFilename.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, ""),
+      canonicalFilename,
+      resolvedType,
+      resolvedPath,
+      resolvedSize,
+      sha256,
+      autov2,
+      installedFlag,
+      sourceType,
+      comfyuiPath,
+      downloadFilePath
+    );
+  }
+  const hasAuthoritativeUninstallSource = comfyApiOnline || comfyModelsDirExists && comfyDiskMap.size > 0;
+  if (hasAuthoritativeUninstallSource) {
+    for (const [key, existing] of existingByFilename.entries()) {
+      if (!verifiedInstalledKeys.has(key)) {
+        const dlEntry = downloadsDiskMap.get(key) || null;
+        const nextDlPath = dlEntry?.fullPath || null;
+        if (Boolean(existing.is_installed) || existing.comfyui_path !== null || (existing.download_file_path || null) !== nextDlPath) {
+          inventoryChanged = true;
+          db.prepare(
+            `UPDATE models
+             SET is_installed = 0,
+                 comfyui_path = NULL,
+                 download_file_path = ?
+             WHERE LOWER(filename) = ?`
+          ).run(nextDlPath, key);
+        }
+      }
+    }
+  } else {
+    if (existingInstalledCount > 0 && comfyModelsDirExists && comfyDiskMap.size === 0) {
+      logger.warn(
+        "ModelSync",
+        `COMFYUI_MODELS_DIR (${appConfig.comfyuiModelsDir}) returned 0 files while ComfyUI is offline; preserving ${existingInstalledCount} existing installed model(s)`
+      );
+    }
+    if (downloadsDirExists) {
+      for (const [key, existing] of existingByFilename.entries()) {
+        const dlEntry = downloadsDiskMap.get(key) || null;
+        const nextDlPath = dlEntry?.fullPath || null;
+        if ((existing.download_file_path || null) !== nextDlPath) {
+          inventoryChanged = true;
+          db.prepare(`UPDATE models SET download_file_path = ? WHERE LOWER(filename) = ?`).run(
+            nextDlPath,
+            key
+          );
+        }
+      }
+    }
+  }
+  if (inventoryChanged || !hasCompletedInitialDependencySync) {
+    hasCompletedInitialDependencySync = true;
+    const allImgIds = db.prepare("SELECT id FROM images WHERE is_missing = 0").all();
+    for (const row of allImgIds) {
+      recomputeImageDependencyStatus(row.id);
+    }
+    invalidateInstalledModelsCache();
+    invalidateStorageUsageStatsCache();
+    if (inventoryChanged) {
+      notifyWorkspaceDataChanged();
+    }
+  }
+  return listModelInventory();
+}
+function listModelInventory(options) {
+  const compact = Boolean(options?.compact);
+  return getOrBuildStampedCatalog(compact ? "models:compact" : "models:full", () => {
+    if (compact) {
+      const rows2 = db.prepare(
+        `
+          SELECT
+            id, name, filename, model_type, lora_category, file_path, file_size,
+            sha256_hash, autov2_hash, is_installed, comfyui_path, download_file_path,
+            is_hidden, source_type, download_url, civitai_id, civitai_version_id,
+            civitai_url, base_model, recommended_weight, preview_images_json,
+            civitai_fetched_at, hf_repo_id, user_notes, nickname, mention_enabled,
+            llm_description, last_seen_at, civitai_creator_username,
+            is_own_civitai_upload, civitai_stats_synced_at
+          FROM models
+          ORDER BY is_installed DESC, filename COLLATE NOCASE ASC
+        `
+      ).all();
+      return rows2.map((r) => {
+        const isInstalled = Boolean(r.is_installed);
+        const downloadFilePath = r.download_file_path || null;
+        return {
+          id: r.id,
+          name: r.name,
+          filename: r.filename,
+          modelType: r.model_type,
+          loraCategory: r.lora_category || "unclassified",
+          filePath: r.file_path || null,
+          fileSize: r.file_size ?? null,
+          sha256Hash: r.sha256_hash || null,
+          autov2Hash: r.autov2_hash || null,
+          isInstalled,
+          isDownloadedPendingImport: Boolean(!isInstalled && downloadFilePath),
+          comfyuiPath: r.comfyui_path || null,
+          downloadFilePath,
+          isHidden: Boolean(r.is_hidden),
+          sourceType: r.source_type,
+          downloadUrl: r.download_url || null,
+          civitaiId: r.civitai_id || null,
+          civitaiVersionId: r.civitai_version_id || null,
+          civitaiUrl: r.civitai_url || null,
+          baseModel: r.base_model || null,
+          recommendedWeight: r.recommended_weight !== null && r.recommended_weight !== void 0 ? Number(r.recommended_weight) : null,
+          civitaiDescription: null,
+          previewImages: parsePreviewImagesJson(r.preview_images_json, r.id).slice(0, 1),
+          civitaiFetchedAt: r.civitai_fetched_at || null,
+          hfRepoId: r.hf_repo_id || null,
+          userNotes: r.user_notes || null,
+          nickname: r.nickname || null,
+          mentionEnabled: Boolean(r.mention_enabled),
+          llmDescription: r.llm_description || null,
+          averageRating: 0,
+          lastSeenAt: r.last_seen_at,
+          dependentImageCount: 0,
+          dependentWorkflowCount: 0,
+          civitaiCreatorUsername: r.civitai_creator_username || null,
+          isOwnCivitaiUpload: Boolean(r.is_own_civitai_upload),
+          civitaiStats: null,
+          civitaiComments: [],
+          civitaiStatsSyncedAt: r.civitai_stats_synced_at || null
+        };
+      });
+    }
+    const rows = db.prepare(
+      `
+        SELECT
+          m.*,
+          COUNT(DISTINCT i.id) AS dependentImageCount,
+          COUNT(DISTINCT iw.workflow_id) AS dependentWorkflowCount,
+          AVG(CASE WHEN rt.rating > 0 THEN rt.rating ELSE NULL END) AS avgRating
+        FROM models m
+        LEFT JOIN image_models im ON LOWER(im.model_name) = LOWER(m.filename)
+        LEFT JOIN images i ON i.id = im.image_id AND i.is_missing = 0
+        LEFT JOIN ratings rt ON rt.content_hash = i.content_hash
+        LEFT JOIN image_workflows iw ON iw.image_id = i.id
+        GROUP BY m.id
+        ORDER BY m.is_installed DESC, dependentImageCount DESC, m.filename COLLATE NOCASE ASC
+      `
+    ).all();
+    return rows.map((r) => {
+      const isInstalled = Boolean(r.is_installed);
+      const downloadFilePath = r.download_file_path || null;
+      return {
+        id: r.id,
+        name: r.name,
+        filename: r.filename,
+        modelType: r.model_type,
+        loraCategory: r.lora_category || "unclassified",
+        filePath: r.file_path || null,
+        fileSize: r.file_size ?? null,
+        sha256Hash: r.sha256_hash || null,
+        autov2Hash: r.autov2_hash || null,
+        isInstalled,
+        isDownloadedPendingImport: Boolean(!isInstalled && downloadFilePath),
+        comfyuiPath: r.comfyui_path || null,
+        downloadFilePath,
+        isHidden: Boolean(r.is_hidden),
+        sourceType: r.source_type,
+        downloadUrl: r.download_url || null,
+        civitaiId: r.civitai_id || null,
+        civitaiVersionId: r.civitai_version_id || null,
+        civitaiUrl: r.civitai_url || null,
+        baseModel: r.base_model || null,
+        recommendedWeight: r.recommended_weight !== null && r.recommended_weight !== void 0 ? Number(r.recommended_weight) : null,
+        civitaiDescription: r.civitai_description || null,
+        previewImages: parsePreviewImagesJson(r.preview_images_json, r.id),
+        civitaiFetchedAt: r.civitai_fetched_at || null,
+        hfRepoId: r.hf_repo_id || null,
+        userNotes: r.user_notes || null,
+        nickname: r.nickname || null,
+        mentionEnabled: Boolean(r.mention_enabled),
+        llmDescription: r.llm_description || null,
+        averageRating: Number(r.avgRating ? Number(r.avgRating).toFixed(2) : 0),
+        lastSeenAt: r.last_seen_at,
+        dependentImageCount: Number(r.dependentImageCount || 0),
+        dependentWorkflowCount: Number(r.dependentWorkflowCount || 0),
+        civitaiCreatorUsername: r.civitai_creator_username || null,
+        isOwnCivitaiUpload: Boolean(r.is_own_civitai_upload),
+        civitaiStats: parseCivitaiStatsJson(r.civitai_stats_json),
+        civitaiComments: parseCivitaiCommentsJson(r.civitai_comments_json),
+        civitaiStatsSyncedAt: r.civitai_stats_synced_at || null
+      };
+    });
+  });
+}
+function updateLoraVisibility(loraName, isHidden) {
+  const cleanName = loraName.trim();
+  const hiddenFlag = isHidden ? 1 : 0;
+  db.prepare(
+    `INSERT INTO models (name, filename, model_type, lora_category, is_hidden)
+     VALUES (?, ?, 'lora', 'unclassified', ?)
+     ON CONFLICT(filename) DO UPDATE SET
+       is_hidden = excluded.is_hidden`
+  ).run(cleanName.replace(/\.(safetensors|pt|ckpt)$/i, ""), cleanName, hiddenFlag);
+  invalidateInstalledModelsCache();
+}
+function updateLoraMentionConfig(input) {
+  const {
+    loraName,
+    name,
+    mentionEnabled,
+    nickname,
+    defaultModelStrength,
+    defaultClipStrength,
+    triggerWord,
+    llmDescription
+  } = input;
+  const existingRow = db.prepare(
+    `SELECT id, name, filename, nickname, mention_enabled, default_model_strength, default_clip_strength, trigger_word, llm_description
+       FROM models WHERE LOWER(filename) = LOWER(?)`
+  ).get(loraName);
+  let nextName = existingRow?.name ?? loraName.replace(/\.(safetensors|pt|ckpt)$/i, "");
+  if (name !== void 0) {
+    const cleanName = typeof name === "string" ? name.trim() : "";
+    if (!cleanName) {
+      throw new Error("Model name cannot be empty");
+    }
+    nextName = cleanName;
+  }
+  const cleanNick = nickname !== void 0 ? typeof nickname === "string" ? nickname.trim().replace(/^@+/, "").toLowerCase() || null : null : existingRow?.nickname ?? null;
+  if (cleanNick) {
+    const existing = db.prepare(
+      `SELECT filename FROM models WHERE LOWER(nickname) = ? AND LOWER(filename) != LOWER(?)`
+    ).get(cleanNick, loraName);
+    if (existing) {
+      throw new Error(`Nickname "@${cleanNick}" is already assigned to ${existing.filename}`);
+    }
+  }
+  const cleanTriggerWord = triggerWord !== void 0 ? typeof triggerWord === "string" ? triggerWord.trim() || null : null : existingRow?.trigger_word ?? null;
+  const cleanLlmDescription = llmDescription !== void 0 ? typeof llmDescription === "string" ? llmDescription.trim() || null : null : existingRow?.llm_description ?? null;
+  const cleanModelStr = defaultModelStrength !== void 0 && !Number.isNaN(Number(defaultModelStrength)) ? Math.max(-10, Math.min(10, Number(defaultModelStrength))) : existingRow?.default_model_strength ?? 1;
+  const cleanClipStr = defaultClipStrength !== void 0 && !Number.isNaN(Number(defaultClipStrength)) ? Math.max(-10, Math.min(10, Number(defaultClipStrength))) : existingRow?.default_clip_strength ?? 1;
+  const isMention = mentionEnabled !== void 0 ? mentionEnabled ? 1 : 0 : existingRow?.mention_enabled ?? 0;
+  if (existingRow) {
+    db.prepare(
+      `UPDATE models
+       SET name = ?,
+           nickname = ?,
+           mention_enabled = ?,
+           default_model_strength = ?,
+           default_clip_strength = ?,
+           trigger_word = ?,
+           llm_description = ?
+       WHERE id = ?`
+    ).run(
+      nextName,
+      cleanNick,
+      isMention,
+      cleanModelStr,
+      cleanClipStr,
+      cleanTriggerWord,
+      cleanLlmDescription,
+      existingRow.id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO models (name, filename, model_type, lora_category, nickname, mention_enabled, default_model_strength, default_clip_strength, trigger_word, llm_description)
+       VALUES (?, ?, 'lora', 'unclassified', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      nextName,
+      loraName,
+      cleanNick,
+      isMention,
+      cleanModelStr,
+      cleanClipStr,
+      cleanTriggerWord,
+      cleanLlmDescription
+    );
+  }
+  invalidateInstalledModelsCache();
+}
+function updateModelVisibility(modelId, isHidden) {
+  const result = db.prepare(`UPDATE models SET is_hidden = ? WHERE id = ?`).run(isHidden ? 1 : 0, modelId);
+  if (result.changes === 0) {
+    throw new Error(`Model #${modelId} not found`);
+  }
+  invalidateInstalledModelsCache();
+}
+function updateModelConfig(modelId, input) {
+  const existingRow = db.prepare(
+    `SELECT id, name, filename, nickname, mention_enabled, llm_description, user_notes
+       FROM models WHERE id = ?`
+  ).get(modelId);
+  if (!existingRow) {
+    throw new Error(`Model #${modelId} not found`);
+  }
+  let nextName = existingRow.name;
+  if (input.name !== void 0) {
+    const cleanName = typeof input.name === "string" ? input.name.trim() : "";
+    if (!cleanName) {
+      throw new Error("Model name cannot be empty");
+    }
+    nextName = cleanName;
+  }
+  const cleanNick = input.nickname !== void 0 ? typeof input.nickname === "string" ? input.nickname.trim().replace(/^@+/, "").toLowerCase() || null : null : existingRow.nickname ?? null;
+  if (cleanNick) {
+    const conflict = db.prepare(`SELECT filename FROM models WHERE LOWER(nickname) = ? AND id != ?`).get(cleanNick, modelId);
+    if (conflict) {
+      throw new Error(`Nickname "@${cleanNick}" is already assigned to ${conflict.filename}`);
+    }
+  }
+  const isMention = input.mentionEnabled !== void 0 ? input.mentionEnabled ? 1 : 0 : existingRow.mention_enabled ?? 0;
+  const cleanDetails = input.llmDescription !== void 0 ? typeof input.llmDescription === "string" ? input.llmDescription.trim() || null : null : existingRow.llm_description ?? null;
+  const cleanUserNotes = input.userNotes !== void 0 ? typeof input.userNotes === "string" ? input.userNotes.trim() || null : null : existingRow.user_notes ?? null;
+  db.prepare(
+    `UPDATE models
+     SET name = ?,
+         nickname = ?,
+         mention_enabled = ?,
+         llm_description = ?,
+         user_notes = ?
+     WHERE id = ?`
+  ).run(nextName, cleanNick, isMention, cleanDetails, cleanUserNotes, modelId);
+  invalidateInstalledModelsCache();
+}
+var inFlightModelSync, queuedModelSync, hasCompletedInitialDependencySync;
+var init_modelInventoryService = __esm({
+  "src/server/services/modelInventoryService.ts"() {
+    init_db();
+    init_config();
+    init_logger();
+    init_fsWalkService();
+    init_scannerService();
+    init_civitaiHttpAndParse();
+    init_civitaiModelStatsHelper();
+    init_civitaiModelEnrichmentService();
+    init_storageStatsService();
+    init_liveMonitorState();
+    init_stampedCatalogCache();
+    inFlightModelSync = null;
+    queuedModelSync = false;
+    hasCompletedInitialDependencySync = false;
+  }
+});
+
+// src/server/services/liveMonitor/jobCancelService.ts
+function collectComfyQueuePromptStates(queueData) {
+  const running = /* @__PURE__ */ new Set();
+  const pending = /* @__PURE__ */ new Set();
+  const extract = (list, target) => {
+    if (!Array.isArray(list)) return;
+    for (const entry of list) {
+      if (Array.isArray(entry) && typeof entry[1] === "string" && entry[1].trim()) {
+        target.add(entry[1].trim());
+      }
+    }
+  };
+  extract(queueData?.queue_running, running);
+  extract(queueData?.queue_pending, pending);
+  return { running, pending };
+}
+async function fetchComfyJsonWithTimeout(url, init, timeoutMs = 2500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function cancelComfyUiJob(input) {
+  const itemId = typeof input.itemId === "number" && Number.isFinite(input.itemId) ? input.itemId : null;
+  const batchId = typeof input.batchId === "number" && Number.isFinite(input.batchId) ? input.batchId : null;
+  const incomingPromptId = typeof input.comfyuiPromptId === "string" && input.comfyuiPromptId.trim() ? input.comfyuiPromptId.trim() : null;
+  const targetPromptIds = /* @__PURE__ */ new Set();
+  if (incomingPromptId) targetPromptIds.add(incomingPromptId);
+  let kind = "queue_item";
+  let cancelledItems = 0;
+  let resolvedBatchId = batchId !== null && batchId > 0 && batchId < 1e6 ? batchId : null;
+  if (resolvedBatchId === null && itemId !== null && itemId > 0 && itemId < 1e6) {
+    const itemRow = db.prepare("SELECT batch_id FROM generation_items WHERE id = ?").get(itemId);
+    if (itemRow?.batch_id) resolvedBatchId = Number(itemRow.batch_id);
+  }
+  if (resolvedBatchId === null && incomingPromptId) {
+    const byPid = db.prepare("SELECT batch_id FROM generation_items WHERE comfyui_prompt_id = ? LIMIT 1").get(incomingPromptId);
+    if (byPid?.batch_id) resolvedBatchId = Number(byPid.batch_id);
+  }
+  if (resolvedBatchId !== null) {
+    const activeBatchRows = db.prepare(
+      `SELECT id, comfyui_prompt_id FROM generation_items
+         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
+    ).all(resolvedBatchId);
+    for (const row of activeBatchRows) {
+      if (row.comfyui_prompt_id?.trim()) {
+        targetPromptIds.add(row.comfyui_prompt_id.trim());
+      }
+    }
+    const upd = db.prepare(
+      `UPDATE generation_items
+         SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
+         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
+    ).run(resolvedBatchId);
+    if (upd.changes > 0) {
+      kind = "batch";
+      cancelledItems += upd.changes;
+    }
+  }
+  let reproJobId = itemId !== null && itemId >= 1e6 && itemId < 2e6 ? itemId - 1e6 : null;
+  if (reproJobId === null && incomingPromptId) {
+    const byPid = db.prepare(
+      `SELECT id FROM reproduction_jobs
+         WHERE comfyui_prompt_id = ? AND status IN ('queued', 'running') LIMIT 1`
+    ).get(incomingPromptId);
+    if (byPid?.id) reproJobId = Number(byPid.id);
+  }
+  if (reproJobId !== null && reproJobId > 0) {
+    const reproRow = db.prepare("SELECT comfyui_prompt_id FROM reproduction_jobs WHERE id = ?").get(reproJobId);
+    if (reproRow?.comfyui_prompt_id?.trim()) {
+      targetPromptIds.add(reproRow.comfyui_prompt_id.trim());
+    }
+    const upd = db.prepare(
+      `UPDATE reproduction_jobs
+         SET status = 'cancelled', execution_error = 'Cancelled by user', completed_at = datetime('now')
+         WHERE id = ? AND status IN ('queued', 'running')`
+    ).run(reproJobId);
+    if (upd.changes > 0) {
+      kind = "reproduction";
+      cancelledItems += upd.changes;
+    }
+  }
+  const promptList = Array.from(targetPromptIds);
+  if (promptList.length === 0 && cancelledItems === 0) {
+    throw new Error("No active generation job found to cancel.");
+  }
+  markPromptsCancelled(promptList, resolvedBatchId);
+  const baseUrl = appConfig.comfyuiUrl.replace(/\/+$/, "");
+  const runningTargets = /* @__PURE__ */ new Set();
+  for (const pid of promptList) {
+    if (liveMonitorState.runningPromptIds.has(pid) || liveMonitorState.activePromptId === pid) {
+      runningTargets.add(pid);
+    }
+  }
+  if (promptList.length > 0) {
+    const queueRes = await fetchComfyJsonWithTimeout(`${baseUrl}/queue`);
+    if (queueRes?.ok) {
+      try {
+        const queueData = await queueRes.json();
+        const liveQueue = collectComfyQueuePromptStates(queueData);
+        for (const pid of promptList) {
+          if (liveQueue.running.has(pid)) runningTargets.add(pid);
+        }
+      } catch {
+      }
+    }
+    await fetchComfyJsonWithTimeout(`${baseUrl}/queue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delete: promptList })
+    });
+    if (runningTargets.size > 0) {
+      const activeTarget = Array.from(runningTargets)[0];
+      await fetchComfyJsonWithTimeout(`${baseUrl}/interrupt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt_id: activeTarget })
+      });
+    }
+  }
+  invalidateComfyQueueCache();
+  notifyWorkspaceDataChanged();
+  logger.info(
+    "ComfyUI",
+    `Cancelled ${kind} (batch=${resolvedBatchId ?? "none"}, items=${cancelledItems}, prompts=${promptList.length}, interrupted=${runningTargets.size > 0})`
+  );
+  return {
+    ok: true,
+    kind,
+    cancelledItems,
+    cancelledPrompts: promptList,
+    interrupted: runningTargets.size > 0
+  };
+}
+var init_jobCancelService = __esm({
+  "src/server/services/liveMonitor/jobCancelService.ts"() {
+    init_config();
+    init_db();
+    init_logger();
+    init_liveMonitorState();
+  }
+});
+
+// src/server/services/liveMonitor/promptGraphUtils.ts
+function extractPromptId(entry) {
+  if (Array.isArray(entry) && typeof entry[1] === "string") {
+    return entry[1];
+  }
+  if (entry && typeof entry === "object" && typeof entry.prompt_id === "string") {
+    return entry.prompt_id;
+  }
+  return null;
+}
+function toIsoUtc(raw) {
+  const s = (raw || "").trim();
+  if (!s) return (/* @__PURE__ */ new Date()).toISOString();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
+    return `${s.replace(" ", "T")}Z`;
+  }
+  return s;
+}
+function parseLoraNamesJson(rawJson) {
+  if (!rawJson) return void 0;
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const cleaned = parsed.map((n) => String(n || "").trim()).filter(Boolean);
+      return cleaned.length > 0 ? cleaned : void 0;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function extractMetadataFromPromptGraph(graph) {
+  let prompt = "";
+  let width = 1024;
+  let height = 1536;
+  let checkpointName = null;
+  let loraCount = 0;
+  const loraNames = [];
+  if (graph && typeof graph === "object" && !Array.isArray(graph)) {
+    for (const node of Object.values(graph)) {
+      if (!node || typeof node !== "object") continue;
+      const ct = String(node.class_type || "");
+      const ctLower = ct.toLowerCase();
+      const inputs = node.inputs || {};
+      if (typeof inputs.width === "number" && inputs.width >= 64) {
+        width = Math.round(inputs.width);
+      }
+      if (typeof inputs.height === "number" && inputs.height >= 64) {
+        height = Math.round(inputs.height);
+      }
+      for (const ckptKey of ["ckpt_name", "unet_name", "model_name", "diffusion_model"]) {
+        if (!checkpointName && typeof inputs[ckptKey] === "string" && inputs[ckptKey].trim()) {
+          checkpointName = inputs[ckptKey].trim().replace(/\\/g, "/").split("/").pop() || inputs[ckptKey].trim();
+        }
+      }
+      if (ctLower.includes("lora")) {
+        if (typeof inputs.lora_name === "string" && inputs.lora_name !== "None" && inputs.lora_name.trim()) {
+          loraCount++;
+          loraNames.push(inputs.lora_name.trim());
+        }
+        for (const [k, v] of Object.entries(inputs)) {
+          if (k.startsWith("lora_") && v && typeof v === "object" && v.on && v.lora) {
+            loraCount++;
+            loraNames.push(String(v.lora).trim());
+          }
+        }
+      }
+      const titleLower = String(node._meta?.title || "").toLowerCase();
+      if (!titleLower.includes("negative")) {
+        for (const textKey of ["text", "value", "prompt", "positive", "string", "text_g"]) {
+          const val = inputs[textKey];
+          if (typeof val === "string" && val.trim().length > prompt.length) {
+            prompt = val.trim();
+          }
+        }
+      }
+    }
+  }
+  return { prompt, width, height, checkpointName, loraCount, loraNames };
+}
+var init_promptGraphUtils = __esm({
+  "src/server/services/liveMonitor/promptGraphUtils.ts"() {
+  }
+});
+
+// src/server/services/liveMonitor/seriesTargetResolver.ts
+function resolveSeriesTargetForJob(explicitSeriesId, branchFromImageId, outputImageId = null, isUpscale = false) {
+  let targetSeriesId = explicitSeriesId && explicitSeriesId > 0 ? Number(explicitSeriesId) : null;
+  const sourceId = branchFromImageId && branchFromImageId > 0 ? Number(branchFromImageId) : null;
+  if (!targetSeriesId && !sourceId) {
+    return { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
+  }
+  if (!targetSeriesId && sourceId) {
+    const candidate = db.prepare(
+      `SELECT isi.series_id,
+                (SELECT MAX(step_order) FROM image_series_items WHERE series_id = isi.series_id) AS max_step
+         FROM image_series_items isi
+         WHERE isi.image_id = ?
+         ORDER BY (isi.step_order = max_step) DESC, isi.series_id DESC
+         LIMIT 1`
+    ).get(sourceId);
+    if (candidate) {
+      targetSeriesId = candidate.series_id;
+    }
+  }
+  if (targetSeriesId) {
+    if (isUpscale) {
+      return {
+        targetSeriesId,
+        targetImageId: sourceId,
+        isBranchSplit: false
+      };
+    }
+    const existingItems = db.prepare(`SELECT image_id FROM image_series_items WHERE series_id = ? ORDER BY step_order ASC`).all(targetSeriesId).filter((it) => !outputImageId || it.image_id !== Number(outputImageId));
+    if (existingItems.length > 0) {
+      const branchIdx = sourceId ? existingItems.findIndex((it) => it.image_id === sourceId) : existingItems.length - 1;
+      const isMiddleBranch = branchIdx >= 0 && branchIdx < existingItems.length - 1;
+      if (isMiddleBranch) {
+        return {
+          targetSeriesId: null,
+          targetImageId: sourceId,
+          isBranchSplit: true
+        };
+      }
+      return {
+        targetSeriesId,
+        targetImageId: sourceId,
+        isBranchSplit: false
+      };
+    }
+  }
+  return {
+    targetSeriesId: null,
+    targetImageId: sourceId,
+    isBranchSplit: false
+  };
+}
+var init_seriesTargetResolver = __esm({
+  "src/server/services/liveMonitor/seriesTargetResolver.ts"() {
+    init_db();
+  }
+});
+
+// src/server/services/liveMonitor/ghostCardAggregator.ts
+function isStaleOrphanedGhostRow(status, hasOutput, pid, ageSeconds, hasActiveSiblingInBatch = false) {
+  if (status === "completed" || hasOutput) return false;
+  if (isPromptActiveOrFinishedInComfy(pid) || isPromptRecentlySubmitted(pid)) return false;
+  if (pid) {
+    if (liveMonitorState.online && liveMonitorState.lastQueueFetchMs > 0 && ageSeconds > 20) {
+      return true;
+    }
+    return ageSeconds > 45 && liveMonitorState.runningCount === 0 && liveMonitorState.queuedCount === 0;
+  }
+  if (hasActiveSiblingInBatch) return false;
+  if (ageSeconds > 180) return true;
+  return ageSeconds > 45 && liveMonitorState.runningCount === 0 && liveMonitorState.queuedCount === 0;
+}
+function collectGenerationBatchGhosts(seenPromptIds) {
+  const rows = db.prepare(
+    `
+      SELECT
+        gi.id AS item_id,
+        gi.batch_id,
+        gi.item_index,
+        gi.prompt,
+        gi.comfyui_prompt_id,
+        gi.status,
+        gi.output_image_id,
+        gi.created_at,
+        gi.completed_at,
+        (strftime('%s', 'now') - strftime('%s', gi.created_at)) AS age_seconds,
+        gb.total_count,
+        gb.width,
+        gb.height,
+        gb.checkpoint_name,
+        gb.lora_count,
+        gb.lora_names_json,
+        gb.character_id,
+        gb.character_ids_json,
+        gb.series_id,
+        gb.branch_from_image_id,
+        c.name AS character_name,
+        w.name AS workflow_name
+      FROM generation_items gi
+      JOIN generation_batches gb ON gb.id = gi.batch_id
+      LEFT JOIN characters c ON c.id = gb.character_id
+      LEFT JOIN workflows w ON w.id = gb.workflow_id
+      WHERE
+        (
+          gi.status IN ('pending', 'submitted')
+          AND gi.created_at >= datetime('now', '-30 minutes')
+        )
+        OR (
+          gi.status = 'completed'
+          AND gi.completed_at >= datetime('now', '-25 seconds')
+        )
+      ORDER BY gi.batch_id DESC, gi.item_index ASC
+    `
+  ).all();
+  const activeComfyBatchIds = /* @__PURE__ */ new Set();
+  for (const r of rows) {
+    const pid = r.comfyui_prompt_id || null;
+    if (isPromptActiveOrFinishedInComfy(pid) || isPromptRecentlySubmitted(pid)) {
+      activeComfyBatchIds.add(Number(r.batch_id));
+    }
+  }
+  const validRowsByBatch = /* @__PURE__ */ new Map();
+  const validSubmittedRows = [];
+  for (const r of rows) {
+    const bid = Number(r.batch_id);
+    if (isBatchCancelled(bid)) continue;
+    const pid = r.comfyui_prompt_id || null;
+    if (isStaleOrphanedGhostRow(
+      r.status,
+      Boolean(r.output_image_id),
+      pid,
+      Number(r.age_seconds ?? 0),
+      activeComfyBatchIds.has(bid)
+    )) {
+      continue;
+    }
+    if (pid) seenPromptIds.add(pid);
+    if (r.status === "submitted" && !r.output_image_id) {
+      validSubmittedRows.push(r);
+    }
+    const list = validRowsByBatch.get(bid);
+    if (list) list.push(r);
+    else validRowsByBatch.set(bid, [r]);
+  }
+  const oldestSubmittedItemId = validSubmittedRows.length > 0 ? [...validSubmittedRows].sort(
+    (a, b) => a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
+  )[0].item_id : null;
+  const finishedCountByBatch = /* @__PURE__ */ new Map();
+  const cancelledBatchSet = /* @__PURE__ */ new Set();
+  if (validRowsByBatch.size > 0) {
+    const batchIds = Array.from(validRowsByBatch.keys());
+    const placeholders = batchIds.map(() => "?").join(",");
+    const countRows = db.prepare(
+      `SELECT
+           batch_id,
+           SUM(CASE WHEN status IN ('completed', 'failed') THEN 1 ELSE 0 END) AS cnt,
+           SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_cnt
+         FROM generation_items
+         WHERE batch_id IN (${placeholders})
+         GROUP BY batch_id`
+    ).all(...batchIds);
+    for (const cr of countRows) {
+      const bId = Number(cr.batch_id);
+      finishedCountByBatch.set(bId, Number(cr.cnt || 0));
+      if (Number(cr.cancelled_cnt || 0) > 0) {
+        cancelledBatchSet.add(bId);
+      }
+    }
+  }
+  const allGhostCharIds = /* @__PURE__ */ new Set();
+  for (const batchRows of validRowsByBatch.values()) {
+    const sample = batchRows[0];
+    if (!sample) continue;
+    for (const cid of parseBatchCharacterIds(sample.character_ids_json, sample.character_id)) {
+      allGhostCharIds.add(cid);
+    }
+  }
+  const ghostCharNameById = /* @__PURE__ */ new Map();
+  if (allGhostCharIds.size > 0) {
+    const idList = Array.from(allGhostCharIds);
+    const placeholders = idList.map(() => "?").join(",");
+    for (const cRow of db.prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`).all(...idList)) {
+      ghostCharNameById.set(cRow.id, cRow.name);
+    }
+  }
+  const items = [];
+  for (const [bid, batchRows] of validRowsByBatch.entries()) {
+    const activeRows = batchRows.filter((r) => r.status !== "completed" && !r.output_image_id);
+    if (activeRows.length === 0 && (isBatchCancelled(bid) || cancelledBatchSet.has(bid))) {
+      continue;
+    }
+    const chosen = activeRows.length > 0 ? activeRows.find((r) => {
+      const p = r.comfyui_prompt_id || null;
+      return Boolean(
+        p && (liveMonitorState.runningPromptIds.has(p) || liveMonitorState.promptProgressMap.has(p) || liveMonitorState.finishedPromptIds.has(p))
+      );
+    }) || activeRows[0] : batchRows[batchRows.length - 1];
+    const pid = chosen.comfyui_prompt_id || null;
+    const { cardState, progressPercent } = resolvePromptProgressState(
+      pid,
+      chosen.status,
+      Boolean(chosen.output_image_id),
+      chosen.item_id === oldestSubmittedItemId
+    );
+    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : void 0;
+    const outputImgId = chosen.output_image_id ? Number(chosen.output_image_id) : null;
+    const seriesTarget = resolveSeriesTargetForJob(
+      chosen.series_id ? Number(chosen.series_id) : null,
+      chosen.branch_from_image_id ? Number(chosen.branch_from_image_id) : null,
+      outputImgId
+    );
+    const batchTotalCount = Math.max(1, Number(chosen.total_count || 1));
+    const finishedInBatch = finishedCountByBatch.get(bid) ?? 0;
+    const batchCurrentNumber = batchTotalCount > 1 ? Math.min(batchTotalCount, activeRows.length > 0 ? finishedInBatch + 1 : batchTotalCount) : 1;
+    const batchLoraNames = parseLoraNamesJson(chosen.lora_names_json);
+    const resolvedCharIds = parseBatchCharacterIds(chosen.character_ids_json, chosen.character_id);
+    const resolvedCharNames = resolvedCharIds.map((id) => ghostCharNameById.get(id)).filter((n) => Boolean(n));
+    items.push({
+      itemId: Number(chosen.item_id),
+      batchId: bid,
+      itemIndex: Number(chosen.item_index),
+      comfyuiPromptId: pid,
+      prompt: chosen.prompt || "",
+      state: cardState,
+      progressPercent,
+      width: Number(chosen.width || 1024),
+      height: Number(chosen.height || 1536),
+      checkpointName: chosen.checkpoint_name || queueMeta?.checkpointName || null,
+      workflowName: chosen.workflow_name || null,
+      loraCount: Number(chosen.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
+      loraNames: batchLoraNames || queueMeta?.loraNames || void 0,
+      characterId: resolvedCharIds[0] ?? (chosen.character_id ? Number(chosen.character_id) : null),
+      ...resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {},
+      characterName: resolvedCharNames.length > 0 ? resolvedCharNames.join(" \xB7 ") : chosen.character_name || null,
+      outputImageId: outputImgId,
+      targetSeriesId: seriesTarget.targetSeriesId,
+      targetImageId: seriesTarget.targetImageId,
+      isBranchSplit: seriesTarget.isBranchSplit,
+      batchTotalCount,
+      batchCurrentNumber,
+      createdAt: toIsoUtc(chosen.created_at)
+    });
+  }
+  return items;
+}
+function collectReproductionJobGhosts(seenPromptIds, existingCount) {
+  const reproRows = db.prepare(
+    `
+      SELECT
+        rj.id AS job_id,
+        rj.source_image_id,
+        rj.workflow_id,
+        rj.comfyui_prompt_id,
+        rj.status,
+        rj.output_image_ids_json,
+        rj.submitted_at,
+        rj.completed_at,
+        (strftime('%s', 'now') - strftime('%s', rj.submitted_at)) AS age_seconds,
+        i.width AS img_width,
+        i.height AS img_height,
+        im.positive_prompt AS img_prompt,
+        im.checkpoint_name AS img_checkpoint,
+        w.name AS workflow_name,
+        (
+          SELECT COUNT(*) FROM image_models imod
+          WHERE imod.image_id = rj.source_image_id AND imod.model_type = 'lora'
+        ) AS img_lora_count,
+        (
+          SELECT json_group_array(imod.model_name) FROM image_models imod
+          WHERE imod.image_id = rj.source_image_id AND imod.model_type = 'lora'
+        ) AS img_lora_names_json,
+        (
+          SELECT ic.character_id FROM image_characters ic
+          WHERE ic.image_id = rj.source_image_id AND ic.status = 'confirmed'
+          LIMIT 1
+        ) AS char_id,
+        (
+          SELECT c.name FROM image_characters ic
+          JOIN characters c ON c.id = ic.character_id
+          WHERE ic.image_id = rj.source_image_id AND ic.status = 'confirmed'
+          LIMIT 1
+        ) AS char_name
+      FROM reproduction_jobs rj
+      LEFT JOIN images i ON i.id = rj.source_image_id
+      LEFT JOIN image_metadata im ON im.image_id = rj.source_image_id
+      LEFT JOIN workflows w ON w.id = rj.workflow_id
+      WHERE
+        (
+          rj.status IN ('queued', 'running')
+          AND rj.submitted_at >= datetime('now', '-30 minutes')
+        )
+        OR (
+          rj.status = 'completed'
+          AND rj.completed_at >= datetime('now', '-25 seconds')
+        )
+      ORDER BY rj.id DESC
+    `
+  ).all();
+  const validReproEntries = [];
+  for (const rj of reproRows) {
+    const pid = rj.comfyui_prompt_id || null;
+    if (pid && seenPromptIds.has(pid)) continue;
+    let outputImageId = null;
+    try {
+      const parsedIds = JSON.parse(rj.output_image_ids_json || "[]");
+      if (Array.isArray(parsedIds) && parsedIds.length > 0) {
+        outputImageId = Number(parsedIds[0]);
+      }
+    } catch {
+      outputImageId = null;
+    }
+    if (isStaleOrphanedGhostRow(rj.status, Boolean(outputImageId), pid, Number(rj.age_seconds ?? 0))) {
+      continue;
+    }
+    if (pid) seenPromptIds.add(pid);
+    validReproEntries.push({ rj, pid, outputImageId });
+  }
+  const activeReproJobIds = validReproEntries.filter((entry) => entry.rj.status !== "completed" && !entry.outputImageId).map((entry) => Number(entry.rj.job_id));
+  const oldestActiveReproJobId = activeReproJobIds.length > 0 ? Math.min(...activeReproJobIds) : null;
+  const items = [];
+  for (const { rj, pid, outputImageId } of validReproEntries) {
+    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : void 0;
+    const { cardState, progressPercent } = resolvePromptProgressState(
+      pid,
+      rj.status,
+      Boolean(outputImageId),
+      existingCount === 0 && oldestActiveReproJobId !== null && Number(rj.job_id) === oldestActiveReproJobId
+    );
+    const reproLoraNames = queueMeta?.loraNames || parseLoraNamesJson(rj.img_lora_names_json);
+    const seriesTarget = rj.source_image_id ? resolveSeriesTargetForJob(null, Number(rj.source_image_id), outputImageId, true) : { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
+    items.push({
+      itemId: 1e6 + Number(rj.job_id),
+      batchId: 1e6 + Number(rj.job_id),
+      itemIndex: 1,
+      comfyuiPromptId: pid,
+      prompt: queueMeta?.prompt || rj.img_prompt || rj.workflow_name || `Workflow Run #${rj.job_id}`,
+      state: cardState,
+      progressPercent,
+      width: Number(queueMeta?.width || rj.img_width || 1024),
+      height: Number(queueMeta?.height || rj.img_height || 1536),
+      checkpointName: queueMeta?.checkpointName || rj.img_checkpoint || null,
+      workflowName: rj.workflow_name || null,
+      loraCount: Number(queueMeta?.loraCount ?? rj.img_lora_count ?? 0),
+      loraNames: reproLoraNames,
+      characterId: rj.char_id ? Number(rj.char_id) : null,
+      characterName: rj.char_name || null,
+      outputImageId,
+      targetSeriesId: seriesTarget.targetSeriesId,
+      targetImageId: seriesTarget.targetImageId,
+      isBranchSplit: seriesTarget.isBranchSplit,
+      createdAt: toIsoUtc(rj.submitted_at)
+    });
+  }
+  return items;
+}
+function collectExternalQueueGhosts(seenPromptIds, existingCount) {
+  const liveQueuePromptIds = [
+    ...Array.from(liveMonitorState.runningPromptIds),
+    ...Array.from(liveMonitorState.pendingPromptIds)
+  ];
+  const items = [];
+  let externalIdx = 1;
+  for (const pid of liveQueuePromptIds) {
+    if (seenPromptIds.has(pid)) continue;
+    seenPromptIds.add(pid);
+    const queueMeta = liveMonitorState.queuePromptMetaMap.get(pid);
+    const regMeta = liveMonitorState.queuePromptSeriesMap.get(pid);
+    const seriesTarget = regMeta ? resolveSeriesTargetForJob(
+      regMeta.targetSeriesId ?? null,
+      regMeta.sourceImageId,
+      null,
+      Boolean(regMeta.isUpscale)
+    ) : { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
+    const { cardState, progressPercent } = resolvePromptProgressState(
+      pid,
+      "submitted",
+      false,
+      existingCount + items.length === 0 && liveMonitorState.runningPromptIds.has(pid)
+    );
+    let numericHash = 2e6 + externalIdx++;
+    for (let i = 0; i < pid.length; i++) {
+      numericHash = (numericHash * 31 + pid.charCodeAt(i)) % 9e8;
+    }
+    items.push({
+      itemId: numericHash,
+      batchId: numericHash,
+      itemIndex: externalIdx - 1,
+      comfyuiPromptId: pid,
+      prompt: regMeta?.prompt || queueMeta?.prompt || "ComfyUI Workflow Job",
+      state: cardState,
+      progressPercent,
+      width: regMeta?.width || queueMeta?.width || 1024,
+      height: regMeta?.height || queueMeta?.height || 1536,
+      checkpointName: queueMeta?.checkpointName || (regMeta ? "4x-ESRGAN Upscale" : "ComfyUI Workflow"),
+      workflowName: regMeta ? "4x-ESRGAN Upscale" : "ComfyUI Workflow",
+      loraCount: queueMeta?.loraCount || 0,
+      loraNames: queueMeta?.loraNames || void 0,
+      characterId: regMeta?.characterId ?? null,
+      characterName: regMeta?.characterName ?? null,
+      outputImageId: null,
+      targetSeriesId: seriesTarget.targetSeriesId,
+      targetImageId: seriesTarget.targetImageId,
+      isBranchSplit: seriesTarget.isBranchSplit,
+      createdAt: new Date(queueMeta?.firstSeenMs || regMeta?.registeredAtMs || Date.now()).toISOString()
+    });
+  }
+  return items;
+}
+function getActiveGhostItems() {
+  try {
+    const seenPromptIds = /* @__PURE__ */ new Set();
+    const ghostItems = collectGenerationBatchGhosts(seenPromptIds);
+    ghostItems.push(...collectReproductionJobGhosts(seenPromptIds, ghostItems.length));
+    ghostItems.push(...collectExternalQueueGhosts(seenPromptIds, ghostItems.length));
+    ghostItems.sort((a, b) => {
+      const ta = Date.parse(a.createdAt) || 0;
+      const tb = Date.parse(b.createdAt) || 0;
+      if (tb !== ta) return tb - ta;
+      if (b.batchId !== a.batchId) return b.batchId - a.batchId;
+      return b.itemIndex - a.itemIndex;
+    });
+    return ghostItems;
+  } catch {
+    return [];
+  }
+}
+var init_ghostCardAggregator = __esm({
+  "src/server/services/liveMonitor/ghostCardAggregator.ts"() {
+    init_db();
+    init_liveMonitorState();
+    init_promptGraphUtils();
+    init_seriesTargetResolver();
+    init_characterBatchUtils();
   }
 });
 
@@ -7286,1901 +10042,6 @@ var init_seriesService = __esm({
   }
 });
 
-// src/server/services/settingsService.ts
-function getSettingsMap(keys) {
-  if (keys && keys.length === 0) {
-    return /* @__PURE__ */ new Map();
-  }
-  const rows = keys ? db.prepare(
-    `SELECT key, value FROM app_settings WHERE key IN (${keys.map(() => "?").join(", ")})`
-  ).all(...keys) : db.prepare("SELECT key, value FROM app_settings").all();
-  return new Map(rows.map((r) => [r.key, r.value]));
-}
-function getSetting(key, defaultValue, prefetched) {
-  if (prefetched) {
-    return prefetched.has(key) ? prefetched.get(key) : defaultValue;
-  }
-  const row = db.prepare("SELECT value FROM app_settings WHERE key = ?").get(key);
-  return row !== void 0 ? row.value : defaultValue;
-}
-function getBoolSetting(key, defaultValue = false, prefetched) {
-  const raw = getSetting(key, void 0, prefetched);
-  if (raw === void 0) return defaultValue;
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "1" || normalized === "true") return true;
-  if (normalized === "0" || normalized === "false") return false;
-  return defaultValue;
-}
-function getNumberSetting(key, defaultValue, prefetched) {
-  const raw = getSetting(key, void 0, prefetched);
-  if (raw === void 0 || raw.trim() === "") return defaultValue;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : defaultValue;
-}
-function getJsonSetting(key, defaultValue, prefetched) {
-  const raw = getSetting(key, void 0, prefetched);
-  if (!raw) return defaultValue;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return defaultValue;
-  }
-}
-function setSetting(key, value) {
-  db.prepare(UPSERT_SETTING_SQL).run(key, value);
-}
-function setBoolSetting(key, enabled, format = "1_0") {
-  const serialized = format === "true_false" ? enabled ? "true" : "false" : enabled ? "1" : "0";
-  setSetting(key, serialized);
-}
-function setSettings(entries) {
-  if (entries.length === 0) return;
-  const stmt = db.prepare(UPSERT_SETTING_SQL);
-  const tx = db.transaction((items) => {
-    for (const [key, value] of items) {
-      stmt.run(key, value);
-    }
-  });
-  tx(entries);
-}
-var UPSERT_SETTING_SQL;
-var init_settingsService = __esm({
-  "src/server/services/settingsService.ts"() {
-    init_db();
-    UPSERT_SETTING_SQL = `
-  INSERT INTO app_settings (key, value, updated_at)
-  VALUES (?, ?, datetime('now'))
-  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
-`;
-  }
-});
-
-// src/server/services/modelCleanupService.ts
-var modelCleanupService_exports = {};
-__export(modelCleanupService_exports, {
-  getModelCleanupSettings: () => getModelCleanupSettings,
-  getModelCleanupStatus: () => getModelCleanupStatus,
-  scanAndCleanCopiedDownloads: () => scanAndCleanCopiedDownloads,
-  startModelCleanupScheduler: () => startModelCleanupScheduler,
-  updateModelCleanupSettings: () => updateModelCleanupSettings
-});
-import fs9 from "fs";
-import path9 from "path";
-import crypto2 from "crypto";
-function isPathInsideDir(targetPath, rootDir) {
-  const resolvedTarget = path9.resolve(targetPath);
-  const resolvedRoot = path9.resolve(rootDir);
-  if (resolvedTarget === resolvedRoot) return false;
-  return resolvedTarget.startsWith(resolvedRoot + path9.sep);
-}
-function hasDirectoryOverlap(dirA, dirB) {
-  const a = path9.resolve(dirA);
-  const b = path9.resolve(dirB);
-  return a === b || a.startsWith(b + path9.sep) || b.startsWith(a + path9.sep);
-}
-function computeFileSha256Stream2(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto2.createHash("sha256");
-    const stream = fs9.createReadStream(filePath, { highWaterMark: 4 * 1024 * 1024 });
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(hash.digest("hex").toLowerCase()));
-  });
-}
-function getModelCleanupSettings() {
-  const map = getSettingsMap(["auto_clean_copied_models", "auto_clean_copied_models_hours"]);
-  const enabled = getBoolSetting("auto_clean_copied_models", false, map);
-  const parsedHours = getNumberSetting(
-    "auto_clean_copied_models_hours",
-    DEFAULT_RETENTION_HOURS,
-    map
-  );
-  const retentionHours = parsedHours >= 0 ? Math.min(8760, Math.round(parsedHours)) : DEFAULT_RETENTION_HOURS;
-  return { enabled, retentionHours };
-}
-function updateModelCleanupSettings(params) {
-  const updates = [];
-  if (params.enabled !== void 0) {
-    updates.push(["auto_clean_copied_models", params.enabled ? "1" : "0"]);
-  }
-  if (params.retentionHours !== void 0) {
-    const clamped = Number.isFinite(Number(params.retentionHours)) ? Math.max(0, Math.min(8760, Math.round(Number(params.retentionHours)))) : DEFAULT_RETENTION_HOURS;
-    updates.push(["auto_clean_copied_models_hours", String(clamped)]);
-  }
-  setSettings(updates);
-  invalidateStorageUsageStatsCache();
-  return getModelCleanupSettings();
-}
-function getModelCleanupStatus() {
-  const { enabled, retentionHours } = getModelCleanupSettings();
-  const sameDirectoryConflict = hasDirectoryOverlap(
-    appConfig.downloadsDir,
-    appConfig.comfyuiModelsDir
-  );
-  const rows = db.prepare(
-    `SELECT download_path, filename, file_size, comfy_path, verified_sha256, verified_at
-       FROM downloaded_model_copies
-       WHERE verified_at IS NOT NULL AND comfy_path IS NOT NULL AND verified_sha256 IS NOT NULL
-       ORDER BY verified_at ASC`
-  ).all();
-  const nowMs = Date.now();
-  const retentionMs = retentionHours * 36e5;
-  const candidates = [];
-  let totalReclaimableBytes = 0;
-  let eligibleCount = 0;
-  for (const row of rows) {
-    if (!fs9.existsSync(row.download_path)) continue;
-    const verifiedMs = Date.parse(row.verified_at);
-    if (!Number.isFinite(verifiedMs)) continue;
-    const eligibleMs = verifiedMs + retentionMs;
-    const msRemaining = Math.max(0, eligibleMs - nowMs);
-    const isEligible = nowMs >= eligibleMs;
-    if (isEligible) eligibleCount += 1;
-    totalReclaimableBytes += row.file_size;
-    candidates.push({
-      downloadPath: row.download_path,
-      comfyPath: row.comfy_path,
-      filename: row.filename,
-      fileSize: row.file_size,
-      verifiedSha256: row.verified_sha256,
-      verifiedAt: row.verified_at,
-      eligibleAt: new Date(eligibleMs).toISOString(),
-      hoursRemaining: Number((msRemaining / 36e5).toFixed(1)),
-      isEligible
-    });
-  }
-  return {
-    enabled,
-    retentionHours,
-    downloadsDir: appConfig.downloadsDir,
-    comfyuiModelsDir: appConfig.comfyuiModelsDir,
-    sameDirectoryConflict,
-    isScanning: isCleanupRunning,
-    lastScanAt,
-    lastDeletedCount,
-    lastDeletedBytes,
-    lastCleanupAt,
-    totalReclaimableBytes,
-    eligibleCount,
-    candidates
-  };
-}
-async function scanAndCleanCopiedDownloads(options) {
-  if (isCleanupRunning) {
-    return { status: getModelCleanupStatus(), deletedFiles: [], freedBytes: 0 };
-  }
-  const { enabled, retentionHours } = getModelCleanupSettings();
-  const shouldDelete = options?.deleteEligible ?? enabled;
-  const forceImmediate = Boolean(options?.forceImmediate);
-  if (hasDirectoryOverlap(appConfig.downloadsDir, appConfig.comfyuiModelsDir)) {
-    lastScanAt = (/* @__PURE__ */ new Date()).toISOString();
-    return { status: getModelCleanupStatus(), deletedFiles: [], freedBytes: 0 };
-  }
-  isCleanupRunning = true;
-  const deletedFiles = [];
-  let freedBytes = 0;
-  try {
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const nowMs = Date.now();
-    const [downloadFiles, comfyFiles] = await Promise.all([
-      walkDirectoryFilesAsync(appConfig.downloadsDir, {
-        extensions: MODEL_EXTS,
-        includeStat: true,
-        minSizeBytes: 1
-      }),
-      walkDirectoryFilesAsync(appConfig.comfyuiModelsDir, {
-        extensions: MODEL_EXTS,
-        includeStat: true,
-        minSizeBytes: 1
-      })
-    ]);
-    const activeJobPaths = new Set(
-      db.prepare(
-        `SELECT destination_path FROM download_jobs
-             WHERE status IN ('downloading', 'pending', 'scheduled')`
-      ).all().map((r) => path9.resolve(r.destination_path))
-    );
-    const comfyByLowerName = /* @__PURE__ */ new Map();
-    for (const cf of comfyFiles) {
-      const key = cf.filename.toLowerCase();
-      const list = comfyByLowerName.get(key);
-      if (list) list.push(cf);
-      else comfyByLowerName.set(key, [cf]);
-    }
-    const existingRows = /* @__PURE__ */ new Map();
-    for (const r of db.prepare("SELECT * FROM downloaded_model_copies").all()) {
-      existingRows.set(r.download_path, r);
-    }
-    const seenDownloadPaths = /* @__PURE__ */ new Set();
-    const upsertStmt = db.prepare(`
-      INSERT INTO downloaded_model_copies
-        (download_path, filename, file_size, dl_mtime_ms, comfy_path, comfy_mtime_ms, verified_sha256, verified_at, last_checked_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(download_path) DO UPDATE SET
-        filename = excluded.filename,
-        file_size = excluded.file_size,
-        dl_mtime_ms = excluded.dl_mtime_ms,
-        comfy_path = excluded.comfy_path,
-        comfy_mtime_ms = excluded.comfy_mtime_ms,
-        verified_sha256 = excluded.verified_sha256,
-        verified_at = excluded.verified_at,
-        last_checked_at = excluded.last_checked_at
-    `);
-    for (const dl of downloadFiles) {
-      const resolvedDl = path9.resolve(dl.fullPath);
-      if (!isPathInsideDir(resolvedDl, appConfig.downloadsDir)) continue;
-      if (activeJobPaths.has(resolvedDl)) continue;
-      seenDownloadPaths.add(dl.fullPath);
-      const cached = existingRows.get(dl.fullPath);
-      const sizeMatches = comfyFiles.length > 0 && comfyByLowerName.get(dl.filename.toLowerCase()) || [];
-      const candidates = sizeMatches.filter(
-        (cf) => cf.size === dl.size && nowMs - cf.mtimeMs >= COPY_STABILITY_MS
-      );
-      let matchedComfy = null;
-      let verifiedSha256 = null;
-      let verifiedAt = null;
-      if (candidates.length > 0) {
-        if (cached && cached.verified_at && cached.verified_sha256 && cached.file_size === dl.size && cached.dl_mtime_ms === dl.mtimeMs) {
-          const sameComfy = candidates.find(
-            (cf) => cf.fullPath === cached.comfy_path && cf.mtimeMs === cached.comfy_mtime_ms
-          );
-          if (sameComfy) {
-            matchedComfy = sameComfy;
-            verifiedSha256 = cached.verified_sha256;
-            verifiedAt = cached.verified_at;
-          }
-        }
-        if (!matchedComfy) {
-          const dlSha = await computeFileSha256Stream2(dl.fullPath);
-          for (const cf of candidates) {
-            const comfySha = await computeFileSha256Stream2(cf.fullPath);
-            if (comfySha === dlSha) {
-              matchedComfy = cf;
-              verifiedSha256 = dlSha;
-              verifiedAt = cached?.verified_sha256 === dlSha && cached?.verified_at ? cached.verified_at : nowIso;
-              break;
-            }
-          }
-        }
-      }
-      upsertStmt.run(
-        dl.fullPath,
-        dl.filename,
-        dl.size,
-        dl.mtimeMs,
-        matchedComfy?.fullPath ?? null,
-        matchedComfy?.mtimeMs ?? null,
-        verifiedSha256,
-        verifiedAt,
-        nowIso
-      );
-      if (shouldDelete && matchedComfy && verifiedAt && verifiedSha256) {
-        const verifiedMs = Date.parse(verifiedAt);
-        const retentionMs = retentionHours * 36e5;
-        const isDue = forceImmediate || Number.isFinite(verifiedMs) && nowMs - verifiedMs >= retentionMs;
-        if (isDue) {
-          try {
-            const [dlExists, comfyStat] = await Promise.all([
-              pathExistsAsync(dl.fullPath),
-              fs9.promises.stat(matchedComfy.fullPath).catch(() => null)
-            ]);
-            if (isPathInsideDir(dl.fullPath, appConfig.downloadsDir) && isPathInsideDir(matchedComfy.fullPath, appConfig.comfyuiModelsDir) && dlExists && comfyStat !== null && comfyStat.isFile() && comfyStat.size === dl.size && !activeJobPaths.has(resolvedDl)) {
-              await fs9.promises.unlink(dl.fullPath);
-              db.prepare("DELETE FROM downloaded_model_copies WHERE download_path = ?").run(dl.fullPath);
-              db.prepare(
-                `UPDATE models
-                 SET file_path = ?,
-                     download_file_path = NULL,
-                     comfyui_path = COALESCE(comfyui_path, ?),
-                     is_installed = 1,
-                     last_seen_at = datetime('now')
-                 WHERE LOWER(filename) = LOWER(?)`
-              ).run(matchedComfy.fullPath, dl.filename, dl.filename);
-              invalidateInstalledModelsCache();
-              deletedFiles.push(dl.filename);
-              freedBytes += dl.size;
-              logger.info(
-                "ModelCleanup",
-                `Deleted duplicate ${dl.filename} from ${appConfig.downloadsDir} (${(dl.size / (1024 * 1024)).toFixed(1)} MB freed; verified copy at ${matchedComfy.fullPath})`
-              );
-            }
-          } catch (err) {
-            logger.warn("ModelCleanup", `Failed to remove duplicate ${dl.fullPath}: ${err?.message}`);
-          }
-        }
-      }
-    }
-    for (const oldPath of existingRows.keys()) {
-      if (!seenDownloadPaths.has(oldPath)) {
-        db.prepare("DELETE FROM downloaded_model_copies WHERE download_path = ?").run(oldPath);
-      }
-    }
-    lastScanAt = nowIso;
-    if (deletedFiles.length > 0) {
-      lastDeletedCount = deletedFiles.length;
-      lastDeletedBytes = freedBytes;
-      lastCleanupAt = nowIso;
-    }
-  } catch (err) {
-    logger.error("ModelCleanup", "Model cleanup scan failed", err);
-  } finally {
-    isCleanupRunning = false;
-    invalidateStorageUsageStatsCache();
-  }
-  return { status: getModelCleanupStatus(), deletedFiles, freedBytes };
-}
-function startModelCleanupScheduler() {
-  if (cleanupTimer) return cleanupTimer;
-  cleanupTimer = setInterval(() => {
-    scanAndCleanCopiedDownloads().catch(() => {
-    });
-  }, CLEANUP_TICK_MS);
-  return cleanupTimer;
-}
-var COPY_STABILITY_MS, CLEANUP_TICK_MS, DEFAULT_RETENTION_HOURS, isCleanupRunning, cleanupTimer, lastScanAt, lastDeletedCount, lastDeletedBytes, lastCleanupAt;
-var init_modelCleanupService = __esm({
-  "src/server/services/modelCleanupService.ts"() {
-    init_db();
-    init_config();
-    init_logger();
-    init_fsWalkService();
-    init_civitaiModelEnrichmentService();
-    init_settingsService();
-    init_storageStatsService();
-    COPY_STABILITY_MS = 6e4;
-    CLEANUP_TICK_MS = 15 * 6e4;
-    DEFAULT_RETENTION_HOURS = 24;
-    isCleanupRunning = false;
-    cleanupTimer = null;
-    lastScanAt = null;
-    lastDeletedCount = 0;
-    lastDeletedBytes = 0;
-    lastCleanupAt = null;
-  }
-});
-
-// src/server/services/storageStatsService.ts
-function invalidateStorageUsageStatsCache() {
-  storageStatsGeneration += 1;
-  cachedStorageStats = null;
-  inFlightStorageStats = null;
-}
-async function measureDirectoryBytes(rootDir) {
-  if (!rootDir) return { count: 0, sizeBytes: 0 };
-  const files = await walkDirectoryFilesAsync(rootDir, {
-    skipHidden: true,
-    includeStat: true
-  });
-  let sizeBytes = 0;
-  for (const file of files) {
-    sizeBytes += file.size;
-  }
-  return { count: files.length, sizeBytes };
-}
-function queryModelCategoryStat(modelTypes) {
-  const placeholders = modelTypes.map(() => "?").join(", ");
-  const row = db.prepare(
-    `SELECT COUNT(*) AS count,
-              COALESCE(SUM(COALESCE(file_size, 0)), 0) AS sizeBytes,
-              COALESCE(SUM(CASE WHEN file_size IS NULL OR file_size <= 0 THEN 1 ELSE 0 END), 0) AS unsizedCount
-       FROM models
-       WHERE is_installed = 1
-         AND model_type IN (${placeholders})`
-  ).get(...modelTypes);
-  return {
-    count: Number(row?.count || 0),
-    sizeBytes: Number(row?.sizeBytes || 0),
-    unsizedCount: Number(row?.unsizedCount || 0)
-  };
-}
-async function computeStorageUsageStats() {
-  const loras = queryModelCategoryStat(["lora"]);
-  const baseModels = queryModelCategoryStat(["diffusion", "checkpoint"]);
-  const photosRow = db.prepare(
-    `SELECT COUNT(*) AS count,
-              COALESCE(SUM(COALESCE(file_size, 0)), 0) AS sizeBytes
-       FROM images
-       WHERE is_missing = 0
-         AND COALESCE(is_uploaded_reference, 0) = 0`
-  ).get();
-  const photos = {
-    count: Number(photosRow?.count || 0),
-    sizeBytes: Number(photosRow?.sizeBytes || 0)
-  };
-  const [importedImages, thumbnails] = await Promise.all([
-    measureDirectoryBytes(appConfig.uploadedImagesDir),
-    measureDirectoryBytes(appConfig.thumbnailPath)
-  ]);
-  const cleanupStatus = getModelCleanupStatus();
-  const pendingDeleteModels = {
-    count: cleanupStatus.candidates.length,
-    sizeBytes: cleanupStatus.totalReclaimableBytes,
-    eligibleCount: cleanupStatus.eligibleCount,
-    retentionHours: cleanupStatus.retentionHours,
-    lastScanAt: cleanupStatus.lastScanAt
-  };
-  const comfyTotalBytes = loras.sizeBytes + baseModels.sizeBytes + photos.sizeBytes;
-  const localTotalBytes = importedImages.sizeBytes + thumbnails.sizeBytes + pendingDeleteModels.sizeBytes;
-  return {
-    comfy: {
-      loras,
-      baseModels,
-      photos,
-      totalBytes: comfyTotalBytes
-    },
-    local: {
-      importedImages,
-      thumbnails,
-      pendingDeleteModels,
-      totalBytes: localTotalBytes
-    },
-    totalTrackedBytes: comfyTotalBytes + localTotalBytes,
-    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-async function getStorageUsageStats(options) {
-  const now = Date.now();
-  if (!options?.bypassCache && cachedStorageStats && cachedStorageStats.expiresAt > now) {
-    return cachedStorageStats.value;
-  }
-  if (!options?.bypassCache && inFlightStorageStats) {
-    return inFlightStorageStats;
-  }
-  const startGeneration = storageStatsGeneration;
-  const promise = computeStorageUsageStats().then((result) => {
-    if (startGeneration === storageStatsGeneration) {
-      cachedStorageStats = {
-        value: result,
-        expiresAt: Date.now() + STORAGE_STATS_TTL_MS
-      };
-    }
-    return result;
-  }).finally(() => {
-    if (inFlightStorageStats === promise) {
-      inFlightStorageStats = null;
-    }
-  });
-  if (!options?.bypassCache) {
-    inFlightStorageStats = promise;
-  }
-  return promise;
-}
-var STORAGE_STATS_TTL_MS, cachedStorageStats, inFlightStorageStats, storageStatsGeneration;
-var init_storageStatsService = __esm({
-  "src/server/services/storageStatsService.ts"() {
-    init_db();
-    init_config();
-    init_fsWalkService();
-    init_modelCleanupService();
-    STORAGE_STATS_TTL_MS = 45e3;
-    cachedStorageStats = null;
-    inFlightStorageStats = null;
-    storageStatsGeneration = 0;
-  }
-});
-
-// src/server/services/liveMonitor/liveMonitorState.ts
-function recordComfyExecutionError(params) {
-  const { promptId, message, recovery = null } = params;
-  if (promptId && liveMonitorState.cancelledPromptIds.has(promptId)) {
-    return;
-  }
-  if (promptId) {
-    liveMonitorState.runningPromptIds.delete(promptId);
-    liveMonitorState.pendingPromptIds.delete(promptId);
-    liveMonitorState.promptProgressMap.delete(promptId);
-    liveMonitorState.finishedPromptIds.delete(promptId);
-  }
-  if (promptId && liveMonitorState.lastError?.promptId === promptId && Date.now() - liveMonitorState.lastError.timestamp < 15e3) {
-    if (recovery && !liveMonitorState.lastError.recovery) {
-      liveMonitorState.lastError = { ...liveMonitorState.lastError, recovery };
-    }
-    return;
-  }
-  liveMonitorState.lastError = {
-    id: `${promptId || "err"}-${Date.now()}`,
-    promptId,
-    message: message.trim() || "ComfyUI execution error",
-    timestamp: Date.now(),
-    recovery
-  };
-  logger.error(
-    "ComfyUI",
-    `Execution failed (${promptId || "unknown"}): ${liveMonitorState.lastError.message}`
-  );
-}
-function registerQueuedPromptSeriesTarget(promptId, meta) {
-  if (!promptId) return;
-  liveMonitorState.queuePromptSeriesMap.set(promptId, {
-    ...meta,
-    registeredAtMs: Date.now()
-  });
-}
-function invalidateComfyQueueCache() {
-  liveMonitorState.lastQueueFetchMs = 0;
-}
-function markPromptSubmitted(promptId) {
-  const pid = (promptId || "").trim();
-  if (!pid) return;
-  liveMonitorState.recentlySubmittedPromptIds.set(pid, Date.now());
-  invalidateComfyQueueCache();
-}
-function isPromptRecentlySubmitted(promptId, now = Date.now()) {
-  if (!promptId) return false;
-  const submittedAt = liveMonitorState.recentlySubmittedPromptIds.get(promptId);
-  return submittedAt !== void 0 && now - submittedAt <= RECENT_SUBMIT_GRACE_MS;
-}
-function isPromptActiveOrFinishedInComfy(promptId) {
-  return Boolean(
-    promptId && (liveMonitorState.runningPromptIds.has(promptId) || liveMonitorState.pendingPromptIds.has(promptId) || liveMonitorState.finishedPromptIds.has(promptId))
-  );
-}
-function markPromptsCancelled(promptIds, batchId) {
-  const now = Date.now();
-  if (typeof batchId === "number" && batchId > 0) {
-    liveMonitorState.cancelledBatchIds.set(batchId, now);
-  }
-  for (const rawPid of promptIds) {
-    const pid = rawPid.trim();
-    if (!pid) continue;
-    liveMonitorState.cancelledPromptIds.set(pid, now);
-    liveMonitorState.runningPromptIds.delete(pid);
-    liveMonitorState.pendingPromptIds.delete(pid);
-    liveMonitorState.promptProgressMap.delete(pid);
-    liveMonitorState.finishedPromptIds.delete(pid);
-    liveMonitorState.queuePromptMetaMap.delete(pid);
-    liveMonitorState.queuePromptSeriesMap.delete(pid);
-    liveMonitorState.recentlySubmittedPromptIds.delete(pid);
-    if (liveMonitorState.activePromptId === pid) {
-      liveMonitorState.activePromptId = null;
-      liveMonitorState.progressPercent = null;
-      liveMonitorState.step = null;
-      liveMonitorState.maxSteps = null;
-      liveMonitorState.currentNode = null;
-    }
-  }
-}
-function isPromptCancelled(promptId) {
-  return Boolean(promptId && liveMonitorState.cancelledPromptIds.has(promptId));
-}
-function isBatchCancelled(batchId) {
-  return Boolean(typeof batchId === "number" && liveMonitorState.cancelledBatchIds.has(batchId));
-}
-function syncRunJobCounts(totalRemaining) {
-  if (totalRemaining <= 0) {
-    liveMonitorState.runTotalJobs = 0;
-    liveMonitorState.prevTotalRemaining = 0;
-    return;
-  }
-  if (liveMonitorState.runTotalJobs === 0) {
-    liveMonitorState.runTotalJobs = totalRemaining;
-  } else if (totalRemaining > liveMonitorState.prevTotalRemaining) {
-    liveMonitorState.runTotalJobs += totalRemaining - liveMonitorState.prevTotalRemaining;
-  }
-  liveMonitorState.runTotalJobs = Math.max(liveMonitorState.runTotalJobs, totalRemaining);
-  liveMonitorState.prevTotalRemaining = totalRemaining;
-}
-function notifyWorkspaceDataChanged() {
-  liveMonitorState.workspaceVersion = Math.max(liveMonitorState.workspaceVersion + 1, Date.now());
-}
-function notifyImageIndexed() {
-  liveMonitorState.lastIndexedAt = Date.now();
-  notifyWorkspaceDataChanged();
-}
-function resolvePromptProgressState(pid, dbStatus, hasOutputImage, isFallbackActiveJob) {
-  if (dbStatus === "completed" || hasOutputImage || pid && liveMonitorState.finishedPromptIds.has(pid)) {
-    return { cardState: "indexing", progressPercent: 100 };
-  }
-  if (pid && liveMonitorState.promptProgressMap.has(pid)) {
-    const pct = liveMonitorState.promptProgressMap.get(pid);
-    return { cardState: "generating", progressPercent: pct };
-  }
-  if (pid && liveMonitorState.pendingPromptIds.has(pid)) {
-    return { cardState: "queued", progressPercent: null };
-  }
-  const activePid = liveMonitorState.activePromptId;
-  if (activePid && pid !== activePid) {
-    return { cardState: "queued", progressPercent: null };
-  }
-  if (liveMonitorState.runningPromptIds.size > 0 && (!pid || !liveMonitorState.runningPromptIds.has(pid))) {
-    return { cardState: "queued", progressPercent: null };
-  }
-  const isConfirmedRunningPid = Boolean(
-    pid && (pid === activePid || liveMonitorState.runningPromptIds.has(pid))
-  );
-  const hasNoIdentifiedRunningPrompt = !activePid && liveMonitorState.runningPromptIds.size === 0;
-  if ((isConfirmedRunningPid || isFallbackActiveJob && hasNoIdentifiedRunningPrompt) && liveMonitorState.runningCount > 0 && liveMonitorState.progressPercent !== null) {
-    return { cardState: "generating", progressPercent: liveMonitorState.progressPercent };
-  }
-  return { cardState: "queued", progressPercent: null };
-}
-function pruneStaleMonitorEntries(now) {
-  for (const [pid, ts] of liveMonitorState.finishedPromptIds.entries()) {
-    if (now - ts > 6e4) {
-      liveMonitorState.finishedPromptIds.delete(pid);
-      liveMonitorState.promptProgressMap.delete(pid);
-      liveMonitorState.queuePromptMetaMap.delete(pid);
-      liveMonitorState.queuePromptSeriesMap.delete(pid);
-    }
-  }
-  for (const [pid, reg] of liveMonitorState.queuePromptSeriesMap.entries()) {
-    if (now - reg.registeredAtMs > 30 * 6e4) {
-      liveMonitorState.queuePromptSeriesMap.delete(pid);
-    }
-  }
-  for (const [pid, ts] of liveMonitorState.cancelledPromptIds.entries()) {
-    if (now - ts > 5 * 6e4) {
-      liveMonitorState.cancelledPromptIds.delete(pid);
-    }
-  }
-  for (const [bid, ts] of liveMonitorState.cancelledBatchIds.entries()) {
-    if (now - ts > 5 * 6e4) {
-      liveMonitorState.cancelledBatchIds.delete(bid);
-    }
-  }
-  for (const [pid, ts] of liveMonitorState.recentlySubmittedPromptIds.entries()) {
-    if (now - ts > RECENT_SUBMIT_GRACE_MS) {
-      liveMonitorState.recentlySubmittedPromptIds.delete(pid);
-    }
-  }
-}
-var COUCHY_COMFY_CLIENT_ID, liveMonitorState, RECENT_SUBMIT_GRACE_MS;
-var init_liveMonitorState = __esm({
-  "src/server/services/liveMonitor/liveMonitorState.ts"() {
-    init_logger();
-    COUCHY_COMFY_CLIENT_ID = "couchy-studio-client";
-    liveMonitorState = {
-      online: false,
-      runningCount: 0,
-      queuedCount: 0,
-      progressPercent: null,
-      step: null,
-      maxSteps: null,
-      currentNode: null,
-      activePromptId: null,
-      runningPromptIds: /* @__PURE__ */ new Set(),
-      pendingPromptIds: /* @__PURE__ */ new Set(),
-      promptProgressMap: /* @__PURE__ */ new Map(),
-      finishedPromptIds: /* @__PURE__ */ new Map(),
-      queuePromptMetaMap: /* @__PURE__ */ new Map(),
-      queuePromptSeriesMap: /* @__PURE__ */ new Map(),
-      runTotalJobs: 0,
-      prevTotalRemaining: 0,
-      lastQueueFetchMs: 0,
-      lastIndexedAt: Date.now(),
-      workspaceVersion: Date.now(),
-      lastError: null,
-      cancelledPromptIds: /* @__PURE__ */ new Map(),
-      cancelledBatchIds: /* @__PURE__ */ new Map(),
-      recentlySubmittedPromptIds: /* @__PURE__ */ new Map()
-    };
-    RECENT_SUBMIT_GRACE_MS = 25e3;
-  }
-});
-
-// src/server/services/liveMonitor/jobCancelService.ts
-function collectComfyQueuePromptStates(queueData) {
-  const running = /* @__PURE__ */ new Set();
-  const pending = /* @__PURE__ */ new Set();
-  const extract = (list, target) => {
-    if (!Array.isArray(list)) return;
-    for (const entry of list) {
-      if (Array.isArray(entry) && typeof entry[1] === "string" && entry[1].trim()) {
-        target.add(entry[1].trim());
-      }
-    }
-  };
-  extract(queueData?.queue_running, running);
-  extract(queueData?.queue_pending, pending);
-  return { running, pending };
-}
-async function fetchComfyJsonWithTimeout(url, init, timeoutMs = 2500) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function cancelComfyUiJob(input) {
-  const itemId = typeof input.itemId === "number" && Number.isFinite(input.itemId) ? input.itemId : null;
-  const batchId = typeof input.batchId === "number" && Number.isFinite(input.batchId) ? input.batchId : null;
-  const incomingPromptId = typeof input.comfyuiPromptId === "string" && input.comfyuiPromptId.trim() ? input.comfyuiPromptId.trim() : null;
-  const targetPromptIds = /* @__PURE__ */ new Set();
-  if (incomingPromptId) targetPromptIds.add(incomingPromptId);
-  let kind = "queue_item";
-  let cancelledItems = 0;
-  let resolvedBatchId = batchId !== null && batchId > 0 && batchId < 1e6 ? batchId : null;
-  if (resolvedBatchId === null && itemId !== null && itemId > 0 && itemId < 1e6) {
-    const itemRow = db.prepare("SELECT batch_id FROM generation_items WHERE id = ?").get(itemId);
-    if (itemRow?.batch_id) resolvedBatchId = Number(itemRow.batch_id);
-  }
-  if (resolvedBatchId === null && incomingPromptId) {
-    const byPid = db.prepare("SELECT batch_id FROM generation_items WHERE comfyui_prompt_id = ? LIMIT 1").get(incomingPromptId);
-    if (byPid?.batch_id) resolvedBatchId = Number(byPid.batch_id);
-  }
-  if (resolvedBatchId !== null) {
-    const activeBatchRows = db.prepare(
-      `SELECT id, comfyui_prompt_id FROM generation_items
-         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
-    ).all(resolvedBatchId);
-    for (const row of activeBatchRows) {
-      if (row.comfyui_prompt_id?.trim()) {
-        targetPromptIds.add(row.comfyui_prompt_id.trim());
-      }
-    }
-    const upd = db.prepare(
-      `UPDATE generation_items
-         SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
-         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
-    ).run(resolvedBatchId);
-    if (upd.changes > 0) {
-      kind = "batch";
-      cancelledItems += upd.changes;
-    }
-  }
-  let reproJobId = itemId !== null && itemId >= 1e6 && itemId < 2e6 ? itemId - 1e6 : null;
-  if (reproJobId === null && incomingPromptId) {
-    const byPid = db.prepare(
-      `SELECT id FROM reproduction_jobs
-         WHERE comfyui_prompt_id = ? AND status IN ('queued', 'running') LIMIT 1`
-    ).get(incomingPromptId);
-    if (byPid?.id) reproJobId = Number(byPid.id);
-  }
-  if (reproJobId !== null && reproJobId > 0) {
-    const reproRow = db.prepare("SELECT comfyui_prompt_id FROM reproduction_jobs WHERE id = ?").get(reproJobId);
-    if (reproRow?.comfyui_prompt_id?.trim()) {
-      targetPromptIds.add(reproRow.comfyui_prompt_id.trim());
-    }
-    const upd = db.prepare(
-      `UPDATE reproduction_jobs
-         SET status = 'cancelled', execution_error = 'Cancelled by user', completed_at = datetime('now')
-         WHERE id = ? AND status IN ('queued', 'running')`
-    ).run(reproJobId);
-    if (upd.changes > 0) {
-      kind = "reproduction";
-      cancelledItems += upd.changes;
-    }
-  }
-  const promptList = Array.from(targetPromptIds);
-  if (promptList.length === 0 && cancelledItems === 0) {
-    throw new Error("No active generation job found to cancel.");
-  }
-  markPromptsCancelled(promptList, resolvedBatchId);
-  const baseUrl = appConfig.comfyuiUrl.replace(/\/+$/, "");
-  const runningTargets = /* @__PURE__ */ new Set();
-  for (const pid of promptList) {
-    if (liveMonitorState.runningPromptIds.has(pid) || liveMonitorState.activePromptId === pid) {
-      runningTargets.add(pid);
-    }
-  }
-  if (promptList.length > 0) {
-    const queueRes = await fetchComfyJsonWithTimeout(`${baseUrl}/queue`);
-    if (queueRes?.ok) {
-      try {
-        const queueData = await queueRes.json();
-        const liveQueue = collectComfyQueuePromptStates(queueData);
-        for (const pid of promptList) {
-          if (liveQueue.running.has(pid)) runningTargets.add(pid);
-        }
-      } catch {
-      }
-    }
-    await fetchComfyJsonWithTimeout(`${baseUrl}/queue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ delete: promptList })
-    });
-    if (runningTargets.size > 0) {
-      const activeTarget = Array.from(runningTargets)[0];
-      await fetchComfyJsonWithTimeout(`${baseUrl}/interrupt`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt_id: activeTarget })
-      });
-    }
-  }
-  invalidateComfyQueueCache();
-  notifyWorkspaceDataChanged();
-  logger.info(
-    "ComfyUI",
-    `Cancelled ${kind} (batch=${resolvedBatchId ?? "none"}, items=${cancelledItems}, prompts=${promptList.length}, interrupted=${runningTargets.size > 0})`
-  );
-  return {
-    ok: true,
-    kind,
-    cancelledItems,
-    cancelledPrompts: promptList,
-    interrupted: runningTargets.size > 0
-  };
-}
-var init_jobCancelService = __esm({
-  "src/server/services/liveMonitor/jobCancelService.ts"() {
-    init_config();
-    init_db();
-    init_logger();
-    init_liveMonitorState();
-  }
-});
-
-// src/server/services/liveMonitor/promptGraphUtils.ts
-function extractPromptId(entry) {
-  if (Array.isArray(entry) && typeof entry[1] === "string") {
-    return entry[1];
-  }
-  if (entry && typeof entry === "object" && typeof entry.prompt_id === "string") {
-    return entry.prompt_id;
-  }
-  return null;
-}
-function toIsoUtc(raw) {
-  const s = (raw || "").trim();
-  if (!s) return (/* @__PURE__ */ new Date()).toISOString();
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
-    return `${s.replace(" ", "T")}Z`;
-  }
-  return s;
-}
-function parseLoraNamesJson(rawJson) {
-  if (!rawJson) return void 0;
-  try {
-    const parsed = JSON.parse(rawJson);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      const cleaned = parsed.map((n) => String(n || "").trim()).filter(Boolean);
-      return cleaned.length > 0 ? cleaned : void 0;
-    }
-  } catch {
-  }
-  return void 0;
-}
-function extractMetadataFromPromptGraph(graph) {
-  let prompt = "";
-  let width = 1024;
-  let height = 1536;
-  let checkpointName = null;
-  let loraCount = 0;
-  const loraNames = [];
-  if (graph && typeof graph === "object" && !Array.isArray(graph)) {
-    for (const node of Object.values(graph)) {
-      if (!node || typeof node !== "object") continue;
-      const ct = String(node.class_type || "");
-      const ctLower = ct.toLowerCase();
-      const inputs = node.inputs || {};
-      if (typeof inputs.width === "number" && inputs.width >= 64) {
-        width = Math.round(inputs.width);
-      }
-      if (typeof inputs.height === "number" && inputs.height >= 64) {
-        height = Math.round(inputs.height);
-      }
-      for (const ckptKey of ["ckpt_name", "unet_name", "model_name", "diffusion_model"]) {
-        if (!checkpointName && typeof inputs[ckptKey] === "string" && inputs[ckptKey].trim()) {
-          checkpointName = inputs[ckptKey].trim().replace(/\\/g, "/").split("/").pop() || inputs[ckptKey].trim();
-        }
-      }
-      if (ctLower.includes("lora")) {
-        if (typeof inputs.lora_name === "string" && inputs.lora_name !== "None" && inputs.lora_name.trim()) {
-          loraCount++;
-          loraNames.push(inputs.lora_name.trim());
-        }
-        for (const [k, v] of Object.entries(inputs)) {
-          if (k.startsWith("lora_") && v && typeof v === "object" && v.on && v.lora) {
-            loraCount++;
-            loraNames.push(String(v.lora).trim());
-          }
-        }
-      }
-      const titleLower = String(node._meta?.title || "").toLowerCase();
-      if (!titleLower.includes("negative")) {
-        for (const textKey of ["text", "value", "prompt", "positive", "string", "text_g"]) {
-          const val = inputs[textKey];
-          if (typeof val === "string" && val.trim().length > prompt.length) {
-            prompt = val.trim();
-          }
-        }
-      }
-    }
-  }
-  return { prompt, width, height, checkpointName, loraCount, loraNames };
-}
-var init_promptGraphUtils = __esm({
-  "src/server/services/liveMonitor/promptGraphUtils.ts"() {
-  }
-});
-
-// src/server/services/liveMonitor/seriesTargetResolver.ts
-function resolveSeriesTargetForJob(explicitSeriesId, branchFromImageId, outputImageId = null, isUpscale = false) {
-  let targetSeriesId = explicitSeriesId && explicitSeriesId > 0 ? Number(explicitSeriesId) : null;
-  const sourceId = branchFromImageId && branchFromImageId > 0 ? Number(branchFromImageId) : null;
-  if (!targetSeriesId && !sourceId) {
-    return { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
-  }
-  if (!targetSeriesId && sourceId) {
-    const candidate = db.prepare(
-      `SELECT isi.series_id,
-                (SELECT MAX(step_order) FROM image_series_items WHERE series_id = isi.series_id) AS max_step
-         FROM image_series_items isi
-         WHERE isi.image_id = ?
-         ORDER BY (isi.step_order = max_step) DESC, isi.series_id DESC
-         LIMIT 1`
-    ).get(sourceId);
-    if (candidate) {
-      targetSeriesId = candidate.series_id;
-    }
-  }
-  if (targetSeriesId) {
-    if (isUpscale) {
-      return {
-        targetSeriesId,
-        targetImageId: sourceId,
-        isBranchSplit: false
-      };
-    }
-    const existingItems = db.prepare(`SELECT image_id FROM image_series_items WHERE series_id = ? ORDER BY step_order ASC`).all(targetSeriesId).filter((it) => !outputImageId || it.image_id !== Number(outputImageId));
-    if (existingItems.length > 0) {
-      const branchIdx = sourceId ? existingItems.findIndex((it) => it.image_id === sourceId) : existingItems.length - 1;
-      const isMiddleBranch = branchIdx >= 0 && branchIdx < existingItems.length - 1;
-      if (isMiddleBranch) {
-        return {
-          targetSeriesId: null,
-          targetImageId: sourceId,
-          isBranchSplit: true
-        };
-      }
-      return {
-        targetSeriesId,
-        targetImageId: sourceId,
-        isBranchSplit: false
-      };
-    }
-  }
-  return {
-    targetSeriesId: null,
-    targetImageId: sourceId,
-    isBranchSplit: false
-  };
-}
-var init_seriesTargetResolver = __esm({
-  "src/server/services/liveMonitor/seriesTargetResolver.ts"() {
-    init_db();
-  }
-});
-
-// src/server/services/liveMonitor/ghostCardAggregator.ts
-function isStaleOrphanedGhostRow(status, hasOutput, pid, ageSeconds, hasActiveSiblingInBatch = false) {
-  if (status === "completed" || hasOutput) return false;
-  if (isPromptActiveOrFinishedInComfy(pid) || isPromptRecentlySubmitted(pid)) return false;
-  if (pid) {
-    if (liveMonitorState.online && liveMonitorState.lastQueueFetchMs > 0 && ageSeconds > 20) {
-      return true;
-    }
-    return ageSeconds > 45 && liveMonitorState.runningCount === 0 && liveMonitorState.queuedCount === 0;
-  }
-  if (hasActiveSiblingInBatch) return false;
-  if (ageSeconds > 180) return true;
-  return ageSeconds > 45 && liveMonitorState.runningCount === 0 && liveMonitorState.queuedCount === 0;
-}
-function collectGenerationBatchGhosts(seenPromptIds) {
-  const rows = db.prepare(
-    `
-      SELECT
-        gi.id AS item_id,
-        gi.batch_id,
-        gi.item_index,
-        gi.prompt,
-        gi.comfyui_prompt_id,
-        gi.status,
-        gi.output_image_id,
-        gi.created_at,
-        gi.completed_at,
-        (strftime('%s', 'now') - strftime('%s', gi.created_at)) AS age_seconds,
-        gb.total_count,
-        gb.width,
-        gb.height,
-        gb.checkpoint_name,
-        gb.lora_count,
-        gb.lora_names_json,
-        gb.character_id,
-        gb.character_ids_json,
-        gb.series_id,
-        gb.branch_from_image_id,
-        c.name AS character_name,
-        w.name AS workflow_name
-      FROM generation_items gi
-      JOIN generation_batches gb ON gb.id = gi.batch_id
-      LEFT JOIN characters c ON c.id = gb.character_id
-      LEFT JOIN workflows w ON w.id = gb.workflow_id
-      WHERE
-        (
-          gi.status IN ('pending', 'submitted')
-          AND gi.created_at >= datetime('now', '-30 minutes')
-        )
-        OR (
-          gi.status = 'completed'
-          AND gi.completed_at >= datetime('now', '-25 seconds')
-        )
-      ORDER BY gi.batch_id DESC, gi.item_index ASC
-    `
-  ).all();
-  const activeComfyBatchIds = /* @__PURE__ */ new Set();
-  for (const r of rows) {
-    const pid = r.comfyui_prompt_id || null;
-    if (isPromptActiveOrFinishedInComfy(pid) || isPromptRecentlySubmitted(pid)) {
-      activeComfyBatchIds.add(Number(r.batch_id));
-    }
-  }
-  const validRowsByBatch = /* @__PURE__ */ new Map();
-  const validSubmittedRows = [];
-  for (const r of rows) {
-    const bid = Number(r.batch_id);
-    if (isBatchCancelled(bid)) continue;
-    const pid = r.comfyui_prompt_id || null;
-    if (isStaleOrphanedGhostRow(
-      r.status,
-      Boolean(r.output_image_id),
-      pid,
-      Number(r.age_seconds ?? 0),
-      activeComfyBatchIds.has(bid)
-    )) {
-      continue;
-    }
-    if (pid) seenPromptIds.add(pid);
-    if (r.status === "submitted" && !r.output_image_id) {
-      validSubmittedRows.push(r);
-    }
-    const list = validRowsByBatch.get(bid);
-    if (list) list.push(r);
-    else validRowsByBatch.set(bid, [r]);
-  }
-  const oldestSubmittedItemId = validSubmittedRows.length > 0 ? [...validSubmittedRows].sort(
-    (a, b) => a.batch_id !== b.batch_id ? a.batch_id - b.batch_id : a.item_index - b.item_index
-  )[0].item_id : null;
-  const finishedCountByBatch = /* @__PURE__ */ new Map();
-  const cancelledBatchSet = /* @__PURE__ */ new Set();
-  if (validRowsByBatch.size > 0) {
-    const batchIds = Array.from(validRowsByBatch.keys());
-    const placeholders = batchIds.map(() => "?").join(",");
-    const countRows = db.prepare(
-      `SELECT
-           batch_id,
-           SUM(CASE WHEN status IN ('completed', 'failed') THEN 1 ELSE 0 END) AS cnt,
-           SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_cnt
-         FROM generation_items
-         WHERE batch_id IN (${placeholders})
-         GROUP BY batch_id`
-    ).all(...batchIds);
-    for (const cr of countRows) {
-      const bId = Number(cr.batch_id);
-      finishedCountByBatch.set(bId, Number(cr.cnt || 0));
-      if (Number(cr.cancelled_cnt || 0) > 0) {
-        cancelledBatchSet.add(bId);
-      }
-    }
-  }
-  const allGhostCharIds = /* @__PURE__ */ new Set();
-  for (const batchRows of validRowsByBatch.values()) {
-    const sample = batchRows[0];
-    if (!sample) continue;
-    for (const cid of parseBatchCharacterIds(sample.character_ids_json, sample.character_id)) {
-      allGhostCharIds.add(cid);
-    }
-  }
-  const ghostCharNameById = /* @__PURE__ */ new Map();
-  if (allGhostCharIds.size > 0) {
-    const idList = Array.from(allGhostCharIds);
-    const placeholders = idList.map(() => "?").join(",");
-    for (const cRow of db.prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`).all(...idList)) {
-      ghostCharNameById.set(cRow.id, cRow.name);
-    }
-  }
-  const items = [];
-  for (const [bid, batchRows] of validRowsByBatch.entries()) {
-    const activeRows = batchRows.filter((r) => r.status !== "completed" && !r.output_image_id);
-    if (activeRows.length === 0 && (isBatchCancelled(bid) || cancelledBatchSet.has(bid))) {
-      continue;
-    }
-    const chosen = activeRows.length > 0 ? activeRows.find((r) => {
-      const p = r.comfyui_prompt_id || null;
-      return Boolean(
-        p && (liveMonitorState.runningPromptIds.has(p) || liveMonitorState.promptProgressMap.has(p) || liveMonitorState.finishedPromptIds.has(p))
-      );
-    }) || activeRows[0] : batchRows[batchRows.length - 1];
-    const pid = chosen.comfyui_prompt_id || null;
-    const { cardState, progressPercent } = resolvePromptProgressState(
-      pid,
-      chosen.status,
-      Boolean(chosen.output_image_id),
-      chosen.item_id === oldestSubmittedItemId
-    );
-    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : void 0;
-    const outputImgId = chosen.output_image_id ? Number(chosen.output_image_id) : null;
-    const seriesTarget = resolveSeriesTargetForJob(
-      chosen.series_id ? Number(chosen.series_id) : null,
-      chosen.branch_from_image_id ? Number(chosen.branch_from_image_id) : null,
-      outputImgId
-    );
-    const batchTotalCount = Math.max(1, Number(chosen.total_count || 1));
-    const finishedInBatch = finishedCountByBatch.get(bid) ?? 0;
-    const batchCurrentNumber = batchTotalCount > 1 ? Math.min(batchTotalCount, activeRows.length > 0 ? finishedInBatch + 1 : batchTotalCount) : 1;
-    const batchLoraNames = parseLoraNamesJson(chosen.lora_names_json);
-    const resolvedCharIds = parseBatchCharacterIds(chosen.character_ids_json, chosen.character_id);
-    const resolvedCharNames = resolvedCharIds.map((id) => ghostCharNameById.get(id)).filter((n) => Boolean(n));
-    items.push({
-      itemId: Number(chosen.item_id),
-      batchId: bid,
-      itemIndex: Number(chosen.item_index),
-      comfyuiPromptId: pid,
-      prompt: chosen.prompt || "",
-      state: cardState,
-      progressPercent,
-      width: Number(chosen.width || 1024),
-      height: Number(chosen.height || 1536),
-      checkpointName: chosen.checkpoint_name || queueMeta?.checkpointName || null,
-      workflowName: chosen.workflow_name || null,
-      loraCount: Number(chosen.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
-      loraNames: batchLoraNames || queueMeta?.loraNames || void 0,
-      characterId: resolvedCharIds[0] ?? (chosen.character_id ? Number(chosen.character_id) : null),
-      ...resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {},
-      characterName: resolvedCharNames.length > 0 ? resolvedCharNames.join(" \xB7 ") : chosen.character_name || null,
-      outputImageId: outputImgId,
-      targetSeriesId: seriesTarget.targetSeriesId,
-      targetImageId: seriesTarget.targetImageId,
-      isBranchSplit: seriesTarget.isBranchSplit,
-      batchTotalCount,
-      batchCurrentNumber,
-      createdAt: toIsoUtc(chosen.created_at)
-    });
-  }
-  return items;
-}
-function collectReproductionJobGhosts(seenPromptIds, existingCount) {
-  const reproRows = db.prepare(
-    `
-      SELECT
-        rj.id AS job_id,
-        rj.source_image_id,
-        rj.workflow_id,
-        rj.comfyui_prompt_id,
-        rj.status,
-        rj.output_image_ids_json,
-        rj.submitted_at,
-        rj.completed_at,
-        (strftime('%s', 'now') - strftime('%s', rj.submitted_at)) AS age_seconds,
-        i.width AS img_width,
-        i.height AS img_height,
-        im.positive_prompt AS img_prompt,
-        im.checkpoint_name AS img_checkpoint,
-        w.name AS workflow_name,
-        (
-          SELECT COUNT(*) FROM image_models imod
-          WHERE imod.image_id = rj.source_image_id AND imod.model_type = 'lora'
-        ) AS img_lora_count,
-        (
-          SELECT json_group_array(imod.model_name) FROM image_models imod
-          WHERE imod.image_id = rj.source_image_id AND imod.model_type = 'lora'
-        ) AS img_lora_names_json,
-        (
-          SELECT ic.character_id FROM image_characters ic
-          WHERE ic.image_id = rj.source_image_id AND ic.status = 'confirmed'
-          LIMIT 1
-        ) AS char_id,
-        (
-          SELECT c.name FROM image_characters ic
-          JOIN characters c ON c.id = ic.character_id
-          WHERE ic.image_id = rj.source_image_id AND ic.status = 'confirmed'
-          LIMIT 1
-        ) AS char_name
-      FROM reproduction_jobs rj
-      LEFT JOIN images i ON i.id = rj.source_image_id
-      LEFT JOIN image_metadata im ON im.image_id = rj.source_image_id
-      LEFT JOIN workflows w ON w.id = rj.workflow_id
-      WHERE
-        (
-          rj.status IN ('queued', 'running')
-          AND rj.submitted_at >= datetime('now', '-30 minutes')
-        )
-        OR (
-          rj.status = 'completed'
-          AND rj.completed_at >= datetime('now', '-25 seconds')
-        )
-      ORDER BY rj.id DESC
-    `
-  ).all();
-  const validReproEntries = [];
-  for (const rj of reproRows) {
-    const pid = rj.comfyui_prompt_id || null;
-    if (pid && seenPromptIds.has(pid)) continue;
-    let outputImageId = null;
-    try {
-      const parsedIds = JSON.parse(rj.output_image_ids_json || "[]");
-      if (Array.isArray(parsedIds) && parsedIds.length > 0) {
-        outputImageId = Number(parsedIds[0]);
-      }
-    } catch {
-      outputImageId = null;
-    }
-    if (isStaleOrphanedGhostRow(rj.status, Boolean(outputImageId), pid, Number(rj.age_seconds ?? 0))) {
-      continue;
-    }
-    if (pid) seenPromptIds.add(pid);
-    validReproEntries.push({ rj, pid, outputImageId });
-  }
-  const activeReproJobIds = validReproEntries.filter((entry) => entry.rj.status !== "completed" && !entry.outputImageId).map((entry) => Number(entry.rj.job_id));
-  const oldestActiveReproJobId = activeReproJobIds.length > 0 ? Math.min(...activeReproJobIds) : null;
-  const items = [];
-  for (const { rj, pid, outputImageId } of validReproEntries) {
-    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : void 0;
-    const { cardState, progressPercent } = resolvePromptProgressState(
-      pid,
-      rj.status,
-      Boolean(outputImageId),
-      existingCount === 0 && oldestActiveReproJobId !== null && Number(rj.job_id) === oldestActiveReproJobId
-    );
-    const reproLoraNames = queueMeta?.loraNames || parseLoraNamesJson(rj.img_lora_names_json);
-    const seriesTarget = rj.source_image_id ? resolveSeriesTargetForJob(null, Number(rj.source_image_id), outputImageId, true) : { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
-    items.push({
-      itemId: 1e6 + Number(rj.job_id),
-      batchId: 1e6 + Number(rj.job_id),
-      itemIndex: 1,
-      comfyuiPromptId: pid,
-      prompt: queueMeta?.prompt || rj.img_prompt || rj.workflow_name || `Workflow Run #${rj.job_id}`,
-      state: cardState,
-      progressPercent,
-      width: Number(queueMeta?.width || rj.img_width || 1024),
-      height: Number(queueMeta?.height || rj.img_height || 1536),
-      checkpointName: queueMeta?.checkpointName || rj.img_checkpoint || null,
-      workflowName: rj.workflow_name || null,
-      loraCount: Number(queueMeta?.loraCount ?? rj.img_lora_count ?? 0),
-      loraNames: reproLoraNames,
-      characterId: rj.char_id ? Number(rj.char_id) : null,
-      characterName: rj.char_name || null,
-      outputImageId,
-      targetSeriesId: seriesTarget.targetSeriesId,
-      targetImageId: seriesTarget.targetImageId,
-      isBranchSplit: seriesTarget.isBranchSplit,
-      createdAt: toIsoUtc(rj.submitted_at)
-    });
-  }
-  return items;
-}
-function collectExternalQueueGhosts(seenPromptIds, existingCount) {
-  const liveQueuePromptIds = [
-    ...Array.from(liveMonitorState.runningPromptIds),
-    ...Array.from(liveMonitorState.pendingPromptIds)
-  ];
-  const items = [];
-  let externalIdx = 1;
-  for (const pid of liveQueuePromptIds) {
-    if (seenPromptIds.has(pid)) continue;
-    seenPromptIds.add(pid);
-    const queueMeta = liveMonitorState.queuePromptMetaMap.get(pid);
-    const regMeta = liveMonitorState.queuePromptSeriesMap.get(pid);
-    const seriesTarget = regMeta ? resolveSeriesTargetForJob(
-      regMeta.targetSeriesId ?? null,
-      regMeta.sourceImageId,
-      null,
-      Boolean(regMeta.isUpscale)
-    ) : { targetSeriesId: null, targetImageId: null, isBranchSplit: false };
-    const { cardState, progressPercent } = resolvePromptProgressState(
-      pid,
-      "submitted",
-      false,
-      existingCount + items.length === 0 && liveMonitorState.runningPromptIds.has(pid)
-    );
-    let numericHash = 2e6 + externalIdx++;
-    for (let i = 0; i < pid.length; i++) {
-      numericHash = (numericHash * 31 + pid.charCodeAt(i)) % 9e8;
-    }
-    items.push({
-      itemId: numericHash,
-      batchId: numericHash,
-      itemIndex: externalIdx - 1,
-      comfyuiPromptId: pid,
-      prompt: regMeta?.prompt || queueMeta?.prompt || "ComfyUI Workflow Job",
-      state: cardState,
-      progressPercent,
-      width: regMeta?.width || queueMeta?.width || 1024,
-      height: regMeta?.height || queueMeta?.height || 1536,
-      checkpointName: queueMeta?.checkpointName || (regMeta ? "4x-ESRGAN Upscale" : "ComfyUI Workflow"),
-      workflowName: regMeta ? "4x-ESRGAN Upscale" : "ComfyUI Workflow",
-      loraCount: queueMeta?.loraCount || 0,
-      loraNames: queueMeta?.loraNames || void 0,
-      characterId: regMeta?.characterId ?? null,
-      characterName: regMeta?.characterName ?? null,
-      outputImageId: null,
-      targetSeriesId: seriesTarget.targetSeriesId,
-      targetImageId: seriesTarget.targetImageId,
-      isBranchSplit: seriesTarget.isBranchSplit,
-      createdAt: new Date(queueMeta?.firstSeenMs || regMeta?.registeredAtMs || Date.now()).toISOString()
-    });
-  }
-  return items;
-}
-function getActiveGhostItems() {
-  try {
-    const seenPromptIds = /* @__PURE__ */ new Set();
-    const ghostItems = collectGenerationBatchGhosts(seenPromptIds);
-    ghostItems.push(...collectReproductionJobGhosts(seenPromptIds, ghostItems.length));
-    ghostItems.push(...collectExternalQueueGhosts(seenPromptIds, ghostItems.length));
-    ghostItems.sort((a, b) => {
-      const ta = Date.parse(a.createdAt) || 0;
-      const tb = Date.parse(b.createdAt) || 0;
-      if (tb !== ta) return tb - ta;
-      if (b.batchId !== a.batchId) return b.batchId - a.batchId;
-      return b.itemIndex - a.itemIndex;
-    });
-    return ghostItems;
-  } catch {
-    return [];
-  }
-}
-var init_ghostCardAggregator = __esm({
-  "src/server/services/liveMonitor/ghostCardAggregator.ts"() {
-    init_db();
-    init_liveMonitorState();
-    init_promptGraphUtils();
-    init_seriesTargetResolver();
-    init_characterBatchUtils();
-  }
-});
-
-// src/server/services/modelInventoryService.ts
-var modelInventoryService_exports = {};
-__export(modelInventoryService_exports, {
-  extractComfyObjectInfoChoices: () => extractComfyObjectInfoChoices,
-  listModelInventory: () => listModelInventory,
-  syncModelInventory: () => syncModelInventory,
-  updateLoraMentionConfig: () => updateLoraMentionConfig,
-  updateLoraVisibility: () => updateLoraVisibility,
-  updateModelConfig: () => updateModelConfig,
-  updateModelVisibility: () => updateModelVisibility
-});
-import fs10 from "fs";
-import path10 from "path";
-import crypto3 from "crypto";
-function extractComfyObjectInfoChoices(objectInfo, nodeClass, inputField) {
-  const nodeDef = objectInfo?.[nodeClass];
-  const fieldDef = nodeDef?.input?.required?.[inputField] ?? nodeDef?.input?.optional?.[inputField];
-  if (!Array.isArray(fieldDef)) return [];
-  let rawOptions = null;
-  if (Array.isArray(fieldDef[0])) {
-    rawOptions = fieldDef[0];
-  } else if (fieldDef[0] === "COMBO" && Array.isArray(fieldDef[1]?.options)) {
-    rawOptions = fieldDef[1].options;
-  }
-  if (!rawOptions) return [];
-  return rawOptions.map((v) => String(v ?? "").trim()).filter((v) => Boolean(v) && v !== "None");
-}
-async function computeModelHashesIfFeasible(filePath, size) {
-  if (size > 350 * 1024 * 1024) {
-    return { sha256: null, autov2: null };
-  }
-  try {
-    const data = await fs10.promises.readFile(filePath);
-    const hex = crypto3.createHash("sha256").update(data).digest("hex");
-    return { sha256: hex, autov2: hex.slice(0, 10) };
-  } catch {
-    return { sha256: null, autov2: null };
-  }
-}
-function syncModelInventory() {
-  if (inFlightModelSync) {
-    queuedModelSync = true;
-    return inFlightModelSync;
-  }
-  const run = (async () => {
-    try {
-      let result = await runSyncModelInventoryOnce();
-      while (queuedModelSync) {
-        queuedModelSync = false;
-        result = await runSyncModelInventoryOnce();
-      }
-      return result;
-    } finally {
-      inFlightModelSync = null;
-    }
-  })();
-  inFlightModelSync = run;
-  return run;
-}
-async function runSyncModelInventoryOnce() {
-  const walkModelRoot = async (rootDir, defaultType, includeSubfolderRelPath) => {
-    const found = /* @__PURE__ */ new Map();
-    if (!rootDir) return found;
-    const entries = await walkDirectoryFilesAsync(rootDir, {
-      extensions: MODEL_EXTS,
-      includeStat: true,
-      minSizeBytes: 1,
-      initialModelType: defaultType,
-      modelTypeByDirName: MODEL_DIR_TYPE_MAP
-    });
-    for (const entry of entries) {
-      const key = entry.filename.toLowerCase();
-      if (!found.has(key)) {
-        found.set(key, {
-          fullPath: entry.fullPath,
-          filename: entry.filename,
-          relativeToCategory: includeSubfolderRelPath ? entry.relativeToCategory || entry.filename : entry.filename,
-          modelType: entry.modelType,
-          size: entry.size
-        });
-      }
-    }
-    return found;
-  };
-  const downloadsDirResolved = path10.resolve(appConfig.downloadsDir || "");
-  const comfyDirResolved = path10.resolve(appConfig.comfyuiModelsDir || "");
-  const dirsOverlap = Boolean(downloadsDirResolved && comfyDirResolved) && (downloadsDirResolved === comfyDirResolved || downloadsDirResolved.startsWith(comfyDirResolved + path10.sep));
-  const [comfyModelsDirExists, downloadsDirExists, comfyDiskMap, downloadsDiskMap] = await Promise.all([
-    pathExistsAsync(appConfig.comfyuiModelsDir),
-    pathExistsAsync(appConfig.downloadsDir),
-    walkModelRoot(appConfig.comfyuiModelsDir, "other", true),
-    dirsOverlap ? Promise.resolve(/* @__PURE__ */ new Map()) : walkModelRoot(appConfig.downloadsDir, "lora", false)
-  ]);
-  let comfyApiOnline = false;
-  const comfyApiMap = /* @__PURE__ */ new Map();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3e3);
-    const res = await fetch(`${appConfig.comfyuiUrl}/object_info`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      comfyApiOnline = true;
-      const objInfo = await res.json();
-      const extractList = (nodeName, inputKey, mType) => {
-        const list = extractComfyObjectInfoChoices(objInfo, nodeName, inputKey);
-        for (const rawEntry of list) {
-          const normalizedRaw = rawEntry.replace(/\\/g, "/").trim();
-          const filename = normalizedRaw.split("/").pop() || normalizedRaw;
-          const key = filename.toLowerCase();
-          if (!comfyApiMap.has(key)) {
-            comfyApiMap.set(key, { filename, rawName: normalizedRaw, modelType: mType });
-          }
-        }
-      };
-      extractList("CheckpointLoaderSimple", "ckpt_name", "checkpoint");
-      extractList("LoraLoader", "lora_name", "lora");
-      extractList("VAELoader", "vae_name", "vae");
-      extractList("ControlNetLoader", "control_net_name", "controlnet");
-      extractList("UpscaleModelLoader", "model_name", "upscaler");
-      extractList("CLIPLoader", "clip_name", "clip");
-      extractList("DualCLIPLoader", "clip_name1", "clip");
-      extractList("DualCLIPLoader", "clip_name2", "clip");
-      extractList("CLIPLoaderGGUF", "clip_name", "clip");
-      extractList("UNETLoader", "unet_name", "diffusion");
-      extractList("UnetLoaderGGUF", "unet_name", "diffusion");
-    }
-  } catch {
-  }
-  const allSeenKeys = /* @__PURE__ */ new Set([
-    ...comfyDiskMap.keys(),
-    ...downloadsDiskMap.keys(),
-    ...comfyApiMap.keys()
-  ]);
-  const verifiedInstalledKeys = /* @__PURE__ */ new Set();
-  const existingByFilename = /* @__PURE__ */ new Map();
-  let existingInstalledCount = 0;
-  for (const row of db.prepare(
-    `SELECT id, filename, file_path, file_size, sha256_hash, autov2_hash,
-              is_installed, comfyui_path, download_file_path
-       FROM models`
-  ).all()) {
-    existingByFilename.set(String(row.filename).toLowerCase(), row);
-    if (row.is_installed) existingInstalledCount += 1;
-  }
-  let inventoryChanged = false;
-  for (const key of allSeenKeys) {
-    const comfyDisk = comfyDiskMap.get(key) || null;
-    const dlDisk = downloadsDiskMap.get(key) || null;
-    const apiEntry = comfyApiMap.get(key) || null;
-    const hasCompleteComfyDiskCopy = Boolean(
-      comfyDisk && (!dlDisk || comfyDisk.size === dlDisk.size)
-    );
-    const isComfyAvailable = Boolean(apiEntry || hasCompleteComfyDiskCopy);
-    const primaryDisk = comfyDisk || dlDisk;
-    const canonicalFilename = apiEntry?.filename || primaryDisk?.filename || key;
-    const resolvedType = apiEntry?.modelType || (comfyDisk && comfyDisk.modelType !== "other" ? comfyDisk.modelType : null) || dlDisk?.modelType || "other";
-    const resolvedPath = comfyDisk?.fullPath || dlDisk?.fullPath || null;
-    const resolvedSize = comfyDisk?.size ?? dlDisk?.size ?? null;
-    const comfyuiPath = isComfyAvailable ? apiEntry?.rawName || comfyDisk?.relativeToCategory || canonicalFilename : null;
-    const downloadFilePath = dlDisk?.fullPath || null;
-    const existing = existingByFilename.get(key);
-    let sha256 = existing?.sha256_hash || null;
-    let autov2 = existing?.autov2_hash || null;
-    if (primaryDisk && (!sha256 || existing?.file_size !== primaryDisk.size)) {
-      const computed = await computeModelHashesIfFeasible(primaryDisk.fullPath, primaryDisk.size);
-      sha256 = computed.sha256;
-      autov2 = computed.autov2;
-    }
-    const sourceType = apiEntry && !comfyDisk && !dlDisk ? "comfyui_api" : "filesystem";
-    const installedFlag = isComfyAvailable ? 1 : 0;
-    if (isComfyAvailable) {
-      verifiedInstalledKeys.add(key);
-    }
-    const nextFilePath = resolvedPath ?? existing?.file_path ?? null;
-    const nextFileSize = resolvedSize ?? existing?.file_size ?? null;
-    if (!existing || Boolean(existing.is_installed) !== Boolean(installedFlag) || (existing.comfyui_path || null) !== comfyuiPath || (existing.download_file_path || null) !== downloadFilePath || (existing.file_path || null) !== nextFilePath || (existing.file_size ?? null) !== nextFileSize) {
-      inventoryChanged = true;
-    }
-    db.prepare(
-      `INSERT INTO models
-        (name, filename, model_type, file_path, file_size, sha256_hash, autov2_hash, is_installed, source_type, comfyui_path, download_file_path, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(filename) DO UPDATE SET
-         model_type = CASE WHEN excluded.model_type != 'other' THEN excluded.model_type ELSE models.model_type END,
-         file_path = COALESCE(excluded.file_path, models.file_path),
-         file_size = COALESCE(excluded.file_size, models.file_size),
-         sha256_hash = COALESCE(excluded.sha256_hash, models.sha256_hash),
-         autov2_hash = COALESCE(excluded.autov2_hash, models.autov2_hash),
-         is_installed = excluded.is_installed,
-         source_type = CASE WHEN excluded.source_type = 'filesystem' THEN 'filesystem' ELSE models.source_type END,
-         comfyui_path = excluded.comfyui_path,
-         download_file_path = excluded.download_file_path,
-         last_seen_at = datetime('now')`
-    ).run(
-      canonicalFilename.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, ""),
-      canonicalFilename,
-      resolvedType,
-      resolvedPath,
-      resolvedSize,
-      sha256,
-      autov2,
-      installedFlag,
-      sourceType,
-      comfyuiPath,
-      downloadFilePath
-    );
-  }
-  const hasAuthoritativeUninstallSource = comfyApiOnline || comfyModelsDirExists && comfyDiskMap.size > 0;
-  if (hasAuthoritativeUninstallSource) {
-    for (const [key, existing] of existingByFilename.entries()) {
-      if (!verifiedInstalledKeys.has(key)) {
-        const dlEntry = downloadsDiskMap.get(key) || null;
-        const nextDlPath = dlEntry?.fullPath || null;
-        if (Boolean(existing.is_installed) || existing.comfyui_path !== null || (existing.download_file_path || null) !== nextDlPath) {
-          inventoryChanged = true;
-          db.prepare(
-            `UPDATE models
-             SET is_installed = 0,
-                 comfyui_path = NULL,
-                 download_file_path = ?
-             WHERE LOWER(filename) = ?`
-          ).run(nextDlPath, key);
-        }
-      }
-    }
-  } else {
-    if (existingInstalledCount > 0 && comfyModelsDirExists && comfyDiskMap.size === 0) {
-      logger.warn(
-        "ModelSync",
-        `COMFYUI_MODELS_DIR (${appConfig.comfyuiModelsDir}) returned 0 files while ComfyUI is offline; preserving ${existingInstalledCount} existing installed model(s)`
-      );
-    }
-    if (downloadsDirExists) {
-      for (const [key, existing] of existingByFilename.entries()) {
-        const dlEntry = downloadsDiskMap.get(key) || null;
-        const nextDlPath = dlEntry?.fullPath || null;
-        if ((existing.download_file_path || null) !== nextDlPath) {
-          inventoryChanged = true;
-          db.prepare(`UPDATE models SET download_file_path = ? WHERE LOWER(filename) = ?`).run(
-            nextDlPath,
-            key
-          );
-        }
-      }
-    }
-  }
-  if (inventoryChanged || !hasCompletedInitialDependencySync) {
-    hasCompletedInitialDependencySync = true;
-    const allImgIds = db.prepare("SELECT id FROM images WHERE is_missing = 0").all();
-    for (const row of allImgIds) {
-      recomputeImageDependencyStatus(row.id);
-    }
-    invalidateInstalledModelsCache();
-    invalidateStorageUsageStatsCache();
-    if (inventoryChanged) {
-      notifyWorkspaceDataChanged();
-    }
-  }
-  return listModelInventory();
-}
-function listModelInventory(options) {
-  const compact = Boolean(options?.compact);
-  return getOrBuildStampedCatalog(compact ? "models:compact" : "models:full", () => {
-    if (compact) {
-      const rows2 = db.prepare(
-        `
-          SELECT
-            id, name, filename, model_type, lora_category, file_path, file_size,
-            sha256_hash, autov2_hash, is_installed, comfyui_path, download_file_path,
-            is_hidden, source_type, download_url, civitai_id, civitai_version_id,
-            civitai_url, base_model, recommended_weight, preview_images_json,
-            civitai_fetched_at, hf_repo_id, user_notes, nickname, mention_enabled,
-            llm_description, last_seen_at, civitai_creator_username,
-            is_own_civitai_upload, civitai_stats_synced_at
-          FROM models
-          ORDER BY is_installed DESC, filename COLLATE NOCASE ASC
-        `
-      ).all();
-      return rows2.map((r) => {
-        const isInstalled = Boolean(r.is_installed);
-        const downloadFilePath = r.download_file_path || null;
-        return {
-          id: r.id,
-          name: r.name,
-          filename: r.filename,
-          modelType: r.model_type,
-          loraCategory: r.lora_category || "unclassified",
-          filePath: r.file_path || null,
-          fileSize: r.file_size ?? null,
-          sha256Hash: r.sha256_hash || null,
-          autov2Hash: r.autov2_hash || null,
-          isInstalled,
-          isDownloadedPendingImport: Boolean(!isInstalled && downloadFilePath),
-          comfyuiPath: r.comfyui_path || null,
-          downloadFilePath,
-          isHidden: Boolean(r.is_hidden),
-          sourceType: r.source_type,
-          downloadUrl: r.download_url || null,
-          civitaiId: r.civitai_id || null,
-          civitaiVersionId: r.civitai_version_id || null,
-          civitaiUrl: r.civitai_url || null,
-          baseModel: r.base_model || null,
-          recommendedWeight: r.recommended_weight !== null && r.recommended_weight !== void 0 ? Number(r.recommended_weight) : null,
-          civitaiDescription: null,
-          previewImages: parsePreviewImagesJson(r.preview_images_json, r.id).slice(0, 1),
-          civitaiFetchedAt: r.civitai_fetched_at || null,
-          hfRepoId: r.hf_repo_id || null,
-          userNotes: r.user_notes || null,
-          nickname: r.nickname || null,
-          mentionEnabled: Boolean(r.mention_enabled),
-          llmDescription: r.llm_description || null,
-          averageRating: 0,
-          lastSeenAt: r.last_seen_at,
-          dependentImageCount: 0,
-          dependentWorkflowCount: 0,
-          civitaiCreatorUsername: r.civitai_creator_username || null,
-          isOwnCivitaiUpload: Boolean(r.is_own_civitai_upload),
-          civitaiStats: null,
-          civitaiComments: [],
-          civitaiStatsSyncedAt: r.civitai_stats_synced_at || null
-        };
-      });
-    }
-    const rows = db.prepare(
-      `
-        SELECT
-          m.*,
-          COUNT(DISTINCT i.id) AS dependentImageCount,
-          COUNT(DISTINCT iw.workflow_id) AS dependentWorkflowCount,
-          AVG(CASE WHEN rt.rating > 0 THEN rt.rating ELSE NULL END) AS avgRating
-        FROM models m
-        LEFT JOIN image_models im ON LOWER(im.model_name) = LOWER(m.filename)
-        LEFT JOIN images i ON i.id = im.image_id AND i.is_missing = 0
-        LEFT JOIN ratings rt ON rt.content_hash = i.content_hash
-        LEFT JOIN image_workflows iw ON iw.image_id = i.id
-        GROUP BY m.id
-        ORDER BY m.is_installed DESC, dependentImageCount DESC, m.filename COLLATE NOCASE ASC
-      `
-    ).all();
-    return rows.map((r) => {
-      const isInstalled = Boolean(r.is_installed);
-      const downloadFilePath = r.download_file_path || null;
-      return {
-        id: r.id,
-        name: r.name,
-        filename: r.filename,
-        modelType: r.model_type,
-        loraCategory: r.lora_category || "unclassified",
-        filePath: r.file_path || null,
-        fileSize: r.file_size ?? null,
-        sha256Hash: r.sha256_hash || null,
-        autov2Hash: r.autov2_hash || null,
-        isInstalled,
-        isDownloadedPendingImport: Boolean(!isInstalled && downloadFilePath),
-        comfyuiPath: r.comfyui_path || null,
-        downloadFilePath,
-        isHidden: Boolean(r.is_hidden),
-        sourceType: r.source_type,
-        downloadUrl: r.download_url || null,
-        civitaiId: r.civitai_id || null,
-        civitaiVersionId: r.civitai_version_id || null,
-        civitaiUrl: r.civitai_url || null,
-        baseModel: r.base_model || null,
-        recommendedWeight: r.recommended_weight !== null && r.recommended_weight !== void 0 ? Number(r.recommended_weight) : null,
-        civitaiDescription: r.civitai_description || null,
-        previewImages: parsePreviewImagesJson(r.preview_images_json, r.id),
-        civitaiFetchedAt: r.civitai_fetched_at || null,
-        hfRepoId: r.hf_repo_id || null,
-        userNotes: r.user_notes || null,
-        nickname: r.nickname || null,
-        mentionEnabled: Boolean(r.mention_enabled),
-        llmDescription: r.llm_description || null,
-        averageRating: Number(r.avgRating ? Number(r.avgRating).toFixed(2) : 0),
-        lastSeenAt: r.last_seen_at,
-        dependentImageCount: Number(r.dependentImageCount || 0),
-        dependentWorkflowCount: Number(r.dependentWorkflowCount || 0),
-        civitaiCreatorUsername: r.civitai_creator_username || null,
-        isOwnCivitaiUpload: Boolean(r.is_own_civitai_upload),
-        civitaiStats: parseCivitaiStatsJson(r.civitai_stats_json),
-        civitaiComments: parseCivitaiCommentsJson(r.civitai_comments_json),
-        civitaiStatsSyncedAt: r.civitai_stats_synced_at || null
-      };
-    });
-  });
-}
-function updateLoraVisibility(loraName, isHidden) {
-  const cleanName = loraName.trim();
-  const hiddenFlag = isHidden ? 1 : 0;
-  db.prepare(
-    `INSERT INTO models (name, filename, model_type, lora_category, is_hidden)
-     VALUES (?, ?, 'lora', 'unclassified', ?)
-     ON CONFLICT(filename) DO UPDATE SET
-       is_hidden = excluded.is_hidden`
-  ).run(cleanName.replace(/\.(safetensors|pt|ckpt)$/i, ""), cleanName, hiddenFlag);
-  invalidateInstalledModelsCache();
-}
-function updateLoraMentionConfig(input) {
-  const {
-    loraName,
-    name,
-    mentionEnabled,
-    nickname,
-    defaultModelStrength,
-    defaultClipStrength,
-    triggerWord,
-    llmDescription
-  } = input;
-  const existingRow = db.prepare(
-    `SELECT id, name, filename, nickname, mention_enabled, default_model_strength, default_clip_strength, trigger_word, llm_description
-       FROM models WHERE LOWER(filename) = LOWER(?)`
-  ).get(loraName);
-  let nextName = existingRow?.name ?? loraName.replace(/\.(safetensors|pt|ckpt)$/i, "");
-  if (name !== void 0) {
-    const cleanName = typeof name === "string" ? name.trim() : "";
-    if (!cleanName) {
-      throw new Error("Model name cannot be empty");
-    }
-    nextName = cleanName;
-  }
-  const cleanNick = nickname !== void 0 ? typeof nickname === "string" ? nickname.trim().replace(/^@+/, "").toLowerCase() || null : null : existingRow?.nickname ?? null;
-  if (cleanNick) {
-    const existing = db.prepare(
-      `SELECT filename FROM models WHERE LOWER(nickname) = ? AND LOWER(filename) != LOWER(?)`
-    ).get(cleanNick, loraName);
-    if (existing) {
-      throw new Error(`Nickname "@${cleanNick}" is already assigned to ${existing.filename}`);
-    }
-  }
-  const cleanTriggerWord = triggerWord !== void 0 ? typeof triggerWord === "string" ? triggerWord.trim() || null : null : existingRow?.trigger_word ?? null;
-  const cleanLlmDescription = llmDescription !== void 0 ? typeof llmDescription === "string" ? llmDescription.trim() || null : null : existingRow?.llm_description ?? null;
-  const cleanModelStr = defaultModelStrength !== void 0 && !Number.isNaN(Number(defaultModelStrength)) ? Math.max(-10, Math.min(10, Number(defaultModelStrength))) : existingRow?.default_model_strength ?? 1;
-  const cleanClipStr = defaultClipStrength !== void 0 && !Number.isNaN(Number(defaultClipStrength)) ? Math.max(-10, Math.min(10, Number(defaultClipStrength))) : existingRow?.default_clip_strength ?? 1;
-  const isMention = mentionEnabled !== void 0 ? mentionEnabled ? 1 : 0 : existingRow?.mention_enabled ?? 0;
-  if (existingRow) {
-    db.prepare(
-      `UPDATE models
-       SET name = ?,
-           nickname = ?,
-           mention_enabled = ?,
-           default_model_strength = ?,
-           default_clip_strength = ?,
-           trigger_word = ?,
-           llm_description = ?
-       WHERE id = ?`
-    ).run(
-      nextName,
-      cleanNick,
-      isMention,
-      cleanModelStr,
-      cleanClipStr,
-      cleanTriggerWord,
-      cleanLlmDescription,
-      existingRow.id
-    );
-  } else {
-    db.prepare(
-      `INSERT INTO models (name, filename, model_type, lora_category, nickname, mention_enabled, default_model_strength, default_clip_strength, trigger_word, llm_description)
-       VALUES (?, ?, 'lora', 'unclassified', ?, ?, ?, ?, ?, ?)`
-    ).run(
-      nextName,
-      loraName,
-      cleanNick,
-      isMention,
-      cleanModelStr,
-      cleanClipStr,
-      cleanTriggerWord,
-      cleanLlmDescription
-    );
-  }
-  invalidateInstalledModelsCache();
-}
-function updateModelVisibility(modelId, isHidden) {
-  const result = db.prepare(`UPDATE models SET is_hidden = ? WHERE id = ?`).run(isHidden ? 1 : 0, modelId);
-  if (result.changes === 0) {
-    throw new Error(`Model #${modelId} not found`);
-  }
-  invalidateInstalledModelsCache();
-}
-function updateModelConfig(modelId, input) {
-  const existingRow = db.prepare(
-    `SELECT id, name, filename, nickname, mention_enabled, llm_description, user_notes
-       FROM models WHERE id = ?`
-  ).get(modelId);
-  if (!existingRow) {
-    throw new Error(`Model #${modelId} not found`);
-  }
-  let nextName = existingRow.name;
-  if (input.name !== void 0) {
-    const cleanName = typeof input.name === "string" ? input.name.trim() : "";
-    if (!cleanName) {
-      throw new Error("Model name cannot be empty");
-    }
-    nextName = cleanName;
-  }
-  const cleanNick = input.nickname !== void 0 ? typeof input.nickname === "string" ? input.nickname.trim().replace(/^@+/, "").toLowerCase() || null : null : existingRow.nickname ?? null;
-  if (cleanNick) {
-    const conflict = db.prepare(`SELECT filename FROM models WHERE LOWER(nickname) = ? AND id != ?`).get(cleanNick, modelId);
-    if (conflict) {
-      throw new Error(`Nickname "@${cleanNick}" is already assigned to ${conflict.filename}`);
-    }
-  }
-  const isMention = input.mentionEnabled !== void 0 ? input.mentionEnabled ? 1 : 0 : existingRow.mention_enabled ?? 0;
-  const cleanDetails = input.llmDescription !== void 0 ? typeof input.llmDescription === "string" ? input.llmDescription.trim() || null : null : existingRow.llm_description ?? null;
-  const cleanUserNotes = input.userNotes !== void 0 ? typeof input.userNotes === "string" ? input.userNotes.trim() || null : null : existingRow.user_notes ?? null;
-  db.prepare(
-    `UPDATE models
-     SET name = ?,
-         nickname = ?,
-         mention_enabled = ?,
-         llm_description = ?,
-         user_notes = ?
-     WHERE id = ?`
-  ).run(nextName, cleanNick, isMention, cleanDetails, cleanUserNotes, modelId);
-  invalidateInstalledModelsCache();
-}
-var inFlightModelSync, queuedModelSync, hasCompletedInitialDependencySync;
-var init_modelInventoryService = __esm({
-  "src/server/services/modelInventoryService.ts"() {
-    init_db();
-    init_config();
-    init_logger();
-    init_fsWalkService();
-    init_scannerService();
-    init_civitaiHttpAndParse();
-    init_civitaiModelStatsHelper();
-    init_civitaiModelEnrichmentService();
-    init_storageStatsService();
-    init_liveMonitorState();
-    init_stampedCatalogCache();
-    inFlightModelSync = null;
-    queuedModelSync = false;
-    hasCompletedInitialDependencySync = false;
-  }
-});
-
 // src/server/services/modelWatcherService.ts
 var modelWatcherService_exports = {};
 __export(modelWatcherService_exports, {
@@ -9189,8 +10050,8 @@ __export(modelWatcherService_exports, {
   startModelFilesystemWatcher: () => startModelFilesystemWatcher,
   stopModelFilesystemWatcher: () => stopModelFilesystemWatcher
 });
-import fs11 from "fs";
-import path11 from "path";
+import fs12 from "fs";
+import path13 from "path";
 import chokidar from "chokidar";
 function cancelPendingModelSync() {
   if (debounceTimer) {
@@ -9232,14 +10093,14 @@ function startModelFilesystemWatcher() {
   }
   const watchDir = appConfig.comfyuiModelsDir;
   if (!watchDir) return;
-  if (!fs11.existsSync(watchDir)) {
+  if (!fs12.existsSync(watchDir)) {
     logger.warn(
       "ModelWatcher",
       `COMFYUI_MODELS_DIR does not exist yet (${watchDir}); waiting for reconnect or periodic reconcile`
     );
     return;
   }
-  const isModelFile = (filePath) => MODEL_EXTS.has(path11.extname(filePath).toLowerCase());
+  const isModelFile = (filePath) => MODEL_EXTS.has(path13.extname(filePath).toLowerCase());
   modelWatcher = chokidar.watch(watchDir, {
     ignoreInitial: true,
     persistent: true,
@@ -9609,6 +10470,2918 @@ var init_comfyuiLiveMonitor = __esm({
   }
 });
 
+// src/shared/types.ts
+var init_types = __esm({
+  "src/shared/types.ts"() {
+    init_utils();
+  }
+});
+
+// src/server/services/workflowCompilerService.ts
+import fs13 from "fs";
+function writeFirstStringField(inputs, fields, value) {
+  for (const field of fields) {
+    if (field in inputs && typeof inputs[field] === "string") {
+      inputs[field] = value;
+      return true;
+    }
+  }
+  return false;
+}
+function findModelNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+  );
+  return entry?.[1] ?? null;
+}
+function findVaeNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.VAE,
+    (n) => String(n.class_type || "").includes("VAELoader") || Boolean(n.inputs && "vae_name" in n.inputs)
+  );
+  return entry?.[1] ?? null;
+}
+function findSamplerNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.SAMPLER,
+    (n) => String(n.class_type || "").includes("KSampler") || String(n.class_type || "").includes("SamplerCustom")
+  );
+  return entry?.[1] ?? null;
+}
+function findResolutionNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.RESOLUTION,
+    (n) => n.class_type === "ResolutionSelector" || Boolean(n.inputs && "aspect_ratio" in n.inputs) || /Empty.*Latent/i.test(String(n.class_type || ""))
+  );
+  return entry?.[1] ?? null;
+}
+function findPowerLoraNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.LORAS,
+    (n) => String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget)
+  );
+  const node = entry?.[1];
+  if (!node?.inputs) return null;
+  const isPowerLoader = String(node.class_type || "").toLowerCase().includes("power lora loader") || Boolean(node.inputs.PowerLoraLoaderHeaderWidget) || Object.keys(node.inputs).some((k) => /^lora_\d+$/i.test(k));
+  return isPowerLoader ? node : null;
+}
+function computeDimensionsFromMegapixels(aspectRatio, megapixels) {
+  const mp = Math.max(0.1, Math.min(10, Number(megapixels) || 1));
+  const totalPixels = mp * 1e6;
+  let ratioW = 1;
+  let ratioH = 1;
+  const match = String(aspectRatio).match(/(\d+(?:\.\d+)?)\s*[:\/x]\s*(\d+(?:\.\d+)?)/i);
+  if (match) {
+    ratioW = Math.max(0.1, parseFloat(match[1]));
+    ratioH = Math.max(0.1, parseFloat(match[2]));
+  }
+  const rawWidth = Math.sqrt(totalPixels * (ratioW / ratioH));
+  const rawHeight = Math.sqrt(totalPixels * (ratioH / ratioW));
+  const width = Math.max(64, Math.round(rawWidth / 64) * 64);
+  const height = Math.max(64, Math.round(rawHeight / 64) * 64);
+  return { width, height };
+}
+function getExecutableApiGraph(workflowRow) {
+  if (!workflowRow) return null;
+  let workflowHash = typeof workflowRow.workflow_hash === "string" ? workflowRow.workflow_hash : null;
+  if (!workflowHash && Number.isFinite(Number(workflowRow.id))) {
+    try {
+      const row = db.prepare("SELECT workflow_hash FROM workflows WHERE id = ?").get(Number(workflowRow.id));
+      workflowHash = row?.workflow_hash ?? null;
+    } catch {
+    }
+  }
+  const builtInDef = getBuiltInWorkflowByHash(workflowHash);
+  if (builtInDef) {
+    const diskGraph = loadBuiltInWorkflowDiskGraph(builtInDef);
+    if (diskGraph) {
+      const prefs = getBuiltInWorkflowPreferences(builtInDef.workflowHash);
+      return applyPreferencesToGraph(diskGraph, prefs);
+    }
+  }
+  if (workflowRow.api_workflow_json) {
+    try {
+      const parsed = JSON.parse(workflowRow.api_workflow_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
+        return parsed;
+      }
+    } catch {
+    }
+  }
+  if (workflowRow.visual_workflow_json) {
+    try {
+      const parsed = JSON.parse(workflowRow.visual_workflow_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
+        return parsed;
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function getWorkflowDefaults(workflowId) {
+  const wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(workflowId);
+  const apiGraph = getExecutableApiGraph(wfRow);
+  if (!apiGraph) {
+    return {
+      defaultCheckpoint: null,
+      defaultMegapixels: null,
+      defaultAspectRatio: null,
+      defaultSteps: null
+    };
+  }
+  let defaultCheckpoint = null;
+  const ckptNode = findModelNode(apiGraph);
+  if (ckptNode?.inputs) {
+    const rawCkpt = ckptNode.inputs.unet_name ?? ckptNode.inputs.ckpt_name;
+    if (typeof rawCkpt === "string" && rawCkpt.trim()) {
+      defaultCheckpoint = rawCkpt.trim();
+    }
+  }
+  let defaultMegapixels = null;
+  let defaultAspectRatio = null;
+  const resNode = findResolutionNode(apiGraph);
+  if (resNode?.inputs) {
+    const rawMp = Number(resNode.inputs.megapixels);
+    if (Number.isFinite(rawMp) && rawMp > 0) {
+      defaultMegapixels = rawMp;
+    }
+    if (typeof resNode.inputs.aspect_ratio === "string" && resNode.inputs.aspect_ratio.trim()) {
+      defaultAspectRatio = normalizeResolutionSelectorRatio(resNode.inputs.aspect_ratio.trim());
+    }
+  }
+  let defaultSteps = null;
+  const stepsNode = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.STEPS)?.[1];
+  const samplerNode = findSamplerNode(apiGraph);
+  const rawSteps = Number(stepsNode?.inputs?.steps ?? stepsNode?.inputs?.value ?? samplerNode?.inputs?.steps);
+  if (Number.isFinite(rawSteps) && rawSteps > 0) {
+    defaultSteps = Math.round(rawSteps);
+  }
+  return { defaultCheckpoint, defaultMegapixels, defaultAspectRatio, defaultSteps };
+}
+function findInlineUpscaleNodes(apiGraph) {
+  const taggedSwitch = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SWITCH);
+  const taggedScale = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SCALE);
+  if (taggedSwitch?.[1]?.inputs && taggedScale?.[1]?.inputs) {
+    return { switchNodeId: taggedSwitch[0], scaleNodeId: taggedScale[0] };
+  }
+  for (const [nodeId, node] of Object.entries(apiGraph)) {
+    if (!node || typeof node !== "object" || node.class_type !== "ComfySwitchNode") continue;
+    const onTrue = node.inputs?.on_true;
+    if (!Array.isArray(onTrue) || onTrue.length < 1) continue;
+    const scaleId = String(onTrue[0]);
+    const scaleNode = apiGraph[scaleId];
+    if (scaleNode?.class_type !== "ImageScaleToTotalPixels") continue;
+    const upstreamImg = scaleNode.inputs?.image;
+    if (Array.isArray(upstreamImg) && apiGraph[String(upstreamImg[0])]?.class_type === "ImageUpscaleWithModel") {
+      return { switchNodeId: nodeId, scaleNodeId: scaleId };
+    }
+  }
+  return null;
+}
+function injectPositivePromptIntoGraph(graph, nextPrompt, originalPrompt) {
+  const cleanNext = nextPrompt.trim();
+  const taggedPrompt = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.PROMPT);
+  if (taggedPrompt?.[1]?.inputs && writeFirstStringField(
+    taggedPrompt[1].inputs,
+    ["value", "text", "text_g", "prompt", "string"],
+    cleanNext
+  )) {
+    return true;
+  }
+  const origTrimmed = (originalPrompt || "").trim();
+  if (origTrimmed) {
+    for (const node of Object.values(graph)) {
+      if (!node || typeof node !== "object" || !node.inputs) continue;
+      for (const field of ["value", "text", "text_g", "text_l", "prompt", "positive", "string"]) {
+        if (typeof node.inputs[field] === "string" && node.inputs[field].trim() === origTrimmed) {
+          node.inputs[field] = cleanNext;
+          return true;
+        }
+      }
+    }
+  }
+  for (const node of Object.values(graph)) {
+    if (!node || typeof node !== "object" || !node.inputs) continue;
+    const classType = String(node.class_type || "");
+    const title = String(node._meta?.title || "").toLowerCase();
+    if (classType.includes("CLIPTextEncode") && !title.includes("negative")) {
+      if (writeFirstStringField(node.inputs, ["text", "text_g"], cleanNext)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function injectNegativePromptIntoGraph(graph, negativePrompt) {
+  if (typeof negativePrompt !== "string") return false;
+  const taggedNeg = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.NEGATIVE_PROMPT);
+  if (!taggedNeg?.[1]?.inputs) return false;
+  return writeFirstStringField(
+    taggedNeg[1].inputs,
+    ["text", "text_g", "value", "prompt", "string"],
+    negativePrompt.trim()
+  );
+}
+function injectLorasIntoGraph(graph, loras, options) {
+  const activeLoras = (loras || []).filter((l) => Boolean(l.loraName?.trim()));
+  let modified = false;
+  const loraRowLookup = db.prepare(
+    `SELECT comfyui_path, filename, trigger_word FROM models
+     WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
+     LIMIT 1`
+  );
+  const normalizeStem = (name) => name.trim().replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|pt|ckpt|pth|bin|gguf|sft)$/i, "").toLowerCase();
+  const resolvedLoras = [];
+  const seenStems = /* @__PURE__ */ new Set();
+  for (const lora of activeLoras) {
+    const stem = normalizeStem(lora.loraName);
+    if (!stem || seenStems.has(stem)) continue;
+    seenStems.add(stem);
+    const row = loraRowLookup.get(lora.loraName, lora.loraName);
+    const modelStrength = Number.isFinite(Number(lora.modelStrength)) ? Number(lora.modelStrength) : 1;
+    const clipStrength = Number.isFinite(Number(lora.clipStrength)) ? Number(lora.clipStrength) : modelStrength;
+    resolvedLoras.push({
+      comfyPath: row?.comfyui_path || row?.filename || lora.loraName,
+      stem,
+      modelStrength,
+      clipStrength,
+      triggerWord: (row?.trigger_word || "").trim()
+    });
+  }
+  const powerLoraNode = findPowerLoraNode(graph);
+  if (powerLoraNode?.inputs) {
+    const powerInputs = powerLoraNode.inputs;
+    for (const key of Object.keys(powerInputs)) {
+      if (/^lora_\d+$/i.test(key)) {
+        delete powerInputs[key];
+      }
+    }
+    resolvedLoras.forEach((entry, idx) => {
+      powerInputs[`lora_${idx + 1}`] = {
+        on: true,
+        lora: entry.comfyPath,
+        strength: entry.modelStrength
+      };
+    });
+    const enableLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.ENABLE_LORA);
+    if (enableLoraEntry?.[1]?.inputs && "value" in enableLoraEntry[1].inputs) {
+      enableLoraEntry[1].inputs.value = resolvedLoras.length > 0;
+    }
+    if (options?.updateTriggerNode !== false) {
+      const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
+      if (triggerEntry?.[1]?.inputs) {
+        const triggers = resolvedLoras.map((l) => l.triggerWord).filter(Boolean);
+        if (triggers.length > 0 || resolvedLoras.length === 0) {
+          writeFirstStringField(
+            triggerEntry[1].inputs,
+            ["string_b", "text", "value", "string"],
+            triggers.join(", ")
+          );
+        }
+      }
+    }
+    modified = true;
+  }
+  const taggedLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.LORAS);
+  const standardLoraNodes = Object.values(graph).filter(
+    (n) => n && typeof n === "object" && n.inputs && (n.class_type === "LoraLoader" || n.class_type === "LoraLoaderModelOnly")
+  );
+  for (const node of standardLoraNodes) {
+    const nodeLoraName = String(node.inputs.lora_name || "");
+    const nodeStem = normalizeStem(nodeLoraName);
+    const match = resolvedLoras.find((l) => l.stem === nodeStem) || (taggedLoraEntry?.[1] === node ? resolvedLoras[0] : void 0);
+    if (match) {
+      node.inputs.lora_name = match.comfyPath;
+      if ("strength_model" in node.inputs) node.inputs.strength_model = match.modelStrength;
+      if ("strength_clip" in node.inputs) node.inputs.strength_clip = match.clipStrength;
+    } else {
+      if ("strength_model" in node.inputs) node.inputs.strength_model = 0;
+      if ("strength_clip" in node.inputs) node.inputs.strength_clip = 0;
+    }
+    modified = true;
+  }
+  return modified;
+}
+function applySeedAndStepsToGraph(graph, seed, steps) {
+  let modified = false;
+  let wroteSeed = false;
+  let wroteSteps = false;
+  if (seed !== null) {
+    const seedEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.SEED);
+    if (seedEntry?.[1]?.inputs) {
+      const inputs = seedEntry[1].inputs;
+      const field = "noise_seed" in inputs ? "noise_seed" : "seed" in inputs ? "seed" : "value";
+      if (field in inputs) {
+        inputs[field] = seed;
+        wroteSeed = true;
+        modified = true;
+      }
+    }
+  }
+  if (steps !== null) {
+    const stepsEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.STEPS);
+    if (stepsEntry?.[1]?.inputs) {
+      const inputs = stepsEntry[1].inputs;
+      const field = "steps" in inputs ? "steps" : "value";
+      if (field in inputs) {
+        inputs[field] = steps;
+        wroteSteps = true;
+        modified = true;
+      }
+    }
+  }
+  const samplerNode = findSamplerNode(graph);
+  if (samplerNode?.inputs) {
+    const sInputs = samplerNode.inputs;
+    if (seed !== null && !wroteSeed) {
+      if ("noise_seed" in sInputs) {
+        sInputs.noise_seed = seed;
+        modified = true;
+      } else if ("seed" in sInputs) {
+        sInputs.seed = seed;
+        modified = true;
+      }
+    }
+    if (steps !== null && !wroteSteps && "steps" in sInputs) {
+      sInputs.steps = steps;
+      modified = true;
+    }
+  }
+  return modified;
+}
+function injectGenerationParamsIntoGraph(graph, params) {
+  let modified = false;
+  const modelPathLookup = db.prepare(
+    `SELECT comfyui_path, filename FROM models
+     WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
+     LIMIT 1`
+  );
+  if (typeof params.checkpointName === "string" && params.checkpointName.trim()) {
+    const rawCkpt = params.checkpointName.trim();
+    const row = modelPathLookup.get(rawCkpt, rawCkpt);
+    const resolvedCkpt = row?.comfyui_path || row?.filename || rawCkpt;
+    const ckptNode = findModelNode(graph);
+    if (ckptNode?.inputs) {
+      const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
+      ckptNode.inputs[ckptField] = resolvedCkpt;
+      modified = true;
+    }
+  }
+  if (typeof params.vaeName === "string" && params.vaeName.trim()) {
+    const rawVae = params.vaeName.trim();
+    if (rawVae.toLowerCase() !== "baked / default") {
+      const row = modelPathLookup.get(rawVae, rawVae);
+      const resolvedVae = row?.comfyui_path || row?.filename || rawVae;
+      const vaeNode = findVaeNode(graph);
+      if (vaeNode?.inputs && "vae_name" in vaeNode.inputs) {
+        vaeNode.inputs.vae_name = resolvedVae;
+        modified = true;
+      }
+    }
+  }
+  let parsedSeed = null;
+  if (params.seed !== void 0 && params.seed !== null && String(params.seed).trim() !== "") {
+    const candidate = Number(String(params.seed).trim());
+    if (Number.isFinite(candidate) && candidate >= 0) parsedSeed = Math.floor(candidate);
+  }
+  let parsedSteps = null;
+  if (params.steps !== void 0 && params.steps !== null) {
+    const candidate = Number(params.steps);
+    if (Number.isFinite(candidate) && candidate > 0) {
+      parsedSteps = Math.max(1, Math.min(200, Math.round(candidate)));
+    }
+  }
+  if (applySeedAndStepsToGraph(graph, parsedSeed, parsedSteps)) {
+    modified = true;
+  }
+  const samplerNode = findSamplerNode(graph);
+  if (samplerNode?.inputs) {
+    const sInputs = samplerNode.inputs;
+    if (params.cfg !== void 0 && params.cfg !== null) {
+      const parsedCfg = Number(params.cfg);
+      if (Number.isFinite(parsedCfg) && parsedCfg >= 0) {
+        sInputs.cfg = Number(parsedCfg.toFixed(2));
+        modified = true;
+      }
+    }
+    if (typeof params.sampler === "string" && params.sampler.trim()) {
+      if ("sampler_name" in sInputs) {
+        sInputs.sampler_name = params.sampler.trim();
+        modified = true;
+      } else if ("sampler" in sInputs) {
+        sInputs.sampler = params.sampler.trim();
+        modified = true;
+      }
+    }
+    if (typeof params.scheduler === "string" && params.scheduler.trim()) {
+      if ("scheduler" in sInputs) {
+        sInputs.scheduler = params.scheduler.trim();
+        modified = true;
+      }
+    }
+    if (params.denoise !== void 0 && params.denoise !== null) {
+      const parsedDenoise = Number(params.denoise);
+      if (Number.isFinite(parsedDenoise) && parsedDenoise >= 0) {
+        sInputs.denoise = Math.max(0, Math.min(1, Number(parsedDenoise.toFixed(3))));
+        modified = true;
+      }
+    }
+  }
+  if (params.batchSize !== void 0 && params.batchSize !== null) {
+    const parsedBatch = Number(params.batchSize);
+    if (Number.isFinite(parsedBatch) && parsedBatch >= 1) {
+      const clampedBatch = Math.max(1, Math.min(16, Math.round(parsedBatch)));
+      for (const node of Object.values(graph)) {
+        if (!node || typeof node !== "object" || !node.inputs) continue;
+        if ("batch_size" in node.inputs) {
+          node.inputs.batch_size = clampedBatch;
+          modified = true;
+        }
+      }
+    }
+  }
+  if (typeof params.aspectRatio === "string" && params.aspectRatio.trim()) {
+    const normalizedRatio = normalizeResolutionSelectorRatio(params.aspectRatio.trim());
+    const resNode = findResolutionNode(graph);
+    if (resNode?.inputs) {
+      if ("aspect_ratio" in resNode.inputs) {
+        resNode.inputs.aspect_ratio = normalizedRatio;
+        modified = true;
+      } else if (typeof resNode.inputs.width === "number" && typeof resNode.inputs.height === "number") {
+        const currentMp = Math.max(
+          0.25,
+          Math.min(10, resNode.inputs.width * resNode.inputs.height / 1e6)
+        );
+        const dims = computeDimensionsFromMegapixels(normalizedRatio, currentMp);
+        resNode.inputs.width = dims.width;
+        resNode.inputs.height = dims.height;
+        modified = true;
+      }
+    }
+  }
+  return modified;
+}
+function compileWorkflowForGeneration(params) {
+  const wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(params.workflowId);
+  const baseGraph = getExecutableApiGraph(wfRow);
+  if (!baseGraph) {
+    throw new Error("Selected workflow does not contain a valid ComfyUI API node graph.");
+  }
+  const builtInDef = getBuiltInWorkflowByHash(wfRow?.workflow_hash);
+  const graph = JSON.parse(JSON.stringify(baseGraph));
+  const cleanPositivePrompt = (params.positivePrompt || "").replace(/\b[\w\.\-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "").replace(/\s*,\s*,+/g, ",").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").trim();
+  injectPositivePromptIntoGraph(graph, cleanPositivePrompt || params.positivePrompt);
+  injectNegativePromptIntoGraph(graph, params.negativePrompt);
+  const activeLoras = (params.loras || []).filter((l) => Boolean(l.loraName?.trim()));
+  const rawTriggerWord = params.triggerWord !== void 0 ? String(params.triggerWord).trim() : activeLoras.map((l) => (l.triggerWord || "").trim()).filter(Boolean).join(", ");
+  const promptForTriggerCheck = cleanPositivePrompt || params.positivePrompt || "";
+  const resolvedTriggerWord = rawTriggerWord.split(",").map((t) => t.trim()).filter((token) => {
+    if (!token) return false;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const inlineMatch = new RegExp(`(?:^|[^\\w])${escaped}(?:$|[^\\w])`, "i");
+    return !inlineMatch.test(promptForTriggerCheck);
+  }).join(", ");
+  const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
+  if (triggerEntry?.[1]?.inputs) {
+    writeFirstStringField(
+      triggerEntry[1].inputs,
+      ["string_b", "text", "value", "string"],
+      resolvedTriggerWord
+    );
+  }
+  const numericSeed = Number(params.seed) > 0 ? Math.floor(Number(params.seed)) : Math.floor(Math.random() * 1e15) + 1;
+  let requestedSteps = null;
+  if (params.steps !== void 0 && params.steps !== null) {
+    const parsedSteps = Number(params.steps);
+    if (Number.isFinite(parsedSteps) && parsedSteps > 0) {
+      requestedSteps = Math.max(1, Math.min(100, Math.round(parsedSteps)));
+    }
+  }
+  applySeedAndStepsToGraph(graph, numericSeed, requestedSteps);
+  const requestedMp = Math.max(0.5, Math.min(10, Number(params.megapixels) || 3));
+  const inlineUpscale = findInlineUpscaleNodes(graph);
+  const baseMpCap = builtInDef?.capabilities.baseMpCap ?? 3;
+  const shouldUpscale = Boolean(inlineUpscale) && requestedMp > baseMpCap;
+  const baseMp = inlineUpscale ? Math.min(baseMpCap, requestedMp) : requestedMp;
+  const baseDims = shouldUpscale ? computeDimensionsFromMegapixels(params.aspectRatio, baseMp) : { width: params.width, height: params.height };
+  const resNode = findResolutionNode(graph);
+  if (resNode?.inputs) {
+    const resInputs = resNode.inputs;
+    if ("aspect_ratio" in resInputs || "megapixels" in resInputs) {
+      resInputs.aspect_ratio = normalizeResolutionSelectorRatio(params.aspectRatio);
+      resInputs.megapixels = Number(baseMp.toFixed(2));
+    }
+    if (typeof resInputs.width === "number") resInputs.width = baseDims.width;
+    if (typeof resInputs.height === "number") resInputs.height = baseDims.height;
+    if (typeof resInputs.batch_size === "number") resInputs.batch_size = 1;
+  }
+  if (inlineUpscale) {
+    graph[inlineUpscale.switchNodeId].inputs.switch = shouldUpscale;
+    if (shouldUpscale) {
+      graph[inlineUpscale.scaleNodeId].inputs.megapixels = Number(requestedMp.toFixed(2));
+    }
+  }
+  if (params.checkpointName) {
+    const ckptModelRow = db.prepare(
+      `SELECT comfyui_path FROM models
+         WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
+         LIMIT 1`
+    ).get(params.checkpointName, params.checkpointName);
+    const resolvedCkptName = ckptModelRow?.comfyui_path || params.checkpointName;
+    const ckptNode = findModelNode(graph);
+    if (ckptNode?.inputs) {
+      const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
+      ckptNode.inputs[ckptField] = resolvedCkptName;
+    }
+  }
+  injectLorasIntoGraph(graph, activeLoras, { updateTriggerNode: false });
+  return graph;
+}
+function compileUpscaleWorkflow(params) {
+  const rawJson = fs13.readFileSync(UPSCALE_WORKFLOW_PATH, "utf-8");
+  const graph = JSON.parse(rawJson);
+  const cleanSubfolder = (params.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
+  const sourceSuffix = params.sourceType === "input" ? "[input]" : "[output]";
+  const annotatedImage = cleanSubfolder ? `${cleanSubfolder}/${params.imageFilename} ${sourceSuffix}` : `${params.imageFilename} ${sourceSuffix}`;
+  const targetMp = Math.max(0.5, Math.min(10, Number(params.targetMegapixels) || 5));
+  const upscaleModelNodeIds = /* @__PURE__ */ new Set();
+  const scaleNodeIds = [];
+  for (const [nodeId, node] of Object.entries(graph)) {
+    if (!node || typeof node !== "object") continue;
+    const classType = String(node.class_type || "");
+    if (classType === "ImageUpscaleWithModel") {
+      upscaleModelNodeIds.add(nodeId);
+    } else if (classType === "ImageScaleToTotalPixels") {
+      scaleNodeIds.push(nodeId);
+    }
+  }
+  const targetScaleNodeId = scaleNodeIds.find((id) => {
+    const imgInput = graph[id]?.inputs?.image;
+    return Array.isArray(imgInput) && upscaleModelNodeIds.has(String(imgInput[0]));
+  }) || scaleNodeIds.find((id) => Number(graph[id]?.inputs?.megapixels) !== 3) || scaleNodeIds[scaleNodeIds.length - 1] || null;
+  for (const [nodeId, node] of Object.entries(graph)) {
+    if (!node || typeof node !== "object") continue;
+    const classType = String(node.class_type || "");
+    const inputs = node.inputs && typeof node.inputs === "object" ? node.inputs : {};
+    if (classType === "LoadImage") {
+      inputs.image = annotatedImage;
+    } else if (nodeId === targetScaleNodeId || !targetScaleNodeId && classType !== "ImageScaleToTotalPixels" && "megapixels" in inputs) {
+      inputs.megapixels = Number(targetMp.toFixed(2));
+    } else if (classType === "PreviewImage" || classType === "SaveImage") {
+      node.class_type = "SaveImage";
+      inputs.filename_prefix = params.filenamePrefix || inputs.filename_prefix || "Krea2_turbo_upscaled";
+      if (node._meta && typeof node._meta === "object") {
+        node._meta.title = "Save Image";
+      }
+    }
+  }
+  return graph;
+}
+var UPSCALE_WORKFLOW_PATH;
+var init_workflowCompilerService = __esm({
+  "src/server/services/workflowCompilerService.ts"() {
+    init_db();
+    init_builtInWorkflowRegistry();
+    init_workflowPaths();
+    init_types();
+    UPSCALE_WORKFLOW_PATH = resolveServerWorkflowPath("upscale_workflow.json");
+  }
+});
+
+// src/server/services/comfyuiService.ts
+import fs14 from "fs";
+import path14 from "path";
+function formatComfyHistoryError(messages) {
+  if (Array.isArray(messages)) {
+    for (const msg of messages) {
+      if (Array.isArray(msg) && msg[0] === "execution_error" && msg[1] && typeof msg[1] === "object") {
+        const details = msg[1];
+        const excMsg = String(details.exception_message || "").trim();
+        const nodeType = String(details.node_type || "").trim();
+        if (excMsg && nodeType) return `${nodeType}: ${excMsg}`;
+        if (excMsg) return excMsg;
+      }
+    }
+  }
+  if (typeof messages === "string" && messages.trim()) {
+    return messages.trim();
+  }
+  return "ComfyUI execution error";
+}
+function pollComfyPromptCompletion(options) {
+  const {
+    promptId,
+    characterId = null,
+    characterIds,
+    maxAttempts = 480,
+    intervalMs = 2500,
+    onSuccess,
+    onError,
+    onTimeout
+  } = options;
+  const effectiveCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
+  let consecutiveMissingFromQueue = 0;
+  const tick = (attempt) => {
+    if (isPromptCancelled(promptId)) {
+      return;
+    }
+    if (attempt > maxAttempts) {
+      Promise.resolve(onTimeout?.()).catch((err) => {
+        console.warn(`ComfyUI poller timeout handler failed for ${promptId}:`, err);
+      });
+      return;
+    }
+    setTimeout(async () => {
+      if (isPromptCancelled(promptId)) {
+        return;
+      }
+      try {
+        const res = await fetch(`${appConfig.comfyuiUrl}/history/${promptId}`);
+        if (isPromptCancelled(promptId)) {
+          return;
+        }
+        if (res.ok) {
+          const hist = await res.json();
+          const entry = hist[promptId];
+          if (entry) {
+            if (isPromptCancelled(promptId)) {
+              return;
+            }
+            if (entry.status?.status_str === "error") {
+              const errMsg = formatComfyHistoryError(entry.status?.messages);
+              await onError?.(errMsg);
+              return;
+            }
+            const outputImageIds = [];
+            let firstOutputSpec = null;
+            let anyIndexed = false;
+            const outputs = entry.outputs || {};
+            for (const nodeOut of Object.values(outputs)) {
+              if (!Array.isArray(nodeOut?.images) || nodeOut.images.length === 0) continue;
+              for (const imgSpec of nodeOut.images) {
+                if (imgSpec?.type === "temp") continue;
+                const filename = imgSpec?.filename;
+                const subfolder = imgSpec?.subfolder || "";
+                if (!filename) continue;
+                if (!firstOutputSpec) {
+                  firstOutputSpec = { filename, subfolder };
+                }
+                const fullPath = path14.join(appConfig.comfyuiOutputDir, subfolder, filename);
+                if (fs14.existsSync(fullPath)) {
+                  const resIndex = await indexSingleImageFile(
+                    fullPath,
+                    appConfig.comfyuiOutputDir,
+                    false,
+                    effectiveCharacterIds.length > 0 ? effectiveCharacterIds : null
+                  );
+                  if (resIndex.imageId) {
+                    outputImageIds.push(resIndex.imageId);
+                    anyIndexed = true;
+                  }
+                } else {
+                  const imgRow = db.prepare("SELECT id FROM images WHERE filename = ? ORDER BY id DESC LIMIT 1").get(filename);
+                  if (imgRow) {
+                    outputImageIds.push(imgRow.id);
+                  }
+                }
+              }
+            }
+            await onSuccess({
+              outputImageIds,
+              firstImageId: outputImageIds[0] ?? null,
+              firstOutputSpec
+            });
+            if (anyIndexed || outputImageIds.length > 0) {
+              notifyImageIndexed();
+            } else {
+              runDirectoryScan("incremental");
+            }
+            return;
+          }
+          const hasFreshQueueSnapshot = liveMonitorState.online && liveMonitorState.lastQueueFetchMs > 0 && Date.now() - liveMonitorState.lastQueueFetchMs < 15e3;
+          if (attempt >= 10 && hasFreshQueueSnapshot && !isPromptRecentlySubmitted(promptId) && !isPromptActiveOrFinishedInComfy(promptId)) {
+            consecutiveMissingFromQueue += 1;
+            if (consecutiveMissingFromQueue >= 4) {
+              await onTimeout?.();
+              return;
+            }
+          } else {
+            consecutiveMissingFromQueue = 0;
+          }
+        }
+        tick(attempt + 1);
+      } catch {
+        tick(attempt + 1);
+      }
+    }, intervalMs);
+  };
+  tick(0);
+}
+async function testComfyUiConnection(customUrl) {
+  const baseUrl = (customUrl || appConfig.comfyuiUrl).replace(/\/+$/, "");
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`${baseUrl}/system_stats`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${baseUrl}/system_stats`);
+    }
+    const stats = await res.json();
+    db.prepare(
+      `UPDATE comfyui_instances
+       SET base_url = ?, last_status = 'online', last_checked_at = datetime('now'), system_stats_json = ?
+       WHERE is_default = 1`
+    ).run(baseUrl, JSON.stringify(stats));
+    appConfig.comfyuiUrl = baseUrl;
+    return { online: true, baseUrl, systemStats: stats, error: null };
+  } catch (err) {
+    db.prepare(
+      `UPDATE comfyui_instances
+       SET base_url = ?, last_status = 'offline', last_checked_at = datetime('now')
+       WHERE is_default = 1`
+    ).run(baseUrl);
+    return {
+      online: false,
+      baseUrl,
+      systemStats: null,
+      error: err?.message || "ComfyUI unreachable"
+    };
+  }
+}
+function convertVisualWorkflowToApi(visualJsonStr) {
+  try {
+    const visual = JSON.parse(visualJsonStr);
+    const nodes = Array.isArray(visual.nodes) ? visual.nodes : [];
+    const links = Array.isArray(visual.links) ? visual.links : [];
+    const linkMap = /* @__PURE__ */ new Map();
+    for (const l of links) {
+      if (Array.isArray(l) && l.length >= 5) {
+        linkMap.set(Number(l[0]), [String(l[1]), Number(l[2])]);
+      }
+    }
+    const widgetMap = {
+      CheckpointLoaderSimple: ["ckpt_name"],
+      VAELoader: ["vae_name"],
+      CLIPTextEncode: ["text"],
+      EmptyLatentImage: ["width", "height", "batch_size"],
+      LoraLoader: ["lora_name", "strength_model", "strength_clip"],
+      LoraLoaderModelOnly: ["lora_name", "strength_model"],
+      KSampler: ["seed", "_control_after_generate", "steps", "cfg", "sampler_name", "scheduler", "denoise"],
+      SaveImage: ["filename_prefix"]
+    };
+    const apiGraph = {};
+    const unconvertedNodes = [];
+    for (const node of nodes) {
+      const id = String(node.id);
+      const type = String(node.type || "");
+      if (type === "Note" || type === "Reroute") continue;
+      const inputs = {};
+      if (Array.isArray(node.inputs)) {
+        for (const inp of node.inputs) {
+          if (inp.link !== null && inp.link !== void 0 && linkMap.has(Number(inp.link))) {
+            inputs[inp.name] = linkMap.get(Number(inp.link));
+          }
+        }
+      }
+      const knownWidgets = widgetMap[type];
+      const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
+      if (knownWidgets) {
+        knownWidgets.forEach((wName, idx) => {
+          if (!wName.startsWith("_") && values[idx] !== void 0) {
+            inputs[wName] = values[idx];
+          }
+        });
+      } else if (values.length > 0) {
+        unconvertedNodes.push(type);
+      }
+      apiGraph[id] = {
+        class_type: type,
+        inputs
+      };
+    }
+    return {
+      apiGraph: Object.keys(apiGraph).length > 0 ? apiGraph : null,
+      unconvertedNodes
+    };
+  } catch {
+    return { apiGraph: null, unconvertedNodes: [] };
+  }
+}
+async function validateWorkflowReproduction(params) {
+  let wfRow = null;
+  let imageId = params.imageId ?? null;
+  if (params.workflowId) {
+    wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(params.workflowId);
+  } else if (params.imageId) {
+    wfRow = db.prepare(
+      `SELECT w.* FROM image_workflows iw
+         JOIN workflows w ON w.id = iw.workflow_id
+         WHERE iw.image_id = ? LIMIT 1`
+    ).get(params.imageId);
+  }
+  const conn = await testComfyUiConnection();
+  if (!wfRow) {
+    return {
+      imageId,
+      workflowId: 0,
+      workflowFormat: "missing",
+      canSubmit: false,
+      readinessStatus: "unknown",
+      comfyuiOnline: conn.online,
+      requiredModels: [],
+      requiredNodes: [],
+      warnings: ["No embedded visual or API workflow metadata was found for this record."],
+      apiPromptPayload: null
+    };
+  }
+  let workflowFormat = "visual_only";
+  let apiPromptPayload = null;
+  const warnings = [];
+  if (wfRow.api_workflow_json) {
+    try {
+      apiPromptPayload = JSON.parse(wfRow.api_workflow_json);
+      workflowFormat = "api";
+    } catch {
+      warnings.push("Stored API workflow JSON is malformed.");
+    }
+  }
+  if (!apiPromptPayload && wfRow.visual_workflow_json) {
+    const conv = convertVisualWorkflowToApi(wfRow.visual_workflow_json);
+    if (conv.apiGraph) {
+      apiPromptPayload = conv.apiGraph;
+      workflowFormat = "visual_converted";
+      if (conv.unconvertedNodes.length > 0) {
+        warnings.push(
+          `Visual workflow converted to API format, but custom nodes (${conv.unconvertedNodes.join(
+            ", "
+          )}) have unverified widget mappings.`
+        );
+      }
+    }
+  }
+  const requiredModels = [];
+  if (imageId) {
+    const deps = db.prepare("SELECT * FROM image_models WHERE image_id = ?").all(imageId);
+    for (const d of deps) {
+      const m = db.prepare("SELECT * FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1").get(d.model_name);
+      const isInstalled = Boolean(m?.is_installed);
+      const hashVerified = Boolean(
+        isInstalled && d.model_hash && (m.sha256_hash === d.model_hash || m.autov2_hash === d.model_hash)
+      );
+      const status = !isInstalled ? "missing" : hashVerified ? "exact_match" : "available";
+      requiredModels.push({
+        name: d.model_name,
+        modelType: d.model_type,
+        hash: d.model_hash || m?.autov2_hash || null,
+        status,
+        reason: status === "exact_match" ? "Installed and SHA-256/AutoV2 hash verified" : status === "available" ? "Model filename present; hash not historically embedded in image" : "Model file is missing from ComfyUI model inventory"
+      });
+    }
+  }
+  let availableNodeClasses = null;
+  if (conn.online) {
+    try {
+      const res = await fetch(`${appConfig.comfyuiUrl}/object_info`);
+      if (res.ok) {
+        const data = await res.json();
+        availableNodeClasses = new Set(Object.keys(data));
+      }
+    } catch {
+      availableNodeClasses = null;
+    }
+  }
+  const requiredNodes = [];
+  if (apiPromptPayload) {
+    const seenClasses = /* @__PURE__ */ new Set();
+    for (const node of Object.values(apiPromptPayload)) {
+      const ct = String(node?.class_type || "");
+      if (ct && !seenClasses.has(ct)) {
+        seenClasses.add(ct);
+        const isAvail = availableNodeClasses ? availableNodeClasses.has(ct) : null;
+        requiredNodes.push({ classType: ct, isAvailable: isAvail });
+        if (isAvail === false) {
+          warnings.push(`Required custom node "${ct}" is not installed in ComfyUI.`);
+        }
+      }
+    }
+  }
+  const hasMissingModels = requiredModels.some((m) => m.status === "missing");
+  const hasMissingNodes = requiredNodes.some((n) => n.isAvailable === false);
+  const allExact = requiredModels.length > 0 && requiredModels.every((m) => m.status === "exact_match");
+  const readinessStatus = hasMissingModels || hasMissingNodes ? "incomplete" : allExact ? "exact_match" : requiredModels.length > 0 ? "available" : "unknown";
+  if (hasMissingModels) {
+    warnings.push(
+      "One or more required models are missing. Couchy will never silently substitute missing models."
+    );
+  }
+  if (!conn.online) {
+    warnings.push(`ComfyUI instance at ${conn.baseUrl} is currently offline.`);
+  }
+  return {
+    imageId,
+    workflowId: wfRow.id,
+    workflowFormat,
+    canSubmit: Boolean(apiPromptPayload && conn.online && !hasMissingModels && !hasMissingNodes),
+    readinessStatus,
+    comfyuiOnline: conn.online,
+    requiredModels,
+    requiredNodes,
+    warnings,
+    apiPromptPayload
+  };
+}
+async function submitWorkflowReproduction(params) {
+  const validation = await validateWorkflowReproduction({
+    imageId: params.imageId,
+    workflowId: params.workflowId
+  });
+  if (!validation.apiPromptPayload) {
+    throw new Error("Workflow does not have a valid API prompt graph for execution.");
+  }
+  if (!validation.comfyuiOnline) {
+    throw new Error("ComfyUI is offline. Verify connection settings before submitting.");
+  }
+  const activeEditedLoraKeys = Array.isArray(params.loras) ? new Set(
+    params.loras.map((l) => (l.loraName || "").trim().toLowerCase()).filter(Boolean)
+  ) : null;
+  const hasCheckpointOverride = Boolean(params.generationParams?.checkpointName?.trim());
+  const hasVaeOverride = Boolean(params.generationParams?.vaeName?.trim());
+  const missingDeps = validation.requiredModels.filter((m) => {
+    if (m.status !== "missing") return false;
+    if (activeEditedLoraKeys && m.modelType === "lora") {
+      return activeEditedLoraKeys.has(m.name.trim().toLowerCase());
+    }
+    if (hasCheckpointOverride && (m.modelType === "checkpoint" || m.modelType === "diffusion")) {
+      return false;
+    }
+    if (hasVaeOverride && m.modelType === "vae") {
+      return false;
+    }
+    return true;
+  }).map((m) => m.name);
+  if (missingDeps.length > 0) {
+    throw new Error(`Cannot run workflow with missing models: ${missingDeps.join(", ")}`);
+  }
+  const promptPayload = JSON.parse(
+    JSON.stringify(validation.apiPromptPayload)
+  );
+  let origPrompt = null;
+  if (params.imageId) {
+    const metaRow = db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(params.imageId);
+    origPrompt = metaRow?.positive_prompt ?? null;
+  }
+  const changedStats = describeInspectorParamChanges(params.imageId, {
+    loras: params.loras,
+    generationParams: params.generationParams
+  });
+  if (typeof params.positivePrompt === "string") {
+    injectPositivePromptIntoGraph(promptPayload, params.positivePrompt, origPrompt);
+  }
+  if (Array.isArray(params.loras)) {
+    injectLorasIntoGraph(promptPayload, params.loras);
+  }
+  if (params.generationParams && typeof params.generationParams === "object") {
+    injectGenerationParamsIntoGraph(promptPayload, params.generationParams);
+  }
+  const resolvedWorkflowId = validation.workflowId || params.workflowId || 0;
+  const info = db.prepare(
+    `INSERT INTO reproduction_jobs
+        (source_image_id, workflow_id, status, readiness_status, missing_dependencies_json)
+       VALUES (?, ?, 'queued', ?, ?)`
+  ).run(
+    params.imageId ?? null,
+    resolvedWorkflowId,
+    validation.readinessStatus,
+    JSON.stringify(missingDeps)
+  );
+  const jobId = Number(info.lastInsertRowid);
+  try {
+    const res = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: promptPayload,
+        client_id: COUCHY_COMFY_CLIENT_ID
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`ComfyUI rejected prompt (${res.status}): ${errText}`);
+    }
+    const data = await res.json();
+    const promptId = data.prompt_id || `prompt-${Date.now()}`;
+    db.prepare(
+      `UPDATE reproduction_jobs
+       SET comfyui_prompt_id = ?, status = 'running'
+       WHERE id = ?`
+    ).run(promptId, jobId);
+    markPromptSubmitted(promptId);
+    let sourceCharacterId = null;
+    let sourceCharacterName = null;
+    if (params.imageId) {
+      const charRow = db.prepare(
+        `SELECT ic.character_id, c.name AS character_name
+           FROM image_characters ic
+           JOIN characters c ON c.id = ic.character_id
+           WHERE ic.image_id = ? AND ic.status = 'confirmed' LIMIT 1`
+      ).get(params.imageId);
+      if (charRow?.character_id) {
+        sourceCharacterId = Number(charRow.character_id);
+        sourceCharacterName = charRow.character_name || null;
+      }
+      registerQueuedPromptSeriesTarget(promptId, {
+        sourceImageId: params.imageId,
+        characterId: sourceCharacterId,
+        characterName: sourceCharacterName,
+        prompt: typeof params.positivePrompt === "string" && params.positivePrompt.trim() ? params.positivePrompt.trim() : `Run Workflow from Image #${params.imageId}`,
+        isUpscale: true
+      });
+    }
+    pollComfyPromptCompletion({
+      promptId,
+      characterId: sourceCharacterId,
+      maxAttempts: 480,
+      onSuccess: ({ outputImageIds }) => {
+        if (params.imageId) {
+          for (const derivedId of outputImageIds) {
+            if (derivedId !== params.imageId) {
+              attachUpscaledImageToSeries(params.imageId, derivedId, {
+                sourcePrompt: origPrompt,
+                nextPrompt: typeof params.positivePrompt === "string" ? params.positivePrompt : void 0,
+                changedStats
+              });
+            }
+          }
+          notifyImageIndexed();
+        }
+        db.prepare(
+          `UPDATE reproduction_jobs
+           SET status = 'completed',
+               output_image_ids_json = ?,
+               completed_at = datetime('now')
+           WHERE id = ?`
+        ).run(JSON.stringify(outputImageIds), jobId);
+      },
+      onError: (errMsg) => {
+        db.prepare(
+          `UPDATE reproduction_jobs
+           SET status = 'failed', execution_error = ?, completed_at = datetime('now')
+           WHERE id = ?`
+        ).run(errMsg, jobId);
+      },
+      onTimeout: () => {
+        db.prepare(
+          `UPDATE reproduction_jobs
+           SET status = 'failed',
+               execution_error = 'Job left ComfyUI queue or timed out before completing',
+               completed_at = datetime('now')
+           WHERE id = ? AND status IN ('queued', 'running')`
+        ).run(jobId);
+      }
+    });
+    return db.prepare("SELECT * FROM reproduction_jobs WHERE id = ?").get(jobId);
+  } catch (err) {
+    db.prepare(
+      `UPDATE reproduction_jobs
+       SET status = 'failed', execution_error = ?, completed_at = datetime('now')
+       WHERE id = ?`
+    ).run(err?.message || "Submission failed", jobId);
+    throw err;
+  }
+}
+async function submitImageUpscale(params) {
+  const imgRow = db.prepare(
+    "SELECT id, relative_path, filename, is_missing, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference FROM images WHERE id = ?"
+  ).get(params.imageId);
+  if (!imgRow) {
+    throw new Error("Image not found.");
+  }
+  const origPath = resolveImageDiskPath(imgRow);
+  if (imgRow.is_missing || !fs14.existsSync(origPath)) {
+    throw new Error("Original image file is missing on disk.");
+  }
+  const conn = await testComfyUiConnection();
+  if (!conn.online) {
+    throw new Error("ComfyUI is offline. Verify connection settings before upscaling.");
+  }
+  const targetMp = Math.max(0.5, Math.min(10, Number(params.targetMegapixels) || 6));
+  let loadFilename = imgRow.filename;
+  let loadSubfolder = path14.dirname(imgRow.relative_path) === "." ? "" : path14.dirname(imgRow.relative_path);
+  let loadSourceType = "output";
+  try {
+    const fileBuf = fs14.readFileSync(origPath);
+    const form = new FormData();
+    form.append("image", new Blob([fileBuf]), path14.basename(origPath));
+    form.append("overwrite", "true");
+    form.append("type", "input");
+    const uploadRes = await fetch(`${appConfig.comfyuiUrl}/upload/image`, {
+      method: "POST",
+      body: form
+    });
+    if (uploadRes.ok) {
+      const upJson = await uploadRes.json();
+      if (upJson?.name) {
+        loadFilename = upJson.name;
+        loadSubfolder = upJson.subfolder || "";
+        loadSourceType = "input";
+      }
+    }
+  } catch {
+  }
+  const baseStem = path14.basename(imgRow.filename, path14.extname(imgRow.filename));
+  const upscalePayload = compileUpscaleWorkflow({
+    imageFilename: loadFilename,
+    subfolder: loadSubfolder,
+    sourceType: loadSourceType,
+    targetMegapixels: targetMp,
+    filenamePrefix: `${baseStem}_upscaled`
+  });
+  const promptRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: upscalePayload,
+      client_id: COUCHY_COMFY_CLIENT_ID
+    })
+  });
+  if (!promptRes.ok) {
+    const errText = await promptRes.text();
+    throw new Error(`ComfyUI rejected upscale workflow (${promptRes.status}): ${errText}`);
+  }
+  const data = await promptRes.json();
+  const promptId = data.prompt_id || `upscale-${Date.now()}`;
+  const charRow = db.prepare(
+    `SELECT ic.character_id, c.name AS character_name
+       FROM image_characters ic
+       JOIN characters c ON c.id = ic.character_id
+       WHERE ic.image_id = ? AND ic.status = 'confirmed' LIMIT 1`
+  ).get(params.imageId);
+  const sourceCharacterId = charRow?.character_id ? Number(charRow.character_id) : null;
+  registerQueuedPromptSeriesTarget(promptId, {
+    sourceImageId: params.imageId,
+    characterId: sourceCharacterId,
+    characterName: charRow?.character_name || null,
+    prompt: `Upscale ${imgRow.filename} to ${targetMp.toFixed(1)} MP`,
+    isUpscale: true
+  });
+  markPromptSubmitted(promptId);
+  pollComfyPromptCompletion({
+    promptId,
+    characterId: sourceCharacterId,
+    onSuccess: ({ outputImageIds }) => {
+      for (const derivedId of outputImageIds) {
+        if (derivedId !== params.imageId) {
+          copyImageMetadataToDerivedImage(params.imageId, derivedId);
+          attachUpscaledImageToSeries(params.imageId, derivedId, {
+            noteOverride: `Upscaled to ${targetMp.toFixed(1)} MP in Inspector`
+          });
+        }
+      }
+    },
+    onError: (errMsg) => {
+      console.warn(`Image upscale failed for image #${params.imageId}:`, errMsg);
+    }
+  });
+  return {
+    promptId,
+    targetMegapixels: targetMp,
+    sourceFilename: imgRow.filename
+  };
+}
+var init_comfyuiService = __esm({
+  "src/server/services/comfyuiService.ts"() {
+    init_db();
+    init_config();
+    init_scannerService();
+    init_characterBatchUtils();
+    init_comfyuiLiveMonitor();
+    init_liveMonitorState();
+    init_workflowCompilerService();
+    init_seriesService();
+    init_seriesChatSnapshotUtils();
+  }
+});
+
+// src/server/services/characterDownloadAutomationService.ts
+var characterDownloadAutomationService_exports = {};
+__export(characterDownloadAutomationService_exports, {
+  handleDownloadedCharacterLoraAutomation: () => handleDownloadedCharacterLoraAutomation,
+  processPendingLoraHeadshotTasks: () => processPendingLoraHeadshotTasks,
+  startLoraHeadshotWatcher: () => startLoraHeadshotWatcher
+});
+function createOrLinkCharacterForDownloadedLora(params) {
+  const cleanFilename = params.loraFilename.trim();
+  const fallbackStem = cleanFilename.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, "");
+  const cleanCharName = params.characterName.trim() || fallbackStem || "New Character";
+  const cleanTrigger = params.triggerWord.trim();
+  let charRow = db.prepare("SELECT id FROM characters WHERE LOWER(name) = LOWER(?) LIMIT 1").get(cleanCharName);
+  if (!charRow) {
+    const info = db.prepare(
+      `INSERT INTO characters (name, description, physical_description, notes)
+         VALUES (?, '', '', '')`
+    ).run(cleanCharName);
+    charRow = { id: Number(info.lastInsertRowid) };
+  }
+  const modelRow = db.prepare(
+    "SELECT id, sha256_hash, trigger_word FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1"
+  ).get(cleanFilename);
+  if (modelRow) {
+    db.prepare(
+      `UPDATE models
+       SET lora_category = 'character',
+           trigger_word = CASE
+             WHEN (? <> '' AND COALESCE(NULLIF(TRIM(trigger_word), ''), '') = '') THEN ?
+             ELSE trigger_word
+           END
+       WHERE id = ?`
+    ).run(cleanTrigger, cleanTrigger, modelRow.id);
+    invalidateInstalledModelsCache();
+  }
+  db.prepare(
+    `INSERT INTO character_loras
+      (character_id, model_id, lora_name, lora_hash, lora_category, appearance_label, trigger_word, notes)
+     VALUES (?, ?, ?, ?, 'character', 'Default', ?, '')
+     ON CONFLICT(character_id, lora_name) DO UPDATE SET
+       model_id = COALESCE(character_loras.model_id, excluded.model_id),
+       lora_category = 'character',
+       trigger_word = CASE
+         WHEN excluded.trigger_word <> '' THEN excluded.trigger_word
+         ELSE character_loras.trigger_word
+       END`
+  ).run(charRow.id, modelRow?.id ?? null, cleanFilename, modelRow?.sha256_hash ?? null, cleanTrigger);
+  runAssistedCharacterIdentificationForAll();
+  notifyImageIndexed();
+  return charRow.id;
+}
+async function resolveConfirmedComfyLoraPath(loraFilename) {
+  const modelRow = db.prepare(
+    "SELECT is_installed, comfyui_path FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1"
+  ).get(loraFilename);
+  if (!modelRow || modelRow.is_installed !== 1) {
+    return null;
+  }
+  const targetLower = loraFilename.trim().toLowerCase();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(`${appConfig.comfyuiUrl}/object_info/LoraLoader`, {
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const list = data?.LoraLoader?.input?.required?.lora_name?.[0];
+    if (!Array.isArray(list)) return null;
+    for (const rawEntry of list) {
+      if (typeof rawEntry !== "string") continue;
+      const normalized = rawEntry.replace(/\\/g, "/").trim();
+      const base = (normalized.split("/").pop() || normalized).toLowerCase();
+      if (base === targetLower) {
+        return rawEntry;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function trackHeadshotGenerationItem(taskId, characterId, itemId, promptId, fallbackUpscaleMp, baseImageId) {
+  pollComfyPromptCompletion({
+    promptId,
+    characterId,
+    onSuccess: async ({ firstImageId, firstOutputSpec }) => {
+      if (fallbackUpscaleMp && fallbackUpscaleMp > 3 && firstOutputSpec) {
+        try {
+          const upscalePayload = compileUpscaleWorkflow({
+            imageFilename: firstOutputSpec.filename,
+            subfolder: firstOutputSpec.subfolder,
+            targetMegapixels: fallbackUpscaleMp
+          });
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8e3);
+          const upRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              prompt: upscalePayload,
+              client_id: COUCHY_COMFY_CLIENT_ID
+            })
+          });
+          clearTimeout(timer);
+          if (upRes.ok) {
+            const upData = await upRes.json();
+            if (upData.prompt_id) {
+              db.prepare(
+                `UPDATE generation_items
+                 SET comfyui_prompt_id = ?, output_image_id = COALESCE(?, output_image_id)
+                 WHERE id = ?`
+              ).run(upData.prompt_id, firstImageId, itemId);
+              invalidateComfyQueueCache();
+              trackHeadshotGenerationItem(
+                taskId,
+                characterId,
+                itemId,
+                upData.prompt_id,
+                void 0,
+                firstImageId
+              );
+              return;
+            }
+          }
+        } catch {
+        }
+      }
+      if (baseImageId && firstImageId && baseImageId !== firstImageId) {
+        copyImageMetadataToDerivedImage(baseImageId, firstImageId);
+      }
+      const resolvedOutputImageId = firstImageId ?? baseImageId ?? null;
+      db.prepare(
+        `UPDATE generation_items
+         SET status = 'completed', output_image_id = COALESCE(?, output_image_id), completed_at = datetime('now')
+         WHERE id = ?`
+      ).run(resolvedOutputImageId, itemId);
+      if (resolvedOutputImageId) {
+        const imgRow = db.prepare("SELECT content_hash FROM images WHERE id = ?").get(resolvedOutputImageId);
+        db.prepare(
+          `UPDATE characters
+           SET portrait_image_id = COALESCE(portrait_image_id, ?),
+               portrait_content_hash = COALESCE(portrait_content_hash, ?),
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(resolvedOutputImageId, imgRow?.content_hash || null, characterId);
+      }
+      db.prepare(
+        `UPDATE pending_lora_character_tasks
+         SET status = 'completed', error_message = NULL, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(taskId);
+      notifyImageIndexed();
+      logger.info(
+        "CharAutomation",
+        `Headshot completed for character #${characterId} -> image #${resolvedOutputImageId ?? "none"}`
+      );
+    },
+    onError: (errMsg) => {
+      db.prepare(
+        `UPDATE generation_items
+         SET status = 'failed', error_message = ?, completed_at = datetime('now')
+         WHERE id = ?`
+      ).run(errMsg, itemId);
+      db.prepare(
+        `UPDATE pending_lora_character_tasks
+         SET status = 'failed', error_message = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(errMsg, taskId);
+      recordComfyExecutionError({ promptId, message: errMsg });
+      notifyImageIndexed();
+    },
+    onTimeout: () => {
+      db.prepare(
+        `UPDATE pending_lora_character_tasks
+         SET status = 'failed', error_message = 'Timed out waiting for ComfyUI headshot completion.', updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(taskId);
+    }
+  });
+}
+async function dispatchHeadshotGeneration(task, comfyLoraPath) {
+  const wfRow = db.prepare("SELECT id FROM workflows WHERE is_default = 1 ORDER BY id ASC LIMIT 1").get() || db.prepare("SELECT id FROM workflows ORDER BY is_saved_library DESC, id ASC LIMIT 1").get();
+  if (!wfRow) {
+    throw new Error("No default workflow configured for automatic headshot generation.");
+  }
+  if (!task.character_id) {
+    throw new Error("Missing character ID for automatic headshot task.");
+  }
+  let wfDefaultMp = null;
+  let wfDefaultAr = null;
+  let wfDefaultCkpt = null;
+  try {
+    const wfDefaults = getWorkflowDefaults(wfRow.id);
+    wfDefaultMp = wfDefaults.defaultMegapixels ?? null;
+    wfDefaultAr = wfDefaults.defaultAspectRatio ?? null;
+    wfDefaultCkpt = wfDefaults.defaultCheckpoint ?? null;
+  } catch {
+  }
+  const resolvedAr = normalizeResolutionSelectorRatio(wfDefaultAr || void 0);
+  const resolvedMp = Math.max(0.5, Math.min(10, wfDefaultMp ?? 3));
+  const { width, height } = computeDimensionsFromMegapixels(resolvedAr, resolvedMp);
+  const cleanTrigger = (task.trigger_word || "").trim();
+  const promptLead = cleanTrigger || task.character_name.trim();
+  const positivePrompt = promptLead ? `${promptLead} headshot smiling on neutral background.` : "headshot smiling on neutral background.";
+  const loraWeight = typeof task.recommended_weight === "number" && Number.isFinite(task.recommended_weight) ? Math.max(-10, Math.min(10, task.recommended_weight)) : 1;
+  const batchInfo = db.prepare(
+    `INSERT INTO generation_batches
+        (character_id, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json)
+       VALUES (?, ?, 'Auto Headshot', 'single', 1, ?, ?, ?, ?, ?, 1, ?)`
+  ).run(
+    task.character_id,
+    wfRow.id,
+    resolvedAr,
+    resolvedMp,
+    width,
+    height,
+    wfDefaultCkpt,
+    JSON.stringify([comfyLoraPath])
+  );
+  const batchId = Number(batchInfo.lastInsertRowid);
+  const seed = String(Math.floor(Math.random() * 1e15) + 1);
+  const itemInfo = db.prepare(
+    `INSERT INTO generation_items (batch_id, item_index, prompt, negative_prompt, seed, status)
+       VALUES (?, 1, ?, '', ?, 'pending')`
+  ).run(batchId, positivePrompt, seed);
+  const itemId = Number(itemInfo.lastInsertRowid);
+  const apiPayload = compileWorkflowForGeneration({
+    workflowId: wfRow.id,
+    positivePrompt,
+    triggerWord: "",
+    negativePrompt: "",
+    seed,
+    aspectRatio: resolvedAr,
+    megapixels: resolvedMp,
+    width,
+    height,
+    loras: [
+      {
+        loraName: comfyLoraPath,
+        modelStrength: loraWeight,
+        clipStrength: loraWeight,
+        triggerWord: cleanTrigger
+      }
+    ],
+    checkpointName: wfDefaultCkpt || void 0
+  });
+  const hasInlineUpscale = Boolean(findInlineUpscaleNodes(apiPayload));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8e3);
+  const comfyRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: controller.signal,
+    body: JSON.stringify({
+      prompt: apiPayload,
+      client_id: COUCHY_COMFY_CLIENT_ID
+    })
+  });
+  clearTimeout(timer);
+  if (!comfyRes.ok) {
+    const errText = await comfyRes.text();
+    db.prepare(
+      `UPDATE generation_items
+       SET status = 'failed', error_message = ?, completed_at = datetime('now')
+       WHERE id = ?`
+    ).run(`ComfyUI HTTP ${comfyRes.status}: ${errText}`, itemId);
+    throw new Error(`ComfyUI HTTP ${comfyRes.status}: ${errText}`);
+  }
+  const data = await comfyRes.json();
+  const promptId = data.prompt_id || `prompt-${Date.now()}-${itemId}`;
+  db.prepare(
+    `UPDATE generation_items SET comfyui_prompt_id = ?, status = 'submitted' WHERE id = ?`
+  ).run(promptId, itemId);
+  db.prepare(
+    `UPDATE pending_lora_character_tasks
+     SET status = 'submitted', generation_item_id = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(itemId, task.id);
+  invalidateComfyQueueCache();
+  trackHeadshotGenerationItem(
+    task.id,
+    task.character_id,
+    itemId,
+    promptId,
+    resolvedMp > 3 && !hasInlineUpscale ? resolvedMp : void 0
+  );
+  logger.info(
+    "CharAutomation",
+    `Submitted auto-headshot for "${task.character_name}" (${promptId}) using LoRA "${comfyLoraPath}"`
+  );
+}
+async function processPendingLoraHeadshotTasks() {
+  if (isProcessingTasks) return;
+  const awaitingCount = db.prepare(
+    `SELECT COUNT(*) AS c FROM pending_lora_character_tasks WHERE status = 'awaiting_comfy'`
+  ).get().c;
+  if (awaitingCount === 0) return;
+  isProcessingTasks = true;
+  try {
+    await syncModelInventory();
+    const awaiting = db.prepare(
+      `SELECT * FROM pending_lora_character_tasks
+         WHERE status = 'awaiting_comfy'
+         ORDER BY id ASC`
+    ).all();
+    for (const task of awaiting) {
+      const comfyLoraPath = await resolveConfirmedComfyLoraPath(task.lora_filename);
+      if (!comfyLoraPath) continue;
+      const claim = db.prepare(
+        `UPDATE pending_lora_character_tasks
+           SET status = 'submitting', updated_at = datetime('now')
+           WHERE id = ? AND status = 'awaiting_comfy'`
+      ).run(task.id);
+      if (claim.changes !== 1) continue;
+      try {
+        await dispatchHeadshotGeneration(task, comfyLoraPath);
+      } catch (err) {
+        const msg = err?.message || "Failed to submit headshot generation";
+        db.prepare(
+          `UPDATE pending_lora_character_tasks
+           SET status = 'failed', error_message = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(msg, task.id);
+        logger.warn("CharAutomation", `Headshot dispatch failed for task #${task.id}: ${msg}`);
+      }
+    }
+  } catch (err) {
+    logger.warn("CharAutomation", "Pending headshot watcher tick failed", err);
+  } finally {
+    isProcessingTasks = false;
+  }
+}
+async function handleDownloadedCharacterLoraAutomation(params) {
+  const auto = params.automation;
+  if (!auto?.addCharacter) return;
+  const characterId = createOrLinkCharacterForDownloadedLora({
+    loraFilename: params.loraFilename,
+    characterName: auto.characterName,
+    triggerWord: auto.triggerWord || ""
+  });
+  logger.info(
+    "CharAutomation",
+    `Created/linked character #${characterId} ("${auto.characterName}") for downloaded LoRA "${params.loraFilename}"`
+  );
+  if (!auto.generateHeadshot) return;
+  const validJobId = params.downloadJobId > 0 ? db.prepare("SELECT id FROM download_jobs WHERE id = ?").get(params.downloadJobId)?.id ?? null : null;
+  db.prepare(
+    `INSERT INTO pending_lora_character_tasks
+      (download_job_id, lora_filename, character_name, trigger_word, recommended_weight, generate_headshot, character_id, status)
+     VALUES (?, ?, ?, ?, ?, 1, ?, 'awaiting_comfy')`
+  ).run(
+    validJobId,
+    params.loraFilename,
+    auto.characterName.trim() || params.loraFilename,
+    (auto.triggerWord || "").trim(),
+    params.recommendedWeight ?? null,
+    characterId
+  );
+  await processPendingLoraHeadshotTasks();
+}
+function startLoraHeadshotWatcher() {
+  if (watcherTimer) return watcherTimer;
+  db.prepare(
+    `UPDATE pending_lora_character_tasks
+     SET status = 'awaiting_comfy', updated_at = datetime('now')
+     WHERE status = 'submitting'`
+  ).run();
+  setTimeout(() => {
+    processPendingLoraHeadshotTasks().catch(() => {
+    });
+  }, 5e3);
+  watcherTimer = setInterval(() => {
+    processPendingLoraHeadshotTasks().catch(() => {
+    });
+  }, WATCHER_INTERVAL_MS);
+  return watcherTimer;
+}
+var WATCHER_INTERVAL_MS, watcherTimer, isProcessingTasks;
+var init_characterDownloadAutomationService = __esm({
+  "src/server/services/characterDownloadAutomationService.ts"() {
+    init_db();
+    init_config();
+    init_logger();
+    init_modelInventoryService();
+    init_characterService();
+    init_scannerService();
+    init_civitaiModelEnrichmentService();
+    init_comfyuiLiveMonitor();
+    init_comfyuiService();
+    init_workflowCompilerService();
+    init_types();
+    WATCHER_INTERVAL_MS = 15e3;
+    watcherTimer = null;
+    isProcessingTasks = false;
+  }
+});
+
+// src/shared/pillSettings.ts
+function normalizePillTypeSettings(raw) {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const result = {
+    character: { ...DEFAULT_PILL_TYPE_SETTINGS.character },
+    baseModel: { ...DEFAULT_PILL_TYPE_SETTINGS.baseModel },
+    lora: { ...DEFAULT_PILL_TYPE_SETTINGS.lora },
+    loraCategoryColors: {}
+  };
+  for (const entity of ENTITY_KEYS) {
+    const entry = input[entity];
+    if (entry && typeof entry === "object") {
+      if (typeof entry.color === "string" && VALID_COLOR_SET.has(entry.color)) {
+        result[entity].color = entry.color;
+      }
+      if (typeof entry.insertMentionName === "boolean") {
+        result[entity].insertMentionName = entry.insertMentionName;
+      }
+    }
+  }
+  if (input.loraCategoryColors && typeof input.loraCategoryColors === "object") {
+    const normalizedCategories = {};
+    for (const [catKey, colorVal] of Object.entries(input.loraCategoryColors)) {
+      if (VALID_CUSTOM_CATEGORY_SET.has(catKey) && typeof colorVal === "string" && VALID_COLOR_SET.has(colorVal)) {
+        normalizedCategories[catKey] = colorVal;
+      }
+    }
+    result.loraCategoryColors = normalizedCategories;
+  }
+  return result;
+}
+function normalizePresetPillColor(color) {
+  if (color && VALID_PRESET_COLOR_SET.has(color)) {
+    return color;
+  }
+  return "fuchsia";
+}
+var DEFAULT_PILL_TYPE_SETTINGS, CUSTOMIZABLE_LORA_CATEGORIES, LORA_CATEGORY_OPTIONS, VALID_LORA_CATEGORIES, PILL_COLOR_OPTIONS, VALID_COLOR_SET, ENTITY_KEYS, VALID_CUSTOM_CATEGORY_SET, PRESET_PILL_COLOR_OPTIONS, VALID_PRESET_COLOR_SET;
+var init_pillSettings = __esm({
+  "src/shared/pillSettings.ts"() {
+    DEFAULT_PILL_TYPE_SETTINGS = {
+      character: { color: "indigo", insertMentionName: false },
+      baseModel: { color: "emerald", insertMentionName: false },
+      lora: { color: "amber", insertMentionName: false },
+      loraCategoryColors: {}
+    };
+    CUSTOMIZABLE_LORA_CATEGORIES = [
+      { key: "style", label: "Style" },
+      { key: "clothing", label: "Clothing" },
+      { key: "pose", label: "Pose" },
+      { key: "concept", label: "Concept" },
+      { key: "object", label: "Object" },
+      { key: "other", label: "Other" },
+      { key: "unclassified", label: "Unclassified" }
+    ];
+    LORA_CATEGORY_OPTIONS = [
+      { value: "unclassified", label: "Unclassified" },
+      { value: "character", label: "Character" },
+      { value: "style", label: "Style" },
+      { value: "clothing", label: "Clothing / Outfit" },
+      { value: "pose", label: "Pose" },
+      { value: "concept", label: "Concept" },
+      { value: "object", label: "Object" },
+      { value: "other", label: "Other" }
+    ];
+    VALID_LORA_CATEGORIES = new Set(
+      LORA_CATEGORY_OPTIONS.map((opt) => opt.value)
+    );
+    PILL_COLOR_OPTIONS = [
+      "indigo",
+      "emerald",
+      "amber",
+      "sky",
+      "rose",
+      "violet",
+      "teal",
+      "zinc"
+    ];
+    VALID_COLOR_SET = new Set(PILL_COLOR_OPTIONS);
+    ENTITY_KEYS = ["character", "baseModel", "lora"];
+    VALID_CUSTOM_CATEGORY_SET = new Set(
+      CUSTOMIZABLE_LORA_CATEGORIES.map((c) => c.key)
+    );
+    PRESET_PILL_COLOR_OPTIONS = [
+      "fuchsia",
+      "cyan",
+      "orange",
+      "lime",
+      "pink",
+      "purple"
+    ];
+    VALID_PRESET_COLOR_SET = new Set(PRESET_PILL_COLOR_OPTIONS);
+  }
+});
+
+// src/server/services/modelDownloadPostProcess.ts
+import path15 from "path";
+async function finalizeCompletedModelDownload(jobId, params, bytesDownloaded, actualHash, hashVerified) {
+  db.prepare(
+    `UPDATE download_jobs
+     SET status = 'completed', bytes_downloaded = ?, actual_hash = ?,
+         hash_verified = ?, error_message = NULL, completed_at = datetime('now')
+     WHERE id = ?`
+  ).run(bytesDownloaded, actualHash, hashVerified ? 1 : 0, jobId);
+  const resolvedDest = path15.resolve(params.destinationPath);
+  const resolvedComfyModels = path15.resolve(appConfig.comfyuiModelsDir || "");
+  const downloadedDirectlyIntoComfy = Boolean(
+    resolvedComfyModels && (resolvedDest === resolvedComfyModels || resolvedDest.startsWith(resolvedComfyModels + path15.sep))
+  );
+  let resolvedLoraCategory = "unclassified";
+  if (params.effectiveModelType === "lora") {
+    const requestedCat = params.loraCategory && VALID_LORA_CATEGORIES.has(params.loraCategory) ? params.loraCategory : "unclassified";
+    resolvedLoraCategory = requestedCat !== "unclassified" ? requestedCat : classifySafetensorsHeaderOnDisk(params.destinationPath, {
+      name: params.modelName,
+      filename: params.safeFilename,
+      trainedWords: params.civitaiMeta?.trainedWords || [],
+      description: params.civitaiMeta?.civitaiDescription || null,
+      baseModel: params.civitaiMeta?.baseModel || null
+    });
+  }
+  db.prepare(
+    `INSERT INTO models
+      (name, filename, model_type, lora_category, file_path, file_size, sha256_hash, autov2_hash, is_installed, source_type, download_url, hf_repo_id, download_file_path, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'filesystem', ?, ?, ?, datetime('now'))
+     ON CONFLICT(filename) DO UPDATE SET
+       model_type = excluded.model_type,
+       lora_category = CASE
+         WHEN excluded.lora_category <> 'unclassified' THEN excluded.lora_category
+         ELSE models.lora_category
+       END,
+       file_path = excluded.file_path,
+       file_size = excluded.file_size,
+       sha256_hash = excluded.sha256_hash,
+       autov2_hash = excluded.autov2_hash,
+       is_installed = excluded.is_installed,
+       download_url = excluded.download_url,
+       hf_repo_id = COALESCE(excluded.hf_repo_id, models.hf_repo_id),
+       download_file_path = excluded.download_file_path,
+       last_seen_at = datetime('now')`
+  ).run(
+    params.modelName,
+    params.safeFilename,
+    params.effectiveModelType,
+    resolvedLoraCategory,
+    params.destinationPath,
+    bytesDownloaded,
+    actualHash.toLowerCase(),
+    actualHash.slice(0, 10).toLowerCase(),
+    downloadedDirectlyIntoComfy ? 1 : 0,
+    params.sourceUrl,
+    params.hfRepoId || null,
+    downloadedDirectlyIntoComfy ? null : params.destinationPath
+  );
+  invalidateInstalledModelsCache();
+  invalidateStorageUsageStatsCache();
+  const savedRow = db.prepare("SELECT id FROM models WHERE LOWER(filename) = LOWER(?)").get(params.safeFilename);
+  if (savedRow && params.provider === "civitai") {
+    try {
+      if (params.civitaiMeta) {
+        const meta = {
+          civitaiId: params.civitaiMeta.civitaiId ?? null,
+          civitaiVersionId: params.civitaiMeta.civitaiVersionId ?? null,
+          civitaiUrl: params.civitaiMeta.civitaiUrl ?? null,
+          baseModel: params.civitaiMeta.baseModel ?? null,
+          trainedWords: Array.isArray(params.civitaiMeta.trainedWords) ? params.civitaiMeta.trainedWords : [],
+          recommendedWeight: params.civitaiMeta.recommendedWeight ?? null,
+          civitaiDescription: params.civitaiMeta.civitaiDescription ?? null,
+          previewImages: Array.isArray(params.civitaiMeta.previewImages) ? params.civitaiMeta.previewImages : []
+        };
+        const cacheKey = `m${savedRow.id}_${meta.civitaiVersionId || actualHash.slice(0, 10).toLowerCase()}`;
+        const cachedPreviews = await cacheModelPreviewImages(cacheKey, meta.previewImages);
+        applyCivitaiEnrichmentToModel(savedRow.id, meta, cachedPreviews);
+      } else {
+        await fetchAndEnrichModelFromCivitai(savedRow.id);
+      }
+    } catch {
+    }
+  }
+  await syncModelInventory();
+  if (params.effectiveModelType === "lora" && params.mentionAutomation && (params.mentionAutomation.mentionEnabled || params.mentionAutomation.nickname.trim())) {
+    const cleanNick = params.mentionAutomation.nickname.trim().replace(/^@+/, "").toLowerCase();
+    try {
+      updateLoraMentionConfig({
+        loraName: params.safeFilename,
+        mentionEnabled: params.mentionAutomation.mentionEnabled,
+        ...cleanNick ? { nickname: cleanNick } : {}
+      });
+    } catch (err) {
+      console.warn(
+        `[Download] Failed to apply @mention config for ${params.safeFilename}:`,
+        err
+      );
+    }
+  }
+  if (params.effectiveModelType === "lora" && resolvedLoraCategory === "character" && params.characterAutomation?.addCharacter) {
+    await handleDownloadedCharacterLoraAutomation({
+      downloadJobId: jobId,
+      loraFilename: params.safeFilename,
+      recommendedWeight: params.civitaiMeta?.recommendedWeight ?? null,
+      automation: params.characterAutomation
+    }).catch(() => {
+    });
+  }
+}
+var init_modelDownloadPostProcess = __esm({
+  "src/server/services/modelDownloadPostProcess.ts"() {
+    init_db();
+    init_config();
+    init_modelInventoryService();
+    init_civitaiModelEnrichmentService();
+    init_storageStatsService();
+    init_loraClassifierService();
+    init_characterDownloadAutomationService();
+    init_pillSettings();
+  }
+});
+
+// src/server/services/modelDownloadExecutor.ts
+import fs15 from "fs";
+import path16 from "path";
+import crypto5 from "crypto";
+import { Readable } from "stream";
+function markDownloadJobPending(jobId) {
+  if (Number.isFinite(jobId) && jobId > 0) {
+    executingDownloadJobIds.add(jobId);
+  }
+}
+function clearDownloadJobPending(jobId) {
+  executingDownloadJobIds.delete(jobId);
+}
+function isDownloadJobActive(jobId) {
+  return activeDownloadControllers.has(jobId) || executingDownloadJobIds.has(jobId);
+}
+function abortActiveDownloadStream(jobId) {
+  cancelledDownloadJobIds.add(jobId);
+  executingDownloadJobIds.delete(jobId);
+  const controller = activeDownloadControllers.get(jobId);
+  if (controller) {
+    controller.abort();
+    activeDownloadControllers.delete(jobId);
+    return true;
+  }
+  return false;
+}
+function abortAllActiveDownloadStreams() {
+  let count = 0;
+  for (const [jobId, controller] of activeDownloadControllers.entries()) {
+    cancelledDownloadJobIds.add(jobId);
+    controller.abort();
+    activeDownloadControllers.delete(jobId);
+    count += 1;
+  }
+  return count;
+}
+async function probeCivitaiEarlyAccessOnAuthError(jobId, params) {
+  try {
+    const urlVerMatch = params.sourceUrl.match(/\/api\/download\/models\/(\d+)/i);
+    const versionId = params.civitaiMeta?.civitaiVersionId || (urlVerMatch ? urlVerMatch[1] : null);
+    if (!versionId) return null;
+    const preferredDomain = /civitai\.red/i.test(params.sourceUrl) ? "civitai.red" : "civitai.com";
+    const verRes = await fetchCivitaiJsonWithFallback(
+      `/api/v1/model-versions/${encodeURIComponent(String(versionId))}`,
+      getCivitaiHeaders(),
+      preferredDomain,
+      6e3,
+      { bypassCache: true }
+    );
+    if (!verRes?.data) return null;
+    const ea = extractCivitaiEarlyAccessInfo(verRes.data);
+    if (!ea.earlyAccessEndsAt || Date.parse(ea.earlyAccessEndsAt) <= Date.now()) {
+      return null;
+    }
+    const row = db.prepare("SELECT payload_json FROM download_jobs WHERE id = ?").get(jobId);
+    if (row) {
+      let existingPayload = {};
+      try {
+        existingPayload = row.payload_json ? JSON.parse(row.payload_json) : {};
+      } catch {
+        existingPayload = {};
+      }
+      existingPayload.earlyAccessEndsAt = ea.earlyAccessEndsAt;
+      db.prepare("UPDATE download_jobs SET payload_json = ? WHERE id = ?").run(
+        JSON.stringify(existingPayload),
+        jobId
+      );
+    }
+    return ea.earlyAccessEndsAt;
+  } catch {
+    return null;
+  }
+}
+async function executeDownloadJob(jobId, params) {
+  if (activeDownloadControllers.has(jobId)) {
+    return;
+  }
+  const partPath = `${params.destinationPath}.part.${jobId}`;
+  cancelledDownloadJobIds.delete(jobId);
+  executingDownloadJobIds.add(jobId);
+  const abortController = new AbortController();
+  activeDownloadControllers.set(jobId, abortController);
+  let fileStream = null;
+  try {
+    fs15.mkdirSync(path16.dirname(params.destinationPath), { recursive: true });
+    const headers = {};
+    if (params.provider === "civitai" && appConfig.civitaiApiKey) {
+      headers.Authorization = `Bearer ${appConfig.civitaiApiKey}`;
+    } else if (params.provider === "huggingface" && appConfig.hfApiToken) {
+      headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
+    }
+    let res = await fetch(params.sourceUrl, { headers, signal: abortController.signal });
+    if ((!res.ok || !res.body) && /^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(params.sourceUrl)) {
+      const altDomain = /civitai\.red/i.test(params.sourceUrl) ? "civitai.com" : "civitai.red";
+      const altUrl = rewriteCivitaiDownloadUrl(params.sourceUrl, altDomain);
+      const retryRes = await fetch(altUrl, { headers, signal: abortController.signal });
+      if (retryRes.ok && retryRes.body) {
+        res = retryRes;
+      }
+    }
+    if (!res.ok || !res.body) {
+      if ((res.status === 401 || res.status === 403) && params.provider === "civitai") {
+        const discoveredEndsAt = await probeCivitaiEarlyAccessOnAuthError(jobId, params);
+        const unlockHint = discoveredEndsAt ? `Early Access active until ${new Date(discoveredEndsAt).toLocaleString()} \u2014 click Schedule After Unlock below to queue it automatically.` : "Early Access or Creator permission required \u2014 check CIVITAI_API_KEY or wait until early access ends";
+        const authErr = new Error(`Civitai returned HTTP ${res.status} (${unlockHint})`);
+        authErr.httpStatus = res.status;
+        throw authErr;
+      }
+      throw new Error(`Download failed with HTTP ${res.status}`);
+    }
+    const totalBytes = Number(res.headers.get("content-length") || 0);
+    db.prepare("UPDATE download_jobs SET total_bytes = ? WHERE id = ?").run(totalBytes, jobId);
+    const hash = crypto5.createHash("sha256");
+    fileStream = fs15.createWriteStream(partPath);
+    let bytesDownloaded = 0;
+    let lastUpdate = Date.now();
+    const nodeReadable = Readable.fromWeb(res.body);
+    for await (const chunk of nodeReadable) {
+      if (abortController.signal.aborted || cancelledDownloadJobIds.has(jobId)) {
+        nodeReadable.destroy();
+        throw new Error("Download cancelled by user.");
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(buf);
+      fileStream.write(buf);
+      bytesDownloaded += buf.length;
+      if (Date.now() - lastUpdate > 400) {
+        db.prepare("UPDATE download_jobs SET bytes_downloaded = ? WHERE id = ?").run(
+          bytesDownloaded,
+          jobId
+        );
+        lastUpdate = Date.now();
+      }
+    }
+    await new Promise((resolve, reject) => {
+      fileStream.end((err) => err ? reject(err) : resolve());
+    });
+    fileStream = null;
+    if (abortController.signal.aborted || cancelledDownloadJobIds.has(jobId)) {
+      throw new Error("Download cancelled by user.");
+    }
+    const actualHash = hash.digest("hex").toUpperCase();
+    const expected = params.expectedHash ? params.expectedHash.trim().toUpperCase() : null;
+    const hashVerified = expected ? actualHash === expected || actualHash.startsWith(expected) : true;
+    if (expected && !hashVerified) {
+      fs15.unlinkSync(partPath);
+      throw new Error(`Hash mismatch: expected ${expected}, got ${actualHash}`);
+    }
+    fs15.renameSync(partPath, params.destinationPath);
+    await finalizeCompletedModelDownload(jobId, params, bytesDownloaded, actualHash, hashVerified);
+  } catch (err) {
+    if (fileStream) {
+      try {
+        fileStream.destroy();
+      } catch {
+      }
+    }
+    if (fs15.existsSync(partPath)) {
+      try {
+        fs15.unlinkSync(partPath);
+      } catch {
+      }
+    }
+    const wasCancelled = cancelledDownloadJobIds.has(jobId) || abortController.signal.aborted || err?.name === "AbortError";
+    if (wasCancelled) {
+      db.prepare(`DELETE FROM download_jobs WHERE id = ? AND status IN ('downloading', 'queued')`).run(
+        jobId
+      );
+      return;
+    }
+    if (params.deferAuthErrorToCaller && (err?.httpStatus === 401 || err?.httpStatus === 403)) {
+      throw err;
+    }
+    db.prepare(
+      `UPDATE download_jobs
+       SET status = 'failed', error_message = ?, completed_at = datetime('now')
+       WHERE id = ?`
+    ).run(err?.message || "Download error", jobId);
+  } finally {
+    activeDownloadControllers.delete(jobId);
+    executingDownloadJobIds.delete(jobId);
+    cancelledDownloadJobIds.delete(jobId);
+  }
+}
+var activeDownloadControllers, executingDownloadJobIds, cancelledDownloadJobIds;
+var init_modelDownloadExecutor = __esm({
+  "src/server/services/modelDownloadExecutor.ts"() {
+    init_db();
+    init_config();
+    init_civitaiHttpAndParse();
+    init_modelDownloadPostProcess();
+    activeDownloadControllers = /* @__PURE__ */ new Map();
+    executingDownloadJobIds = /* @__PURE__ */ new Set();
+    cancelledDownloadJobIds = /* @__PURE__ */ new Set();
+  }
+});
+
+// src/server/services/modelDownloadConfirmationService.ts
+import fs16 from "fs";
+import path17 from "path";
+async function startConfirmedModelDownload(params) {
+  const safeFilename = path17.basename(params.filename.trim());
+  if (!safeFilename || safeFilename.startsWith(".")) {
+    throw new Error("Invalid destination filename.");
+  }
+  const defaultFolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[params.modelType] || "checkpoints";
+  const safeSubfolder = (params.subfolder || defaultFolder).replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
+  const effectiveModelType = SUBFOLDER_TO_MODEL_TYPE[safeSubfolder] || params.modelType;
+  const targetDir = path17.join(appConfig.downloadsDir, safeSubfolder);
+  const resolvedRoot = path17.resolve(appConfig.downloadsDir);
+  const resolvedTargetDir = path17.resolve(targetDir);
+  if (!resolvedTargetDir.startsWith(resolvedRoot)) {
+    throw new Error("Destination directory validation failed.");
+  }
+  fs16.mkdirSync(resolvedTargetDir, { recursive: true });
+  const destinationPath = path17.join(resolvedTargetDir, safeFilename);
+  if (fs16.existsSync(destinationPath) && !params.allowOverwrite) {
+    throw new Error(
+      `File "${safeFilename}" already exists in ${resolvedTargetDir}. Confirm overwrite explicitly to replace it.`
+    );
+  }
+  let scheduledIso = null;
+  if (params.scheduledFor && String(params.scheduledFor).trim()) {
+    const parsedMs = Date.parse(String(params.scheduledFor).trim());
+    if (!Number.isFinite(parsedMs)) {
+      throw new Error("Invalid scheduledFor timestamp.");
+    }
+    if (parsedMs > Date.now() + 5e3) {
+      scheduledIso = new Date(parsedMs).toISOString();
+    }
+  }
+  const normalizedLoraCategory = effectiveModelType === "lora" && params.loraCategory && VALID_LORA_CATEGORIES.has(params.loraCategory) ? params.loraCategory : null;
+  const normalizedCharacterAutomation = effectiveModelType === "lora" && normalizedLoraCategory === "character" && params.characterAutomation?.addCharacter ? {
+    addCharacter: true,
+    generateHeadshot: Boolean(params.characterAutomation.generateHeadshot),
+    characterName: String(params.characterAutomation.characterName || "").trim(),
+    triggerWord: String(params.characterAutomation.triggerWord || "").trim()
+  } : null;
+  const cleanMentionNick = effectiveModelType === "lora" && params.mentionAutomation?.nickname ? String(params.mentionAutomation.nickname).trim().replace(/^@+/, "").toLowerCase() : "";
+  const wantMentionEnabled = Boolean(
+    effectiveModelType === "lora" && params.mentionAutomation?.mentionEnabled
+  );
+  if (cleanMentionNick) {
+    const existingNick = db.prepare(`SELECT filename FROM models WHERE LOWER(nickname) = ? AND LOWER(filename) != LOWER(?)`).get(cleanMentionNick, safeFilename);
+    if (existingNick) {
+      throw new Error(
+        `Mention tag "@${cleanMentionNick}" is already assigned to ${existingNick.filename}.`
+      );
+    }
+  }
+  const normalizedMentionAutomation = wantMentionEnabled || cleanMentionNick ? {
+    mentionEnabled: wantMentionEnabled,
+    nickname: cleanMentionNick
+  } : null;
+  const payloadJson = JSON.stringify({
+    subfolder: safeSubfolder,
+    allowOverwrite: Boolean(params.allowOverwrite),
+    hfRepoId: params.hfRepoId || null,
+    civitaiMeta: params.civitaiMeta || null,
+    loraCategory: normalizedLoraCategory,
+    characterAutomation: normalizedCharacterAutomation,
+    mentionAutomation: normalizedMentionAutomation,
+    retryCount: 0
+  });
+  const initialStatus = scheduledIso ? "scheduled" : "downloading";
+  const info = db.prepare(
+    `INSERT INTO download_jobs
+        (provider, model_name, model_type, source_url, destination_path, expected_hash, status, scheduled_for, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.provider,
+    params.modelName,
+    effectiveModelType,
+    params.sourceUrl,
+    destinationPath,
+    params.expectedHash || null,
+    initialStatus,
+    scheduledIso,
+    payloadJson
+  );
+  const jobId = Number(info.lastInsertRowid);
+  if (!scheduledIso) {
+    markDownloadJobPending(jobId);
+    setImmediate(() => {
+      executeDownloadJob(jobId, {
+        provider: params.provider,
+        modelName: params.modelName,
+        safeFilename,
+        effectiveModelType,
+        destinationPath,
+        sourceUrl: params.sourceUrl,
+        expectedHash: params.expectedHash || null,
+        hfRepoId: params.hfRepoId || null,
+        civitaiMeta: params.civitaiMeta || null,
+        loraCategory: normalizedLoraCategory,
+        characterAutomation: normalizedCharacterAutomation,
+        mentionAutomation: normalizedMentionAutomation
+      }).catch(() => {
+        clearDownloadJobPending(jobId);
+      });
+    });
+  }
+  return db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(jobId);
+}
+var init_modelDownloadConfirmationService = __esm({
+  "src/server/services/modelDownloadConfirmationService.ts"() {
+    init_db();
+    init_config();
+    init_modelDownloadPaths();
+    init_modelDownloadExecutor();
+    init_pillSettings();
+  }
+});
+
+// src/server/services/modelManagerService.ts
+var init_modelManagerService = __esm({
+  "src/server/services/modelManagerService.ts"() {
+    init_modelSearchService();
+    init_modelDownloadExecutor();
+    init_modelDownloadConfirmationService();
+  }
+});
+
+// src/server/services/modelRedownloadService.ts
+import fs17 from "fs";
+import path18 from "path";
+async function drainRedownloadQueue() {
+  if (isProcessingRedownloadQueue) return;
+  isProcessingRedownloadQueue = true;
+  try {
+    while (redownloadQueue.length > 0) {
+      const next = redownloadQueue.shift();
+      if (!next) break;
+      const claim = db.prepare(
+        `UPDATE download_jobs
+           SET status = 'downloading', error_message = NULL
+           WHERE id = ? AND status IN ('queued', 'downloading')`
+      ).run(next.jobId);
+      if (claim.changes === 0) {
+        clearDownloadJobPending(next.jobId);
+        continue;
+      }
+      try {
+        await executeDownloadJob(next.jobId, next.execParams);
+      } catch (err) {
+        clearDownloadJobPending(next.jobId);
+        logger.warn(
+          "Downloader",
+          `Sequential redownload job #${next.jobId} (${next.execParams.safeFilename}) failed`,
+          err
+        );
+      }
+    }
+  } finally {
+    isProcessingRedownloadQueue = false;
+  }
+}
+function fileExistsWithSize(filePath) {
+  if (!filePath || typeof filePath !== "string") return false;
+  try {
+    const st = fs17.statSync(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+function inferProvider(sourceUrl, civitaiId, civitaiVersionId, hfRepoId, jobProvider) {
+  if (jobProvider === "civitai" || jobProvider === "huggingface") {
+    return jobProvider;
+  }
+  const url = String(sourceUrl || "").toLowerCase();
+  if (url.includes("civitai.com") || url.includes("civitai.red") || civitaiId || civitaiVersionId) {
+    return "civitai";
+  }
+  if (url.includes("huggingface.co") || hfRepoId) {
+    return "huggingface";
+  }
+  return null;
+}
+function resolveFallbackDownloadUrl(params) {
+  if (params.directUrl && /^https?:\/\//i.test(params.directUrl.trim())) {
+    return params.directUrl.trim();
+  }
+  if (params.jobUrl && /^https?:\/\//i.test(params.jobUrl.trim())) {
+    return params.jobUrl.trim();
+  }
+  if (params.civitaiVersionId && String(params.civitaiVersionId).trim()) {
+    const verId = String(params.civitaiVersionId).trim();
+    const domain = String(params.civitaiUrl || "").includes("civitai.red") ? "civitai.red" : "civitai.com";
+    return `https://${domain}/api/download/models/${encodeURIComponent(verId)}`;
+  }
+  if (params.hfRepoId && String(params.hfRepoId).trim()) {
+    const repo = String(params.hfRepoId).trim().replace(/^\/+|\/+$/g, "");
+    return `https://huggingface.co/${repo}/resolve/main/${encodeURIComponent(params.filename)}`;
+  }
+  return null;
+}
+function listMissingRedownloadCandidates() {
+  const activeDownloadingJobs = db.prepare(
+    `SELECT destination_path FROM download_jobs WHERE status IN ('downloading', 'queued')`
+  ).all();
+  const activeFilenames = new Set(
+    activeDownloadingJobs.map((j) => path18.basename(String(j.destination_path || "")).toLowerCase()).filter(Boolean)
+  );
+  const allJobs = db.prepare(
+    `SELECT * FROM download_jobs
+       WHERE provider IN ('civitai', 'huggingface')
+       ORDER BY id DESC`
+  ).all();
+  const latestJobByFilename = /* @__PURE__ */ new Map();
+  for (const job of allJobs) {
+    const dest = String(job.destination_path || "");
+    const fname = path18.basename(dest).toLowerCase();
+    if (fname && !latestJobByFilename.has(fname)) {
+      latestJobByFilename.set(fname, job);
+    }
+  }
+  const modelsRows = db.prepare(
+    `SELECT id, name, filename, model_type, lora_category, file_path, download_file_path,
+              sha256_hash, is_installed, COALESCE(is_hidden, 0) AS is_hidden,
+              download_url, civitai_id, civitai_version_id, civitai_url, hf_repo_id
+       FROM models`
+  ).all();
+  const candidates = /* @__PURE__ */ new Map();
+  for (const m of modelsRows) {
+    if (m.is_hidden) continue;
+    const safeFilename = path18.basename(String(m.filename || "").trim());
+    if (!safeFilename) continue;
+    const key = safeFilename.toLowerCase();
+    if (activeFilenames.has(key)) continue;
+    const matchingJob = latestJobByFilename.get(key) || null;
+    const modelType = m.model_type || "lora";
+    const defaultSubfolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[modelType] || "loras";
+    const expectedDownloadPath = path18.join(appConfig.downloadsDir, defaultSubfolder, safeFilename);
+    const existsOnDisk = fileExistsWithSize(m.file_path) || fileExistsWithSize(m.download_file_path) || fileExistsWithSize(matchingJob?.destination_path) || fileExistsWithSize(expectedDownloadPath);
+    if (existsOnDisk) continue;
+    let jobPayload = null;
+    if (matchingJob?.payload_json) {
+      try {
+        jobPayload = JSON.parse(matchingJob.payload_json);
+      } catch {
+        jobPayload = null;
+      }
+    }
+    const provider = inferProvider(
+      m.download_url || matchingJob?.source_url,
+      m.civitai_id,
+      m.civitai_version_id || jobPayload?.civitaiMeta?.civitaiVersionId,
+      m.hf_repo_id || jobPayload?.hfRepoId,
+      matchingJob?.provider
+    );
+    if (!provider) continue;
+    const sourceUrl = resolveFallbackDownloadUrl({
+      directUrl: m.download_url,
+      jobUrl: matchingJob?.source_url || null,
+      civitaiVersionId: m.civitai_version_id || jobPayload?.civitaiMeta?.civitaiVersionId || null,
+      civitaiUrl: m.civitai_url || jobPayload?.civitaiMeta?.civitaiUrl || null,
+      hfRepoId: m.hf_repo_id || jobPayload?.hfRepoId || null,
+      filename: safeFilename
+    });
+    if (!sourceUrl) continue;
+    const subfolder = jobPayload?.subfolder || defaultSubfolder;
+    const loraCategory = m.lora_category && VALID_LORA_CATEGORIES.has(m.lora_category) ? m.lora_category : jobPayload?.loraCategory || null;
+    candidates.set(key, {
+      key,
+      filename: safeFilename,
+      modelName: m.name || matchingJob?.model_name || safeFilename,
+      modelType,
+      subfolder,
+      provider,
+      sourceUrl,
+      expectedHash: m.sha256_hash || matchingJob?.expected_hash || matchingJob?.actual_hash || null,
+      hfRepoId: m.hf_repo_id || jobPayload?.hfRepoId || null,
+      loraCategory,
+      civitaiMeta: jobPayload?.civitaiMeta || null,
+      modelId: m.id,
+      lastJobId: matchingJob?.id ?? null
+    });
+  }
+  for (const [key, job] of latestJobByFilename.entries()) {
+    if (candidates.has(key) || activeFilenames.has(key)) continue;
+    if (job.status === "scheduled" || job.status === "downloading" || job.status === "queued") {
+      continue;
+    }
+    const destPath = String(job.destination_path || "");
+    const safeFilename = path18.basename(destPath);
+    if (!safeFilename) continue;
+    if (fileExistsWithSize(destPath)) continue;
+    const existingModel = modelsRows.find((m) => m.filename.toLowerCase() === key);
+    if (existingModel?.is_hidden) continue;
+    if (existingModel && (fileExistsWithSize(existingModel.file_path) || fileExistsWithSize(existingModel.download_file_path))) {
+      continue;
+    }
+    let jobPayload = null;
+    if (job.payload_json) {
+      try {
+        jobPayload = JSON.parse(job.payload_json);
+      } catch {
+        jobPayload = null;
+      }
+    }
+    const provider = inferProvider(
+      job.source_url,
+      jobPayload?.civitaiMeta?.civitaiId,
+      jobPayload?.civitaiMeta?.civitaiVersionId,
+      jobPayload?.hfRepoId,
+      job.provider
+    );
+    if (!provider) continue;
+    const sourceUrl = resolveFallbackDownloadUrl({
+      directUrl: null,
+      jobUrl: job.source_url || null,
+      civitaiVersionId: jobPayload?.civitaiMeta?.civitaiVersionId || null,
+      civitaiUrl: jobPayload?.civitaiMeta?.civitaiUrl || null,
+      hfRepoId: jobPayload?.hfRepoId || null,
+      filename: safeFilename
+    });
+    if (!sourceUrl) continue;
+    const modelType = job.model_type || "lora";
+    const defaultSubfolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[modelType] || "loras";
+    const subfolder = jobPayload?.subfolder || defaultSubfolder;
+    candidates.set(key, {
+      key,
+      filename: safeFilename,
+      modelName: job.model_name || safeFilename,
+      modelType,
+      subfolder,
+      provider,
+      sourceUrl,
+      expectedHash: job.expected_hash || job.actual_hash || null,
+      hfRepoId: jobPayload?.hfRepoId || null,
+      loraCategory: jobPayload?.loraCategory || null,
+      civitaiMeta: jobPayload?.civitaiMeta || null,
+      modelId: existingModel?.id ?? null,
+      lastJobId: job.id
+    });
+  }
+  return Array.from(candidates.values());
+}
+function createQueuedRedownloadTask(candidate) {
+  const safeSubfolder = candidate.subfolder || MODEL_TYPE_TO_DEFAULT_SUBFOLDER[candidate.modelType] || "loras";
+  const effectiveModelType = SUBFOLDER_TO_MODEL_TYPE[safeSubfolder] || candidate.modelType;
+  const targetDir = path18.resolve(path18.join(appConfig.downloadsDir, safeSubfolder));
+  fs17.mkdirSync(targetDir, { recursive: true });
+  const destinationPath = path18.join(targetDir, candidate.filename);
+  const payloadJson = JSON.stringify({
+    subfolder: safeSubfolder,
+    allowOverwrite: true,
+    hfRepoId: candidate.hfRepoId || null,
+    civitaiMeta: candidate.civitaiMeta || null,
+    loraCategory: candidate.loraCategory || null,
+    characterAutomation: null,
+    mentionAutomation: null,
+    retryCount: 0
+  });
+  db.prepare(
+    `DELETE FROM download_jobs
+     WHERE LOWER(destination_path) = LOWER(?)
+       AND status IN ('queued', 'downloading')
+       AND bytes_downloaded = 0`
+  ).run(destinationPath);
+  const info = db.prepare(
+    `INSERT INTO download_jobs
+        (provider, model_name, model_type, source_url, destination_path, expected_hash, status, scheduled_for, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', NULL, ?)`
+  ).run(
+    candidate.provider,
+    candidate.modelName,
+    effectiveModelType,
+    candidate.sourceUrl,
+    destinationPath,
+    candidate.expectedHash || null,
+    payloadJson
+  );
+  const jobId = Number(info.lastInsertRowid);
+  const job = db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(jobId);
+  return {
+    job,
+    task: {
+      jobId,
+      execParams: {
+        provider: candidate.provider,
+        modelName: candidate.modelName,
+        safeFilename: candidate.filename,
+        effectiveModelType,
+        destinationPath,
+        sourceUrl: candidate.sourceUrl,
+        expectedHash: candidate.expectedHash || null,
+        hfRepoId: candidate.hfRepoId || null,
+        civitaiMeta: candidate.civitaiMeta || null,
+        loraCategory: candidate.loraCategory || null,
+        characterAutomation: null,
+        mentionAutomation: null
+      }
+    }
+  };
+}
+function adoptStuckOrOrphanedJobs() {
+  const inMemoryIds = new Set(redownloadQueue.map((t) => t.jobId));
+  const stuckRows = db.prepare(
+    `SELECT * FROM download_jobs
+       WHERE status IN ('queued', 'downloading')
+         AND provider IN ('civitai', 'huggingface')
+       ORDER BY id DESC`
+  ).all();
+  let adoptedCount = 0;
+  for (const row of stuckRows) {
+    const jobId = Number(row.id);
+    if (inMemoryIds.has(jobId) || isDownloadJobActive(jobId)) continue;
+    if (isProcessingRedownloadQueue && row.status === "downloading" && Number(row.bytes_downloaded) > 0) {
+      continue;
+    }
+    const destPath = String(row.destination_path || "");
+    const safeFilename = path18.basename(destPath);
+    if (!safeFilename) continue;
+    if (fileExistsWithSize(destPath)) {
+      db.prepare(
+        `UPDATE download_jobs SET status = 'completed', completed_at = datetime('now') WHERE id = ?`
+      ).run(jobId);
+      continue;
+    }
+    let payload = null;
+    if (row.payload_json) {
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        payload = null;
+      }
+    }
+    db.prepare(`UPDATE download_jobs SET status = 'queued' WHERE id = ?`).run(jobId);
+    markDownloadJobPending(jobId);
+    redownloadQueue.push({
+      jobId,
+      execParams: {
+        provider: row.provider,
+        modelName: row.model_name || safeFilename,
+        safeFilename,
+        effectiveModelType: row.model_type || "lora",
+        destinationPath: destPath,
+        sourceUrl: String(row.source_url || ""),
+        expectedHash: row.expected_hash || null,
+        hfRepoId: payload?.hfRepoId || null,
+        civitaiMeta: payload?.civitaiMeta || null,
+        loraCategory: payload?.loraCategory || null,
+        characterAutomation: null,
+        mentionAutomation: null
+      }
+    });
+    adoptedCount += 1;
+  }
+  return adoptedCount;
+}
+function startRedownloadMissingModels(options) {
+  const adoptedCount = !options?.onlyJobId && !options?.onlyFilename ? adoptStuckOrOrphanedJobs() : 0;
+  let candidates = listMissingRedownloadCandidates();
+  if (options?.onlyJobId) {
+    const targetJob = db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(options.onlyJobId);
+    const targetFname = targetJob ? path18.basename(String(targetJob.destination_path || "")).toLowerCase() : "";
+    candidates = candidates.filter(
+      (c) => c.lastJobId === options.onlyJobId || targetFname && c.key === targetFname
+    );
+  } else if (options?.onlyFilename) {
+    const targetKey = path18.basename(options.onlyFilename.trim()).toLowerCase();
+    candidates = candidates.filter((c) => c.key === targetKey);
+  }
+  const createdJobs = [];
+  const createdTasks = [];
+  for (const candidate of candidates) {
+    const { job, task } = createQueuedRedownloadTask(candidate);
+    if (job) createdJobs.push(job);
+    createdTasks.push(task);
+  }
+  createdTasks.reverse();
+  redownloadQueue.unshift(...createdTasks);
+  setImmediate(() => {
+    drainRedownloadQueue().catch(() => {
+    });
+  });
+  return {
+    queuedCount: createdJobs.length + adoptedCount,
+    jobs: createdJobs
+  };
+}
+function ensureRedownloadQueueRunning() {
+  if (isProcessingRedownloadQueue) return;
+  const adopted = adoptStuckOrOrphanedJobs();
+  if (adopted > 0 || redownloadQueue.length > 0) {
+    setImmediate(() => {
+      drainRedownloadQueue().catch(() => {
+      });
+    });
+  }
+}
+function cleanupPartFilesForJob(destinationPath, jobId) {
+  if (!destinationPath) return;
+  for (const candidate of [`${destinationPath}.part.${jobId}`, `${destinationPath}.part`]) {
+    if (fs17.existsSync(candidate)) {
+      try {
+        fs17.unlinkSync(candidate);
+      } catch {
+      }
+    }
+  }
+}
+function cancelDownloadJob(jobId) {
+  const job = db.prepare("SELECT id, status, destination_path FROM download_jobs WHERE id = ?").get(jobId);
+  if (!job) {
+    throw new Error("Download job not found.");
+  }
+  if (!["downloading", "queued", "scheduled"].includes(job.status)) {
+    throw new Error(`Cannot cancel a download with status "${job.status}".`);
+  }
+  for (let i = redownloadQueue.length - 1; i >= 0; i -= 1) {
+    if (redownloadQueue[i].jobId === jobId) {
+      redownloadQueue.splice(i, 1);
+    }
+  }
+  abortActiveDownloadStream(jobId);
+  cleanupPartFilesForJob(job.destination_path, jobId);
+  db.prepare(`DELETE FROM download_jobs WHERE id = ?`).run(jobId);
+  return { ok: true, deletedId: jobId };
+}
+function cancelAllActiveAndQueuedDownloads() {
+  redownloadQueue.length = 0;
+  const activeOrQueuedRows = db.prepare(
+    `SELECT id, destination_path FROM download_jobs WHERE status IN ('downloading', 'queued')`
+  ).all();
+  abortAllActiveDownloadStreams();
+  for (const row of activeOrQueuedRows) {
+    abortActiveDownloadStream(row.id);
+    cleanupPartFilesForJob(row.destination_path, row.id);
+  }
+  const info = db.prepare(`DELETE FROM download_jobs WHERE status IN ('downloading', 'queued')`).run();
+  return { ok: true, cancelledCount: Number(info.changes || activeOrQueuedRows.length) };
+}
+var redownloadQueue, isProcessingRedownloadQueue;
+var init_modelRedownloadService = __esm({
+  "src/server/services/modelRedownloadService.ts"() {
+    init_db();
+    init_config();
+    init_logger();
+    init_modelDownloadPaths();
+    init_modelManagerService();
+    init_pillSettings();
+    redownloadQueue = [];
+    isProcessingRedownloadQueue = false;
+  }
+});
+
+// src/server/services/characters/characterRetireService.ts
+import fs18 from "fs";
+import path19 from "path";
+function getSafeModelBaseDirs() {
+  const dirs = [appConfig.comfyuiModelsDir, appConfig.downloadsDir, appConfig.localModelsDir].filter((d) => Boolean(d && d.trim())).map((d) => path19.resolve(d));
+  return Array.from(new Set(dirs));
+}
+function isSafeDeletableModelPath(candidatePath, safeBaseDirs) {
+  if (!candidatePath || !candidatePath.trim()) return false;
+  const resolved = path19.resolve(candidatePath);
+  const ext = path19.extname(resolved).toLowerCase();
+  if (!ALLOWED_MODEL_EXTENSIONS.has(ext)) return false;
+  const isInsideSafeDir = safeBaseDirs.some(
+    (baseDir) => resolved.startsWith(baseDir + path19.sep)
+  );
+  if (!isInsideSafeDir) return false;
+  try {
+    return fs18.existsSync(resolved) && fs18.lstatSync(resolved).isFile();
+  } catch {
+    return false;
+  }
+}
+function collectSafeExistingLoraPaths(row, safeBaseDirs) {
+  const rawFilename = (row.modelFilename || row.loraName || "").trim();
+  const safeBaseName = path19.basename(rawFilename);
+  const rawCandidates = [
+    row.filePath,
+    row.downloadFilePath,
+    safeBaseName ? path19.join(appConfig.comfyuiModelsDir, "loras", safeBaseName) : null,
+    safeBaseName ? path19.join(appConfig.downloadsDir, "loras", safeBaseName) : null
+  ].filter((p) => Boolean(p && p.trim()));
+  const uniquePaths = /* @__PURE__ */ new Set();
+  let totalBytes = 0;
+  for (const candidate of rawCandidates) {
+    if (!isSafeDeletableModelPath(candidate, safeBaseDirs)) continue;
+    const resolved = path19.resolve(candidate);
+    if (uniquePaths.has(resolved)) continue;
+    try {
+      const st = fs18.statSync(resolved);
+      if (st.isFile() && st.size > 0) {
+        uniquePaths.add(resolved);
+        totalBytes += st.size;
+      }
+    } catch {
+    }
+  }
+  return { diskPaths: Array.from(uniquePaths), totalBytes };
+}
+function detectRedownloadProvider(row, latestJob) {
+  const url = String(row.downloadUrl || latestJob?.source_url || "").toLowerCase();
+  if (row.civitaiVersionId || row.civitaiId || row.civitaiUrl || url.includes("civitai.com") || url.includes("civitai.red") || latestJob?.provider === "civitai") {
+    return "civitai";
+  }
+  if (row.hfRepoId || url.includes("huggingface.co") || latestJob?.provider === "huggingface") {
+    return "huggingface";
+  }
+  return null;
+}
+function resolveCharacterRetireCandidates(characterId) {
+  const charRow = db.prepare("SELECT id, name FROM characters WHERE id = ?").get(characterId);
+  if (!charRow) {
+    throw new Error("Character not found");
+  }
+  const imgCountRow = db.prepare(
+    `SELECT COUNT(*) AS cnt
+       FROM image_characters ic
+       JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+       WHERE ic.character_id = ? AND ic.status = 'confirmed'`
+  ).get(characterId);
+  const linkedRows = db.prepare(
+    `SELECT
+         cl.id AS linkId,
+         cl.lora_name AS loraName,
+         cl.lora_category AS linkCategory,
+         m.id AS modelId,
+         m.name AS modelName,
+         m.filename AS modelFilename,
+         m.lora_category AS modelCategory,
+         m.file_path AS filePath,
+         m.download_file_path AS downloadFilePath,
+         COALESCE(m.is_installed, 0) AS isInstalled,
+         m.download_url AS downloadUrl,
+         m.civitai_id AS civitaiId,
+         m.civitai_version_id AS civitaiVersionId,
+         m.civitai_url AS civitaiUrl,
+         m.hf_repo_id AS hfRepoId
+       FROM character_loras cl
+       LEFT JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
+       WHERE cl.character_id = ?
+       GROUP BY cl.id
+       ORDER BY cl.lora_name ASC`
+  ).all(characterId);
+  const safeBaseDirs = getSafeModelBaseDirs();
+  const jobs = db.prepare(
+    `SELECT destination_path, provider, source_url
+       FROM download_jobs
+       WHERE provider IN ('civitai', 'huggingface')
+       ORDER BY id DESC`
+  ).all();
+  const latestJobByFile = /* @__PURE__ */ new Map();
+  for (const job of jobs) {
+    const fname = path19.basename(String(job.destination_path || "")).toLowerCase();
+    if (fname && !latestJobByFile.has(fname)) {
+      latestJobByFile.set(fname, { provider: job.provider, source_url: job.source_url });
+    }
+  }
+  const findOtherActiveCharsStmt = db.prepare(
+    `SELECT DISTINCT c.name
+     FROM character_loras cl
+     JOIN characters c ON c.id = cl.character_id
+     WHERE c.id != ?
+       AND COALESCE(c.is_retired, 0) = 0
+       AND (
+         (? IS NOT NULL AND cl.model_id = ?)
+         OR LOWER(cl.lora_name) = LOWER(?)
+       )
+     ORDER BY c.name ASC`
+  );
+  const exclusive = [];
+  const sharedOrSkipped = [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  for (const row of linkedRows) {
+    const filename = (row.modelFilename || row.loraName || "").trim();
+    if (!filename) continue;
+    const dedupeKey = row.modelId ? `m:${row.modelId}` : `f:${filename.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    const otherActiveNames = findOtherActiveCharsStmt.all(characterId, row.modelId, row.modelId, filename).map((r) => r.name);
+    const effectiveCategory = (row.modelCategory || row.linkCategory || "character").toLowerCase();
+    const isCharacterCategory = effectiveCategory === "character" || effectiveCategory === "unclassified";
+    const isSharedWithOtherActiveCharacter = otherActiveNames.length > 0;
+    const { diskPaths, totalBytes } = collectSafeExistingLoraPaths(row, safeBaseDirs);
+    const latestJob = latestJobByFile.get(path19.basename(filename).toLowerCase());
+    const provider = detectRedownloadProvider(row, latestJob);
+    const candidate = {
+      modelId: row.modelId,
+      filename,
+      modelName: row.modelName || filename.replace(/\.(safetensors|pt|ckpt|bin)$/i, ""),
+      isInstalledOnDisk: diskPaths.length > 0,
+      fileSizeBytes: totalBytes,
+      canRedownload: provider !== null,
+      provider,
+      isSharedWithOtherActiveCharacter,
+      sharedCharacterNames: otherActiveNames,
+      diskPaths
+    };
+    if (isCharacterCategory && !isSharedWithOtherActiveCharacter) {
+      exclusive.push(candidate);
+    } else {
+      sharedOrSkipped.push(candidate);
+    }
+  }
+  return {
+    characterName: charRow.name,
+    confirmedImageCount: Number(imgCountRow?.cnt || 0),
+    exclusive,
+    sharedOrSkipped
+  };
+}
+function getCharacterRetirePreview(characterId) {
+  const { characterName, confirmedImageCount, exclusive, sharedOrSkipped } = resolveCharacterRetireCandidates(characterId);
+  const stripPaths = ({ diskPaths: _diskPaths, ...rest }) => rest;
+  const exclusiveLoras = exclusive.map(stripPaths);
+  const sharedOrSkippedLoras = sharedOrSkipped.map(stripPaths);
+  const totalDeletableBytes = exclusive.reduce((sum, item) => sum + item.fileSizeBytes, 0);
+  const allExclusiveCanRedownload = exclusive.length === 0 || exclusive.every((item) => !item.isInstalledOnDisk || item.canRedownload);
+  return {
+    characterId,
+    characterName,
+    confirmedImageCount,
+    exclusiveLoras,
+    sharedOrSkippedLoras,
+    totalDeletableBytes,
+    allExclusiveCanRedownload
+  };
+}
+function retireCharacter(characterId, options) {
+  const deleteLoraFiles = Boolean(options?.deleteLoraFiles);
+  const { exclusive, sharedOrSkipped } = resolveCharacterRetireCandidates(characterId);
+  const safeBaseDirs = getSafeModelBaseDirs();
+  const hiddenLoraFilenames = [];
+  const deletedLoraFiles = [];
+  let freedBytes = 0;
+  const deletedModelKeys = /* @__PURE__ */ new Set();
+  if (deleteLoraFiles) {
+    for (const item of exclusive) {
+      let deletedAny = false;
+      for (const filePath of item.diskPaths) {
+        if (!isSafeDeletableModelPath(filePath, safeBaseDirs)) continue;
+        try {
+          const st = fs18.statSync(filePath);
+          fs18.unlinkSync(filePath);
+          freedBytes += st.size;
+          deletedAny = true;
+        } catch {
+        }
+      }
+      if (deletedAny) {
+        deletedLoraFiles.push(item.filename);
+        deletedModelKeys.add(item.filename.toLowerCase());
+      }
+    }
+  }
+  const hideModelByIdStmt = db.prepare(`UPDATE models SET is_hidden = 1 WHERE id = ?`);
+  const hideModelByNameStmt = db.prepare(
+    `UPDATE models SET is_hidden = 1 WHERE LOWER(filename) = LOWER(?)`
+  );
+  const markUninstalledByIdStmt = db.prepare(
+    `UPDATE models SET is_installed = 0, file_path = NULL, download_file_path = NULL WHERE id = ?`
+  );
+  const markUninstalledByNameStmt = db.prepare(
+    `UPDATE models SET is_installed = 0, file_path = NULL, download_file_path = NULL WHERE LOWER(filename) = LOWER(?)`
+  );
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE characters
+       SET is_retired = 1,
+           retired_at = datetime('now'),
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(characterId);
+    for (const item of exclusive) {
+      if (item.modelId) {
+        hideModelByIdStmt.run(item.modelId);
+        if (deletedModelKeys.has(item.filename.toLowerCase())) {
+          markUninstalledByIdStmt.run(item.modelId);
+        }
+      } else {
+        hideModelByNameStmt.run(item.filename);
+        if (deletedModelKeys.has(item.filename.toLowerCase())) {
+          markUninstalledByNameStmt.run(item.filename);
+        }
+      }
+      hiddenLoraFilenames.push(item.filename);
+    }
+  });
+  tx();
+  invalidateInstalledModelsCache();
+  const updated = getCharacterProfileById(characterId);
+  if (!updated) {
+    throw new Error("Character not found after retirement");
+  }
+  return {
+    character: updated,
+    hiddenLoraFilenames,
+    deletedLoraFiles,
+    freedBytes,
+    skippedSharedLoras: sharedOrSkipped.map((item) => item.filename)
+  };
+}
+function reactivateCharacter(characterId, options) {
+  const redownloadMissingLoras = options?.redownloadMissingLoras !== false;
+  const startRedownload = options?.startRedownloadFn ?? startRedownloadMissingModels;
+  const { exclusive, sharedOrSkipped } = resolveCharacterRetireCandidates(characterId);
+  const candidateLoras = [...exclusive, ...sharedOrSkipped];
+  const unhiddenLoraFilenames = [];
+  const unhideByIdStmt = db.prepare(`UPDATE models SET is_hidden = 0 WHERE id = ?`);
+  const unhideByNameStmt = db.prepare(
+    `UPDATE models SET is_hidden = 0 WHERE LOWER(filename) = LOWER(?)`
+  );
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE characters
+       SET is_retired = 0,
+           retired_at = NULL,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(characterId);
+    for (const item of candidateLoras) {
+      if (item.modelId) {
+        unhideByIdStmt.run(item.modelId);
+      } else {
+        unhideByNameStmt.run(item.filename);
+      }
+      unhiddenLoraFilenames.push(item.filename);
+    }
+  });
+  tx();
+  invalidateInstalledModelsCache();
+  let queuedRedownloadCount = 0;
+  const queuedRedownloadFilenames = [];
+  const unavailableRedownloadFilenames = [];
+  if (redownloadMissingLoras) {
+    for (const item of candidateLoras) {
+      if (item.isInstalledOnDisk) continue;
+      if (!item.canRedownload) {
+        unavailableRedownloadFilenames.push(item.filename);
+        continue;
+      }
+      const res = startRedownload({ onlyFilename: item.filename });
+      if (res.queuedCount > 0) {
+        queuedRedownloadCount += res.queuedCount;
+        queuedRedownloadFilenames.push(item.filename);
+      } else {
+        unavailableRedownloadFilenames.push(item.filename);
+      }
+    }
+  }
+  const updated = getCharacterProfileById(characterId);
+  if (!updated) {
+    throw new Error("Character not found after reactivation");
+  }
+  return {
+    character: updated,
+    unhiddenLoraFilenames,
+    queuedRedownloadCount,
+    queuedRedownloadFilenames,
+    unavailableRedownloadFilenames
+  };
+}
+var ALLOWED_MODEL_EXTENSIONS;
+var init_characterRetireService = __esm({
+  "src/server/services/characters/characterRetireService.ts"() {
+    init_db();
+    init_config();
+    init_civitaiModelEnrichmentService();
+    init_modelRedownloadService();
+    init_characterProfileService();
+    ALLOWED_MODEL_EXTENSIONS = /* @__PURE__ */ new Set([".safetensors", ".pt", ".ckpt", ".bin"]);
+  }
+});
+
+// src/server/services/characterService.ts
+function updateLoraCategory(loraName, category, notes) {
+  db.prepare(
+    `INSERT INTO models (name, filename, model_type, lora_category, user_notes)
+     VALUES (?, ?, 'lora', ?, ?)
+     ON CONFLICT(filename) DO UPDATE SET
+       lora_category = excluded.lora_category,
+       user_notes = COALESCE(excluded.user_notes, models.user_notes)`
+  ).run(loraName.replace(/\.(safetensors|pt|ckpt)$/i, ""), loraName, category, notes ?? null);
+  invalidateInstalledModelsCache();
+}
+var init_characterService = __esm({
+  "src/server/services/characterService.ts"() {
+    init_db();
+    init_civitaiModelEnrichmentService();
+    init_characterPortraitService();
+    init_characterProfileService();
+    init_characterMergeService();
+    init_characterIdentificationService();
+    init_characterRetireService();
+  }
+});
+
 // src/server/services/scanner/corruptRecordCleanup.ts
 function deleteCorruptImageRecord(imageId) {
   try {
@@ -9661,30 +13434,30 @@ var init_corruptRecordCleanup = __esm({
 });
 
 // src/server/services/scanner/scannerMediaUtils.ts
-import fs12 from "fs";
-import path12 from "path";
-import crypto4 from "crypto";
-import sharp2 from "sharp";
+import fs19 from "fs";
+import path20 from "path";
+import crypto6 from "crypto";
+import sharp3 from "sharp";
 function computeFileSha256(filePath) {
-  const hash = crypto4.createHash("sha256");
-  const data = fs12.readFileSync(filePath);
+  const hash = crypto6.createHash("sha256");
+  const data = fs19.readFileSync(filePath);
   hash.update(data);
   return hash.digest("hex");
 }
 async function ensureWebpThumbnail(sourceFile, contentHash, forceOverwrite = false) {
-  fs12.mkdirSync(appConfig.thumbnailPath, { recursive: true });
-  const thumbFile = path12.join(appConfig.thumbnailPath, `${contentHash}.webp`);
+  fs19.mkdirSync(appConfig.thumbnailPath, { recursive: true });
+  const thumbFile = path20.join(appConfig.thumbnailPath, `${contentHash}.webp`);
   try {
-    const metadata = await sharp2(sourceFile).metadata();
+    const metadata = await sharp3(sourceFile).metadata();
     const width = metadata.width || 0;
     const height = metadata.height || 0;
     if (width <= 0 || height <= 0) {
       return { thumbPath: null, width: 0, height: 0, format: "PNG" };
     }
-    const format = (metadata.format || path12.extname(sourceFile).slice(1)).toUpperCase();
+    const format = (metadata.format || path20.extname(sourceFile).slice(1)).toUpperCase();
     const thumbExisted = await pathExistsAsync(thumbFile);
     if (forceOverwrite || !thumbExisted) {
-      await sharp2(sourceFile).resize({ width: 384, height: 384, fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(thumbFile);
+      await sharp3(sourceFile).resize({ width: 384, height: 384, fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(thumbFile);
       invalidateStorageUsageStatsCache();
     }
     return { thumbPath: thumbFile, width, height, format };
@@ -9695,19 +13468,19 @@ async function ensureWebpThumbnail(sourceFile, contentHash, forceOverwrite = fal
 function resolveImageDiskPath(row) {
   const rel = String(row.relative_path || "");
   if (row.is_uploaded_reference || rel.startsWith("__uploaded__/")) {
-    return path12.resolve(appConfig.uploadedImagesDir, path12.basename(rel));
+    return path20.resolve(appConfig.uploadedImagesDir, path20.basename(rel));
   }
-  return path12.resolve(appConfig.comfyuiOutputDir, rel);
+  return path20.resolve(appConfig.comfyuiOutputDir, rel);
 }
 async function indexUploadedInspirationImage(filename, positivePrompt, sourceUrl) {
-  const safeName = path12.basename(String(filename || "").trim());
+  const safeName = path20.basename(String(filename || "").trim());
   if (!safeName) return null;
-  const fullPath = path12.resolve(appConfig.uploadedImagesDir, safeName);
-  const uploadedRoot = path12.resolve(appConfig.uploadedImagesDir);
-  if (!fullPath.startsWith(uploadedRoot + path12.sep)) {
+  const fullPath = path20.resolve(appConfig.uploadedImagesDir, safeName);
+  const uploadedRoot = path20.resolve(appConfig.uploadedImagesDir);
+  if (!fullPath.startsWith(uploadedRoot + path20.sep)) {
     return null;
   }
-  const stat = await fs12.promises.stat(fullPath).catch(() => null);
+  const stat = await fs19.promises.stat(fullPath).catch(() => null);
   if (!stat || !stat.isFile() || stat.size <= 0) return null;
   const cleanSourceUrl = normalizeHttpUrl(sourceUrl);
   const relativePath = `__uploaded__/${safeName}`;
@@ -9788,26 +13561,26 @@ async function createUploadedInspirationFromImageId(sourceImageId, positivePromp
     return row.id;
   }
   const diskPath = resolveImageDiskPath(row);
-  const outputRoot = path12.resolve(appConfig.comfyuiOutputDir);
-  if (!diskPath.startsWith(outputRoot + path12.sep)) {
+  const outputRoot = path20.resolve(appConfig.comfyuiOutputDir);
+  if (!diskPath.startsWith(outputRoot + path20.sep)) {
     return null;
   }
   const hashPrefix = String(row.content_hash || "").replace(/[^a-fA-F0-9]/g, "").slice(0, 16);
   if (!hashPrefix) return null;
   const inspoFilename = `reuse-1mp-${hashPrefix}.jpg`;
-  const targetPath = path12.resolve(appConfig.uploadedImagesDir, inspoFilename);
-  const uploadedRoot = path12.resolve(appConfig.uploadedImagesDir);
-  if (!targetPath.startsWith(uploadedRoot + path12.sep)) {
+  const targetPath = path20.resolve(appConfig.uploadedImagesDir, inspoFilename);
+  const uploadedRoot = path20.resolve(appConfig.uploadedImagesDir);
+  if (!targetPath.startsWith(uploadedRoot + path20.sep)) {
     return null;
   }
   if (!await pathExistsAsync(targetPath)) {
     if (!await pathExistsAsync(diskPath)) return null;
     try {
-      const { data: rotatedBuf, info: rotatedInfo } = await sharp2(diskPath).rotate().toBuffer({ resolveWithObject: true });
+      const { data: rotatedBuf, info: rotatedInfo } = await sharp3(diskPath).rotate().toBuffer({ resolveWithObject: true });
       const srcW = Number(rotatedInfo.width || 0);
       const srcH = Number(rotatedInfo.height || 0);
       if (srcW <= 0 || srcH <= 0) return null;
-      let pipeline = sharp2(rotatedBuf);
+      let pipeline = sharp3(rotatedBuf);
       const totalPixels = srcW * srcH;
       if (totalPixels > LOCAL_INSPIRATION_MAX_PIXELS) {
         const scale = Math.sqrt(LOCAL_INSPIRATION_MAX_PIXELS / totalPixels);
@@ -9817,8 +13590,8 @@ async function createUploadedInspirationFromImageId(sourceImageId, positivePromp
       }
       const outBuf = await pipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
       if (outBuf.length === 0) return null;
-      fs12.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
-      fs12.writeFileSync(targetPath, outBuf);
+      fs19.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
+      fs19.writeFileSync(targetPath, outBuf);
       invalidateStorageUsageStatsCache();
     } catch {
       return null;
@@ -9840,11 +13613,11 @@ async function runBackgroundThumbnailMigration() {
     const updateStmt = db.prepare("UPDATE images SET thumbnail_path = ? WHERE id = ?");
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const expectedThumb = path12.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
-      const thumbExists = fs12.existsSync(expectedThumb);
+      const expectedThumb = path20.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
+      const thumbExists = fs19.existsSync(expectedThumb);
       if (forceRebuildAll || !thumbExists || row.thumbnail_path !== expectedThumb) {
         const origPath = resolveImageDiskPath(row);
-        if (fs12.existsSync(origPath)) {
+        if (fs19.existsSync(origPath)) {
           const { thumbPath } = await ensureWebpThumbnail(origPath, row.content_hash, forceRebuildAll);
           if (thumbPath && row.thumbnail_path !== thumbPath) {
             updateStmt.run(thumbPath, row.id);
@@ -10041,18 +13814,18 @@ var init_scannerPersistenceHelpers = __esm({
 });
 
 // src/server/services/scanner/imageIndexer.ts
-import fs13 from "fs";
-import path13 from "path";
-import crypto5 from "crypto";
+import fs20 from "fs";
+import path21 from "path";
+import crypto7 from "crypto";
 async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = false, characterIdOrIds) {
   const requestedCharacterIds = normalizeBatchCharacterIds(characterIdOrIds);
   try {
-    const stat = await fs13.promises.stat(fullPath);
+    const stat = await fs20.promises.stat(fullPath);
     if (!stat.isFile()) return { outcome: "unchanged", imageId: null, contentHash: null };
-    const ext = path13.extname(fullPath).toLowerCase();
+    const ext = path21.extname(fullPath).toLowerCase();
     if (!SUPPORTED_EXTENSIONS.has(ext)) return { outcome: "unchanged", imageId: null, contentHash: null };
-    const relativePath = path13.relative(rootDir, fullPath).replace(/\\/g, "/");
-    const filename = path13.basename(fullPath);
+    const relativePath = path21.relative(rootDir, fullPath).replace(/\\/g, "/");
+    const filename = path21.basename(fullPath);
     const mtimeIso = stat.mtime.toISOString();
     const existingByPath = db.prepare(
       "SELECT id, content_hash, file_size, width, height, file_mtime, is_missing, thumbnail_path FROM images WHERE relative_path = ?"
@@ -10065,7 +13838,7 @@ async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = fa
       return { outcome: "error", imageId: null, contentHash: null };
     }
     if (existingByPath && !forceMetadataRebuild && existingByPath.file_size === stat.size && existingByPath.width > 0 && existingByPath.height > 0 && existingByPath.file_mtime === mtimeIso && existingByPath.is_missing === 0) {
-      const expectedThumb = path13.join(appConfig.thumbnailPath, `${existingByPath.content_hash}.webp`);
+      const expectedThumb = path21.join(appConfig.thumbnailPath, `${existingByPath.content_hash}.webp`);
       if (!await pathExistsAsync(expectedThumb) || existingByPath.thumbnail_path !== expectedThumb) {
         const { thumbPath: thumbPath2 } = await ensureWebpThumbnail(fullPath, existingByPath.content_hash);
         if (thumbPath2) {
@@ -10168,7 +13941,7 @@ async function indexSingleImageFile(fullPath, rootDir, forceMetadataRebuild = fa
         rawMetadataJson: JSON.stringify(parsed.rawChunks)
       });
       if (parsed.visualWorkflowJson || parsed.apiWorkflowJson) {
-        const wfDigest = crypto5.createHash("sha256").update((parsed.visualWorkflowJson || "") + "||" + (parsed.apiWorkflowJson || "")).digest("hex");
+        const wfDigest = crypto7.createHash("sha256").update((parsed.visualWorkflowJson || "") + "||" + (parsed.apiWorkflowJson || "")).digest("hex");
         db.prepare(
           `INSERT INTO workflows (name, visual_workflow_json, api_workflow_json, workflow_hash)
            VALUES (?, ?, ?, ?)
@@ -10492,8 +14265,8 @@ var init_derivedMetadataService = __esm({
 });
 
 // src/server/services/scanner/directoryScanService.ts
-import fs14 from "fs";
-import path14 from "path";
+import fs21 from "fs";
+import path22 from "path";
 import chokidar2 from "chokidar";
 function getActiveScanStatus() {
   if (activeScanJobId) {
@@ -10530,7 +14303,7 @@ async function runDirectoryScan(scanType = "incremental") {
     try {
       for (let i = 0; i < files.length; i++) {
         const filePath = files[i];
-        const rel = path14.relative(rootDir, filePath).replace(/\\/g, "/");
+        const rel = path22.relative(rootDir, filePath).replace(/\\/g, "/");
         seenRelativePaths.add(rel);
         const res = await indexSingleImageFile(
           filePath,
@@ -10557,7 +14330,7 @@ async function runDirectoryScan(scanType = "incremental") {
       for (const row of existingRows) {
         if (row.is_uploaded_reference) {
           const uploadedPath = resolveImageDiskPath(row);
-          if (!fs14.existsSync(uploadedPath)) {
+          if (!fs21.existsSync(uploadedPath)) {
             db.prepare("UPDATE images SET is_missing = 1 WHERE id = ?").run(row.id);
             deleted++;
           }
@@ -10602,7 +14375,7 @@ function startFilesystemWatcher() {
     fsWatcher.close();
   }
   const watchDir = appConfig.comfyuiOutputDir;
-  fs14.mkdirSync(watchDir, { recursive: true });
+  fs21.mkdirSync(watchDir, { recursive: true });
   fsWatcher = chokidar2.watch(watchDir, {
     ignoreInitial: true,
     persistent: true,
@@ -10624,7 +14397,7 @@ function startFilesystemWatcher() {
     }
   });
   fsWatcher.on("unlink", (filePath) => {
-    const rel = path14.relative(watchDir, filePath).replace(/\\/g, "/");
+    const rel = path22.relative(watchDir, filePath).replace(/\\/g, "/");
     db.prepare("UPDATE images SET is_missing = 1 WHERE relative_path = ?").run(rel);
     invalidateStorageUsageStatsCache();
   });
@@ -10693,26 +14466,26 @@ __export(visualTaggerService_exports, {
   tagSingleImageById: () => tagSingleImageById,
   updateVisualTaggerConfig: () => updateVisualTaggerConfig
 });
-import fs15 from "fs";
-import path15 from "path";
-import { Readable } from "stream";
-import sharp3 from "sharp";
+import fs22 from "fs";
+import path23 from "path";
+import { Readable as Readable2 } from "stream";
+import sharp4 from "sharp";
 import * as ort from "onnxruntime-node";
 function getTaggerModelDir() {
-  const dir = path15.join(appConfig.localModelsDir, "wd-vit-tagger-v3");
-  fs15.mkdirSync(dir, { recursive: true });
+  const dir = path23.join(appConfig.localModelsDir, "wd-vit-tagger-v3");
+  fs22.mkdirSync(dir, { recursive: true });
   return dir;
 }
 function getModelOnnxPath() {
-  return path15.join(getTaggerModelDir(), "model.onnx");
+  return path23.join(getTaggerModelDir(), "model.onnx");
 }
 function getTagsCsvPath() {
-  return path15.join(getTaggerModelDir(), "selected_tags.csv");
+  return path23.join(getTaggerModelDir(), "selected_tags.csv");
 }
 function isTaggerModelDownloaded() {
   try {
-    const onnxStat = fs15.statSync(getModelOnnxPath());
-    const csvStat = fs15.statSync(getTagsCsvPath());
+    const onnxStat = fs22.statSync(getModelOnnxPath());
+    const csvStat = fs22.statSync(getTagsCsvPath());
     return onnxStat.size > 1e7 && csvStat.size > 1e4;
   } catch {
     return false;
@@ -10738,11 +14511,11 @@ async function downloadFileWithProgress(url, destPath, onBytes) {
   }
   const res = await fetch(url, { headers, redirect: "follow" });
   if (!res.ok || !res.body) {
-    throw new Error(`Failed to download ${path15.basename(destPath)} (HTTP ${res.status})`);
+    throw new Error(`Failed to download ${path23.basename(destPath)} (HTTP ${res.status})`);
   }
   const contentLength = Number(res.headers.get("content-length") || 0);
-  const fileStream = fs15.createWriteStream(partPath);
-  const nodeStream = Readable.fromWeb(res.body);
+  const fileStream = fs22.createWriteStream(partPath);
+  const nodeStream = Readable2.fromWeb(res.body);
   await new Promise((resolve, reject) => {
     nodeStream.on("data", (chunk) => {
       onBytes(chunk.length, contentLength);
@@ -10755,7 +14528,7 @@ async function downloadFileWithProgress(url, destPath, onBytes) {
     fileStream.on("finish", resolve);
     nodeStream.pipe(fileStream);
   });
-  fs15.renameSync(partPath, destPath);
+  fs22.renameSync(partPath, destPath);
 }
 async function ensureTaggerModelDownloaded() {
   if (isTaggerModelDownloaded()) return true;
@@ -10767,12 +14540,12 @@ async function ensureTaggerModelDownloaded() {
   try {
     const csvPath = getTagsCsvPath();
     const onnxPath = getModelOnnxPath();
-    if (!fs15.existsSync(csvPath) || fs15.statSync(csvPath).size < 1e4) {
+    if (!fs22.existsSync(csvPath) || fs22.statSync(csvPath).size < 1e4) {
       await downloadFileWithProgress(HF_TAGS_URL, csvPath, (chunk) => {
         downloadedBytes += chunk;
       });
     }
-    if (!fs15.existsSync(onnxPath) || fs15.statSync(onnxPath).size < 1e7) {
+    if (!fs22.existsSync(onnxPath) || fs22.statSync(onnxPath).size < 1e7) {
       let onnxExpectedSet = false;
       await downloadFileWithProgress(HF_MODEL_URL, onnxPath, (chunk, total) => {
         if (!onnxExpectedSet && total > 0) {
@@ -10794,7 +14567,7 @@ async function ensureTaggerModelDownloaded() {
 }
 function loadTagDefinitions() {
   if (tagDefinitions) return tagDefinitions;
-  const raw = fs15.readFileSync(getTagsCsvPath(), "utf-8");
+  const raw = fs22.readFileSync(getTagsCsvPath(), "utf-8");
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
   const parsed = [];
   for (let i = 1; i < lines.length; i++) {
@@ -10832,7 +14605,7 @@ async function getOrCreateSession(device) {
   return ortSession;
 }
 async function preprocessImageToTensor(imageInput) {
-  const { data } = await sharp3(imageInput).flatten({ background: { r: 255, g: 255, b: 255 } }).resize(INPUT_SIZE, INPUT_SIZE, {
+  const { data } = await sharp4(imageInput).flatten({ background: { r: 255, g: 255, b: 255 } }).resize(INPUT_SIZE, INPUT_SIZE, {
     fit: "contain",
     background: { r: 255, g: 255, b: 255 }
   }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -10929,11 +14702,11 @@ async function interrogateImageBufferWithWd14(imageBuffer, customThreshold) {
 }
 function resolveReadableImagePath(imgRow) {
   if (imgRow.thumbnail_path) {
-    const thumbAbs = path15.isAbsolute(imgRow.thumbnail_path) ? imgRow.thumbnail_path : path15.join(appConfig.thumbnailPath, path15.basename(imgRow.thumbnail_path));
-    if (fs15.existsSync(thumbAbs)) return thumbAbs;
+    const thumbAbs = path23.isAbsolute(imgRow.thumbnail_path) ? imgRow.thumbnail_path : path23.join(appConfig.thumbnailPath, path23.basename(imgRow.thumbnail_path));
+    if (fs22.existsSync(thumbAbs)) return thumbAbs;
   }
   const origAbs = resolveImageDiskPath(imgRow);
-  if (fs15.existsSync(origAbs)) return origAbs;
+  if (fs22.existsSync(origAbs)) return origAbs;
   return null;
 }
 async function tagSingleImageById(imageId, forceEvenIfDisabled = false) {
@@ -11149,9 +14922,9 @@ var init_visualTaggerService = __esm({
 });
 
 // src/server/services/civitai/civitaiCreatorModelsService.ts
-import crypto6 from "crypto";
+import crypto8 from "crypto";
 function hashApiKeyShort(apiKey) {
-  return crypto6.createHash("sha256").update(apiKey).digest("hex").slice(0, 12);
+  return crypto8.createHash("sha256").update(apiKey).digest("hex").slice(0, 12);
 }
 function getAppSetting(key) {
   const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key);
@@ -13515,9 +17288,9 @@ var init_galleryQueryService = __esm({
 });
 
 // src/server/services/civitai/civitaiImagePayload.ts
-import fs16 from "fs";
-import path16 from "path";
-import sharp4 from "sharp";
+import fs23 from "fs";
+import path24 from "path";
+import sharp5 from "sharp";
 function crc32(buf) {
   let c = 4294967295;
   for (let i = 0; i < buf.length; i++) {
@@ -13627,7 +17400,7 @@ function buildA1111ParameterText(imageId, width, height) {
   const primaryCkpt = checkpoints[0];
   const ckptName = meta?.checkpoint_name || primaryCkpt?.model_name;
   if (ckptName) {
-    settings.push(`Model: ${quoteInfotextValue(path16.parse(String(ckptName)).name)}`);
+    settings.push(`Model: ${quoteInfotextValue(path24.parse(String(ckptName)).name)}`);
   }
   const ckptHash = primaryCkpt?.autov2_hash || (meta?.checkpoint_hash || primaryCkpt?.model_hash || primaryCkpt?.sha256_hash || "").slice(0, 10);
   if (ckptHash) {
@@ -13655,7 +17428,7 @@ function buildA1111ParameterText(imageId, width, height) {
   for (const l of loras) {
     if (seenRowIds.has(l.row_id)) continue;
     seenRowIds.add(l.row_id);
-    const shortName = path16.parse(l.lora_name).name;
+    const shortName = path24.parse(l.lora_name).name;
     const hash = l.autov2_hash || (l.lora_hash || l.sha256_hash || "").slice(0, 10);
     if (hash) {
       loraHashEntries.push(`${shortName}: ${hash}`);
@@ -13685,8 +17458,8 @@ function buildA1111ParameterText(imageId, width, height) {
 async function prepareCivitaiImagePayload(imageId, diskPath, width, height, uploadMode) {
   const paramText = buildA1111ParameterText(imageId, width, height);
   if (uploadMode === "original_png") {
-    const rawBuffer = fs16.readFileSync(diskPath);
-    const ext = path16.extname(diskPath).toLowerCase();
+    const rawBuffer = fs23.readFileSync(diskPath);
+    const ext = path24.extname(diskPath).toLowerCase();
     const contentType = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
     const uploadBuffer = contentType === "image/png" && paramText.trim() ? upsertPngTextChunk(rawBuffer, "parameters", paramText) : rawBuffer;
     return {
@@ -13699,7 +17472,7 @@ async function prepareCivitaiImagePayload(imageId, diskPath, width, height, uplo
     };
   }
   const encodeJpeg = async (quality) => {
-    let pipeline = sharp4(diskPath).rotate().jpeg({ quality, mozjpeg: true });
+    let pipeline = sharp5(diskPath).rotate().jpeg({ quality, mozjpeg: true });
     if (paramText.trim()) {
       pipeline = pipeline.withExif({ IFD2: { UserComment: paramText } });
     }
@@ -13709,7 +17482,7 @@ async function prepareCivitaiImagePayload(imageId, diskPath, width, height, uplo
   if (jpegBuffer.length > MAX_FALLBACK_JPEG_BYTES) {
     jpegBuffer = await encodeJpeg(86);
   }
-  const outMeta = await sharp4(jpegBuffer).metadata();
+  const outMeta = await sharp5(jpegBuffer).metadata();
   return {
     base64Data: jpegBuffer.toString("base64"),
     contentType: "image/jpeg",
@@ -13730,9 +17503,9 @@ var init_civitaiImagePayload = __esm({
 });
 
 // src/server/services/exportMetadataService.ts
-import fs17 from "fs";
-import path17 from "path";
-import sharp5 from "sharp";
+import fs24 from "fs";
+import path25 from "path";
+import sharp6 from "sharp";
 function getExportMetadataSettings() {
   const map = getSettingsMap([
     "insert_couchy_metadata_on_export",
@@ -13802,7 +17575,7 @@ function buildCouchyExportMetadata(imageId) {
        ORDER BY il.id ASC`
   ).all(imageId);
   const loras = rawLoras.map((l) => ({
-    name: (l.display_name || path17.parse(l.lora_name).name).trim(),
+    name: (l.display_name || path25.parse(l.lora_name).name).trim(),
     filename: l.lora_name,
     ...l.nickname ? { nickname: `@${l.nickname}` } : {},
     ...l.model_strength !== null && l.model_strength !== void 0 ? { strength: Number(l.model_strength) } : {}
@@ -13885,7 +17658,7 @@ async function prepareExportImageBuffer(imageId, diskPath, overrideSettings) {
   if (!settings.insertCouchy && !settings.insertCivitai) {
     return null;
   }
-  const rawBuf = await fs17.promises.readFile(diskPath);
+  const rawBuf = await fs24.promises.readFile(diskPath);
   const imgDims = db.prepare("SELECT width, height FROM images WHERE id = ?").get(imageId);
   const width = Number(imgDims?.width || 0);
   const height = Number(imgDims?.height || 0);
@@ -13906,7 +17679,7 @@ async function prepareExportImageBuffer(imageId, diskPath, overrideSettings) {
     return outBuf;
   }
   try {
-    let pipeline = sharp5(rawBuf).keepMetadata();
+    let pipeline = sharp6(rawBuf).keepMetadata();
     if (couchyMeta) {
       pipeline = pipeline.withXmp(couchyMeta.xmpPacket);
     }
@@ -13938,1210 +17711,10 @@ var init_exportMetadataService = __esm({
   }
 });
 
-// src/shared/types.ts
-var init_types = __esm({
-  "src/shared/types.ts"() {
-    init_utils();
-  }
-});
-
-// src/server/services/workflowCompilerService.ts
-import fs18 from "fs";
-function writeFirstStringField(inputs, fields, value) {
-  for (const field of fields) {
-    if (field in inputs && typeof inputs[field] === "string") {
-      inputs[field] = value;
-      return true;
-    }
-  }
-  return false;
-}
-function findModelNode(graph) {
-  const entry = resolveWorkflowNodeEntry(
-    graph,
-    COUCHY_NODE_TAGS.MODEL,
-    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
-  );
-  return entry?.[1] ?? null;
-}
-function findVaeNode(graph) {
-  const entry = resolveWorkflowNodeEntry(
-    graph,
-    COUCHY_NODE_TAGS.VAE,
-    (n) => String(n.class_type || "").includes("VAELoader") || Boolean(n.inputs && "vae_name" in n.inputs)
-  );
-  return entry?.[1] ?? null;
-}
-function findSamplerNode(graph) {
-  const entry = resolveWorkflowNodeEntry(
-    graph,
-    COUCHY_NODE_TAGS.SAMPLER,
-    (n) => String(n.class_type || "").includes("KSampler") || String(n.class_type || "").includes("SamplerCustom")
-  );
-  return entry?.[1] ?? null;
-}
-function findResolutionNode(graph) {
-  const entry = resolveWorkflowNodeEntry(
-    graph,
-    COUCHY_NODE_TAGS.RESOLUTION,
-    (n) => n.class_type === "ResolutionSelector" || Boolean(n.inputs && "aspect_ratio" in n.inputs) || /Empty.*Latent/i.test(String(n.class_type || ""))
-  );
-  return entry?.[1] ?? null;
-}
-function findPowerLoraNode(graph) {
-  const entry = resolveWorkflowNodeEntry(
-    graph,
-    COUCHY_NODE_TAGS.LORAS,
-    (n) => String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget)
-  );
-  const node = entry?.[1];
-  if (!node?.inputs) return null;
-  const isPowerLoader = String(node.class_type || "").toLowerCase().includes("power lora loader") || Boolean(node.inputs.PowerLoraLoaderHeaderWidget) || Object.keys(node.inputs).some((k) => /^lora_\d+$/i.test(k));
-  return isPowerLoader ? node : null;
-}
-function computeDimensionsFromMegapixels(aspectRatio, megapixels) {
-  const mp = Math.max(0.1, Math.min(10, Number(megapixels) || 1));
-  const totalPixels = mp * 1e6;
-  let ratioW = 1;
-  let ratioH = 1;
-  const match = String(aspectRatio).match(/(\d+(?:\.\d+)?)\s*[:\/x]\s*(\d+(?:\.\d+)?)/i);
-  if (match) {
-    ratioW = Math.max(0.1, parseFloat(match[1]));
-    ratioH = Math.max(0.1, parseFloat(match[2]));
-  }
-  const rawWidth = Math.sqrt(totalPixels * (ratioW / ratioH));
-  const rawHeight = Math.sqrt(totalPixels * (ratioH / ratioW));
-  const width = Math.max(64, Math.round(rawWidth / 64) * 64);
-  const height = Math.max(64, Math.round(rawHeight / 64) * 64);
-  return { width, height };
-}
-function getExecutableApiGraph(workflowRow) {
-  if (!workflowRow) return null;
-  let workflowHash = typeof workflowRow.workflow_hash === "string" ? workflowRow.workflow_hash : null;
-  if (!workflowHash && Number.isFinite(Number(workflowRow.id))) {
-    try {
-      const row = db.prepare("SELECT workflow_hash FROM workflows WHERE id = ?").get(Number(workflowRow.id));
-      workflowHash = row?.workflow_hash ?? null;
-    } catch {
-    }
-  }
-  const builtInDef = getBuiltInWorkflowByHash(workflowHash);
-  if (builtInDef) {
-    const diskGraph = loadBuiltInWorkflowDiskGraph(builtInDef);
-    if (diskGraph) {
-      const prefs = getBuiltInWorkflowPreferences(builtInDef.workflowHash);
-      return applyPreferencesToGraph(diskGraph, prefs);
-    }
-  }
-  if (workflowRow.api_workflow_json) {
-    try {
-      const parsed = JSON.parse(workflowRow.api_workflow_json);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
-        return parsed;
-      }
-    } catch {
-    }
-  }
-  if (workflowRow.visual_workflow_json) {
-    try {
-      const parsed = JSON.parse(workflowRow.visual_workflow_json);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
-        return parsed;
-      }
-    } catch {
-    }
-  }
-  return null;
-}
-function getWorkflowDefaults(workflowId) {
-  const wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(workflowId);
-  const apiGraph = getExecutableApiGraph(wfRow);
-  if (!apiGraph) {
-    return {
-      defaultCheckpoint: null,
-      defaultMegapixels: null,
-      defaultAspectRatio: null,
-      defaultSteps: null
-    };
-  }
-  let defaultCheckpoint = null;
-  const ckptNode = findModelNode(apiGraph);
-  if (ckptNode?.inputs) {
-    const rawCkpt = ckptNode.inputs.unet_name ?? ckptNode.inputs.ckpt_name;
-    if (typeof rawCkpt === "string" && rawCkpt.trim()) {
-      defaultCheckpoint = rawCkpt.trim();
-    }
-  }
-  let defaultMegapixels = null;
-  let defaultAspectRatio = null;
-  const resNode = findResolutionNode(apiGraph);
-  if (resNode?.inputs) {
-    const rawMp = Number(resNode.inputs.megapixels);
-    if (Number.isFinite(rawMp) && rawMp > 0) {
-      defaultMegapixels = rawMp;
-    }
-    if (typeof resNode.inputs.aspect_ratio === "string" && resNode.inputs.aspect_ratio.trim()) {
-      defaultAspectRatio = normalizeResolutionSelectorRatio(resNode.inputs.aspect_ratio.trim());
-    }
-  }
-  let defaultSteps = null;
-  const stepsNode = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.STEPS)?.[1];
-  const samplerNode = findSamplerNode(apiGraph);
-  const rawSteps = Number(stepsNode?.inputs?.steps ?? stepsNode?.inputs?.value ?? samplerNode?.inputs?.steps);
-  if (Number.isFinite(rawSteps) && rawSteps > 0) {
-    defaultSteps = Math.round(rawSteps);
-  }
-  return { defaultCheckpoint, defaultMegapixels, defaultAspectRatio, defaultSteps };
-}
-function findInlineUpscaleNodes(apiGraph) {
-  const taggedSwitch = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SWITCH);
-  const taggedScale = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SCALE);
-  if (taggedSwitch?.[1]?.inputs && taggedScale?.[1]?.inputs) {
-    return { switchNodeId: taggedSwitch[0], scaleNodeId: taggedScale[0] };
-  }
-  for (const [nodeId, node] of Object.entries(apiGraph)) {
-    if (!node || typeof node !== "object" || node.class_type !== "ComfySwitchNode") continue;
-    const onTrue = node.inputs?.on_true;
-    if (!Array.isArray(onTrue) || onTrue.length < 1) continue;
-    const scaleId = String(onTrue[0]);
-    const scaleNode = apiGraph[scaleId];
-    if (scaleNode?.class_type !== "ImageScaleToTotalPixels") continue;
-    const upstreamImg = scaleNode.inputs?.image;
-    if (Array.isArray(upstreamImg) && apiGraph[String(upstreamImg[0])]?.class_type === "ImageUpscaleWithModel") {
-      return { switchNodeId: nodeId, scaleNodeId: scaleId };
-    }
-  }
-  return null;
-}
-function injectPositivePromptIntoGraph(graph, nextPrompt, originalPrompt) {
-  const cleanNext = nextPrompt.trim();
-  const taggedPrompt = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.PROMPT);
-  if (taggedPrompt?.[1]?.inputs && writeFirstStringField(
-    taggedPrompt[1].inputs,
-    ["value", "text", "text_g", "prompt", "string"],
-    cleanNext
-  )) {
-    return true;
-  }
-  const origTrimmed = (originalPrompt || "").trim();
-  if (origTrimmed) {
-    for (const node of Object.values(graph)) {
-      if (!node || typeof node !== "object" || !node.inputs) continue;
-      for (const field of ["value", "text", "text_g", "text_l", "prompt", "positive", "string"]) {
-        if (typeof node.inputs[field] === "string" && node.inputs[field].trim() === origTrimmed) {
-          node.inputs[field] = cleanNext;
-          return true;
-        }
-      }
-    }
-  }
-  for (const node of Object.values(graph)) {
-    if (!node || typeof node !== "object" || !node.inputs) continue;
-    const classType = String(node.class_type || "");
-    const title = String(node._meta?.title || "").toLowerCase();
-    if (classType.includes("CLIPTextEncode") && !title.includes("negative")) {
-      if (writeFirstStringField(node.inputs, ["text", "text_g"], cleanNext)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-function injectNegativePromptIntoGraph(graph, negativePrompt) {
-  if (typeof negativePrompt !== "string") return false;
-  const taggedNeg = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.NEGATIVE_PROMPT);
-  if (!taggedNeg?.[1]?.inputs) return false;
-  return writeFirstStringField(
-    taggedNeg[1].inputs,
-    ["text", "text_g", "value", "prompt", "string"],
-    negativePrompt.trim()
-  );
-}
-function injectLorasIntoGraph(graph, loras, options) {
-  const activeLoras = (loras || []).filter((l) => Boolean(l.loraName?.trim()));
-  let modified = false;
-  const loraRowLookup = db.prepare(
-    `SELECT comfyui_path, filename, trigger_word FROM models
-     WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
-     LIMIT 1`
-  );
-  const normalizeStem = (name) => name.trim().replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|pt|ckpt|pth|bin|gguf|sft)$/i, "").toLowerCase();
-  const resolvedLoras = [];
-  const seenStems = /* @__PURE__ */ new Set();
-  for (const lora of activeLoras) {
-    const stem = normalizeStem(lora.loraName);
-    if (!stem || seenStems.has(stem)) continue;
-    seenStems.add(stem);
-    const row = loraRowLookup.get(lora.loraName, lora.loraName);
-    const modelStrength = Number.isFinite(Number(lora.modelStrength)) ? Number(lora.modelStrength) : 1;
-    const clipStrength = Number.isFinite(Number(lora.clipStrength)) ? Number(lora.clipStrength) : modelStrength;
-    resolvedLoras.push({
-      comfyPath: row?.comfyui_path || row?.filename || lora.loraName,
-      stem,
-      modelStrength,
-      clipStrength,
-      triggerWord: (row?.trigger_word || "").trim()
-    });
-  }
-  const powerLoraNode = findPowerLoraNode(graph);
-  if (powerLoraNode?.inputs) {
-    const powerInputs = powerLoraNode.inputs;
-    for (const key of Object.keys(powerInputs)) {
-      if (/^lora_\d+$/i.test(key)) {
-        delete powerInputs[key];
-      }
-    }
-    resolvedLoras.forEach((entry, idx) => {
-      powerInputs[`lora_${idx + 1}`] = {
-        on: true,
-        lora: entry.comfyPath,
-        strength: entry.modelStrength
-      };
-    });
-    const enableLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.ENABLE_LORA);
-    if (enableLoraEntry?.[1]?.inputs && "value" in enableLoraEntry[1].inputs) {
-      enableLoraEntry[1].inputs.value = resolvedLoras.length > 0;
-    }
-    if (options?.updateTriggerNode !== false) {
-      const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
-      if (triggerEntry?.[1]?.inputs) {
-        const triggers = resolvedLoras.map((l) => l.triggerWord).filter(Boolean);
-        if (triggers.length > 0 || resolvedLoras.length === 0) {
-          writeFirstStringField(
-            triggerEntry[1].inputs,
-            ["string_b", "text", "value", "string"],
-            triggers.join(", ")
-          );
-        }
-      }
-    }
-    modified = true;
-  }
-  const taggedLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.LORAS);
-  const standardLoraNodes = Object.values(graph).filter(
-    (n) => n && typeof n === "object" && n.inputs && (n.class_type === "LoraLoader" || n.class_type === "LoraLoaderModelOnly")
-  );
-  for (const node of standardLoraNodes) {
-    const nodeLoraName = String(node.inputs.lora_name || "");
-    const nodeStem = normalizeStem(nodeLoraName);
-    const match = resolvedLoras.find((l) => l.stem === nodeStem) || (taggedLoraEntry?.[1] === node ? resolvedLoras[0] : void 0);
-    if (match) {
-      node.inputs.lora_name = match.comfyPath;
-      if ("strength_model" in node.inputs) node.inputs.strength_model = match.modelStrength;
-      if ("strength_clip" in node.inputs) node.inputs.strength_clip = match.clipStrength;
-    } else {
-      if ("strength_model" in node.inputs) node.inputs.strength_model = 0;
-      if ("strength_clip" in node.inputs) node.inputs.strength_clip = 0;
-    }
-    modified = true;
-  }
-  return modified;
-}
-function applySeedAndStepsToGraph(graph, seed, steps) {
-  let modified = false;
-  let wroteSeed = false;
-  let wroteSteps = false;
-  if (seed !== null) {
-    const seedEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.SEED);
-    if (seedEntry?.[1]?.inputs) {
-      const inputs = seedEntry[1].inputs;
-      const field = "noise_seed" in inputs ? "noise_seed" : "seed" in inputs ? "seed" : "value";
-      if (field in inputs) {
-        inputs[field] = seed;
-        wroteSeed = true;
-        modified = true;
-      }
-    }
-  }
-  if (steps !== null) {
-    const stepsEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.STEPS);
-    if (stepsEntry?.[1]?.inputs) {
-      const inputs = stepsEntry[1].inputs;
-      const field = "steps" in inputs ? "steps" : "value";
-      if (field in inputs) {
-        inputs[field] = steps;
-        wroteSteps = true;
-        modified = true;
-      }
-    }
-  }
-  const samplerNode = findSamplerNode(graph);
-  if (samplerNode?.inputs) {
-    const sInputs = samplerNode.inputs;
-    if (seed !== null && !wroteSeed) {
-      if ("noise_seed" in sInputs) {
-        sInputs.noise_seed = seed;
-        modified = true;
-      } else if ("seed" in sInputs) {
-        sInputs.seed = seed;
-        modified = true;
-      }
-    }
-    if (steps !== null && !wroteSteps && "steps" in sInputs) {
-      sInputs.steps = steps;
-      modified = true;
-    }
-  }
-  return modified;
-}
-function injectGenerationParamsIntoGraph(graph, params) {
-  let modified = false;
-  const modelPathLookup = db.prepare(
-    `SELECT comfyui_path, filename FROM models
-     WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
-     LIMIT 1`
-  );
-  if (typeof params.checkpointName === "string" && params.checkpointName.trim()) {
-    const rawCkpt = params.checkpointName.trim();
-    const row = modelPathLookup.get(rawCkpt, rawCkpt);
-    const resolvedCkpt = row?.comfyui_path || row?.filename || rawCkpt;
-    const ckptNode = findModelNode(graph);
-    if (ckptNode?.inputs) {
-      const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
-      ckptNode.inputs[ckptField] = resolvedCkpt;
-      modified = true;
-    }
-  }
-  if (typeof params.vaeName === "string" && params.vaeName.trim()) {
-    const rawVae = params.vaeName.trim();
-    if (rawVae.toLowerCase() !== "baked / default") {
-      const row = modelPathLookup.get(rawVae, rawVae);
-      const resolvedVae = row?.comfyui_path || row?.filename || rawVae;
-      const vaeNode = findVaeNode(graph);
-      if (vaeNode?.inputs && "vae_name" in vaeNode.inputs) {
-        vaeNode.inputs.vae_name = resolvedVae;
-        modified = true;
-      }
-    }
-  }
-  let parsedSeed = null;
-  if (params.seed !== void 0 && params.seed !== null && String(params.seed).trim() !== "") {
-    const candidate = Number(String(params.seed).trim());
-    if (Number.isFinite(candidate) && candidate >= 0) parsedSeed = Math.floor(candidate);
-  }
-  let parsedSteps = null;
-  if (params.steps !== void 0 && params.steps !== null) {
-    const candidate = Number(params.steps);
-    if (Number.isFinite(candidate) && candidate > 0) {
-      parsedSteps = Math.max(1, Math.min(200, Math.round(candidate)));
-    }
-  }
-  if (applySeedAndStepsToGraph(graph, parsedSeed, parsedSteps)) {
-    modified = true;
-  }
-  const samplerNode = findSamplerNode(graph);
-  if (samplerNode?.inputs) {
-    const sInputs = samplerNode.inputs;
-    if (params.cfg !== void 0 && params.cfg !== null) {
-      const parsedCfg = Number(params.cfg);
-      if (Number.isFinite(parsedCfg) && parsedCfg >= 0) {
-        sInputs.cfg = Number(parsedCfg.toFixed(2));
-        modified = true;
-      }
-    }
-    if (typeof params.sampler === "string" && params.sampler.trim()) {
-      if ("sampler_name" in sInputs) {
-        sInputs.sampler_name = params.sampler.trim();
-        modified = true;
-      } else if ("sampler" in sInputs) {
-        sInputs.sampler = params.sampler.trim();
-        modified = true;
-      }
-    }
-    if (typeof params.scheduler === "string" && params.scheduler.trim()) {
-      if ("scheduler" in sInputs) {
-        sInputs.scheduler = params.scheduler.trim();
-        modified = true;
-      }
-    }
-    if (params.denoise !== void 0 && params.denoise !== null) {
-      const parsedDenoise = Number(params.denoise);
-      if (Number.isFinite(parsedDenoise) && parsedDenoise >= 0) {
-        sInputs.denoise = Math.max(0, Math.min(1, Number(parsedDenoise.toFixed(3))));
-        modified = true;
-      }
-    }
-  }
-  if (params.batchSize !== void 0 && params.batchSize !== null) {
-    const parsedBatch = Number(params.batchSize);
-    if (Number.isFinite(parsedBatch) && parsedBatch >= 1) {
-      const clampedBatch = Math.max(1, Math.min(16, Math.round(parsedBatch)));
-      for (const node of Object.values(graph)) {
-        if (!node || typeof node !== "object" || !node.inputs) continue;
-        if ("batch_size" in node.inputs) {
-          node.inputs.batch_size = clampedBatch;
-          modified = true;
-        }
-      }
-    }
-  }
-  if (typeof params.aspectRatio === "string" && params.aspectRatio.trim()) {
-    const normalizedRatio = normalizeResolutionSelectorRatio(params.aspectRatio.trim());
-    const resNode = findResolutionNode(graph);
-    if (resNode?.inputs) {
-      if ("aspect_ratio" in resNode.inputs) {
-        resNode.inputs.aspect_ratio = normalizedRatio;
-        modified = true;
-      } else if (typeof resNode.inputs.width === "number" && typeof resNode.inputs.height === "number") {
-        const currentMp = Math.max(
-          0.25,
-          Math.min(10, resNode.inputs.width * resNode.inputs.height / 1e6)
-        );
-        const dims = computeDimensionsFromMegapixels(normalizedRatio, currentMp);
-        resNode.inputs.width = dims.width;
-        resNode.inputs.height = dims.height;
-        modified = true;
-      }
-    }
-  }
-  return modified;
-}
-function compileWorkflowForGeneration(params) {
-  const wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(params.workflowId);
-  const baseGraph = getExecutableApiGraph(wfRow);
-  if (!baseGraph) {
-    throw new Error("Selected workflow does not contain a valid ComfyUI API node graph.");
-  }
-  const builtInDef = getBuiltInWorkflowByHash(wfRow?.workflow_hash);
-  const graph = JSON.parse(JSON.stringify(baseGraph));
-  const cleanPositivePrompt = (params.positivePrompt || "").replace(/\b[\w\.\-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "").replace(/\s*,\s*,+/g, ",").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").trim();
-  injectPositivePromptIntoGraph(graph, cleanPositivePrompt || params.positivePrompt);
-  injectNegativePromptIntoGraph(graph, params.negativePrompt);
-  const activeLoras = (params.loras || []).filter((l) => Boolean(l.loraName?.trim()));
-  const rawTriggerWord = params.triggerWord !== void 0 ? String(params.triggerWord).trim() : activeLoras.map((l) => (l.triggerWord || "").trim()).filter(Boolean).join(", ");
-  const promptForTriggerCheck = cleanPositivePrompt || params.positivePrompt || "";
-  const resolvedTriggerWord = rawTriggerWord.split(",").map((t) => t.trim()).filter((token) => {
-    if (!token) return false;
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const inlineMatch = new RegExp(`(?:^|[^\\w])${escaped}(?:$|[^\\w])`, "i");
-    return !inlineMatch.test(promptForTriggerCheck);
-  }).join(", ");
-  const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
-  if (triggerEntry?.[1]?.inputs) {
-    writeFirstStringField(
-      triggerEntry[1].inputs,
-      ["string_b", "text", "value", "string"],
-      resolvedTriggerWord
-    );
-  }
-  const numericSeed = Number(params.seed) > 0 ? Math.floor(Number(params.seed)) : Math.floor(Math.random() * 1e15) + 1;
-  let requestedSteps = null;
-  if (params.steps !== void 0 && params.steps !== null) {
-    const parsedSteps = Number(params.steps);
-    if (Number.isFinite(parsedSteps) && parsedSteps > 0) {
-      requestedSteps = Math.max(1, Math.min(100, Math.round(parsedSteps)));
-    }
-  }
-  applySeedAndStepsToGraph(graph, numericSeed, requestedSteps);
-  const requestedMp = Math.max(0.5, Math.min(10, Number(params.megapixels) || 3));
-  const inlineUpscale = findInlineUpscaleNodes(graph);
-  const baseMpCap = builtInDef?.capabilities.baseMpCap ?? 3;
-  const shouldUpscale = Boolean(inlineUpscale) && requestedMp > baseMpCap;
-  const baseMp = inlineUpscale ? Math.min(baseMpCap, requestedMp) : requestedMp;
-  const baseDims = shouldUpscale ? computeDimensionsFromMegapixels(params.aspectRatio, baseMp) : { width: params.width, height: params.height };
-  const resNode = findResolutionNode(graph);
-  if (resNode?.inputs) {
-    const resInputs = resNode.inputs;
-    if ("aspect_ratio" in resInputs || "megapixels" in resInputs) {
-      resInputs.aspect_ratio = normalizeResolutionSelectorRatio(params.aspectRatio);
-      resInputs.megapixels = Number(baseMp.toFixed(2));
-    }
-    if (typeof resInputs.width === "number") resInputs.width = baseDims.width;
-    if (typeof resInputs.height === "number") resInputs.height = baseDims.height;
-    if (typeof resInputs.batch_size === "number") resInputs.batch_size = 1;
-  }
-  if (inlineUpscale) {
-    graph[inlineUpscale.switchNodeId].inputs.switch = shouldUpscale;
-    if (shouldUpscale) {
-      graph[inlineUpscale.scaleNodeId].inputs.megapixels = Number(requestedMp.toFixed(2));
-    }
-  }
-  if (params.checkpointName) {
-    const ckptModelRow = db.prepare(
-      `SELECT comfyui_path FROM models
-         WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
-         LIMIT 1`
-    ).get(params.checkpointName, params.checkpointName);
-    const resolvedCkptName = ckptModelRow?.comfyui_path || params.checkpointName;
-    const ckptNode = findModelNode(graph);
-    if (ckptNode?.inputs) {
-      const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
-      ckptNode.inputs[ckptField] = resolvedCkptName;
-    }
-  }
-  injectLorasIntoGraph(graph, activeLoras, { updateTriggerNode: false });
-  return graph;
-}
-function compileUpscaleWorkflow(params) {
-  const rawJson = fs18.readFileSync(UPSCALE_WORKFLOW_PATH, "utf-8");
-  const graph = JSON.parse(rawJson);
-  const cleanSubfolder = (params.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
-  const sourceSuffix = params.sourceType === "input" ? "[input]" : "[output]";
-  const annotatedImage = cleanSubfolder ? `${cleanSubfolder}/${params.imageFilename} ${sourceSuffix}` : `${params.imageFilename} ${sourceSuffix}`;
-  const targetMp = Math.max(0.5, Math.min(10, Number(params.targetMegapixels) || 5));
-  const upscaleModelNodeIds = /* @__PURE__ */ new Set();
-  const scaleNodeIds = [];
-  for (const [nodeId, node] of Object.entries(graph)) {
-    if (!node || typeof node !== "object") continue;
-    const classType = String(node.class_type || "");
-    if (classType === "ImageUpscaleWithModel") {
-      upscaleModelNodeIds.add(nodeId);
-    } else if (classType === "ImageScaleToTotalPixels") {
-      scaleNodeIds.push(nodeId);
-    }
-  }
-  const targetScaleNodeId = scaleNodeIds.find((id) => {
-    const imgInput = graph[id]?.inputs?.image;
-    return Array.isArray(imgInput) && upscaleModelNodeIds.has(String(imgInput[0]));
-  }) || scaleNodeIds.find((id) => Number(graph[id]?.inputs?.megapixels) !== 3) || scaleNodeIds[scaleNodeIds.length - 1] || null;
-  for (const [nodeId, node] of Object.entries(graph)) {
-    if (!node || typeof node !== "object") continue;
-    const classType = String(node.class_type || "");
-    const inputs = node.inputs && typeof node.inputs === "object" ? node.inputs : {};
-    if (classType === "LoadImage") {
-      inputs.image = annotatedImage;
-    } else if (nodeId === targetScaleNodeId || !targetScaleNodeId && classType !== "ImageScaleToTotalPixels" && "megapixels" in inputs) {
-      inputs.megapixels = Number(targetMp.toFixed(2));
-    } else if (classType === "PreviewImage" || classType === "SaveImage") {
-      node.class_type = "SaveImage";
-      inputs.filename_prefix = params.filenamePrefix || inputs.filename_prefix || "Krea2_turbo_upscaled";
-      if (node._meta && typeof node._meta === "object") {
-        node._meta.title = "Save Image";
-      }
-    }
-  }
-  return graph;
-}
-var UPSCALE_WORKFLOW_PATH;
-var init_workflowCompilerService = __esm({
-  "src/server/services/workflowCompilerService.ts"() {
-    init_db();
-    init_builtInWorkflowRegistry();
-    init_workflowPaths();
-    init_types();
-    UPSCALE_WORKFLOW_PATH = resolveServerWorkflowPath("upscale_workflow.json");
-  }
-});
-
-// src/server/services/comfyuiService.ts
-import fs19 from "fs";
-import path18 from "path";
-function formatComfyHistoryError(messages) {
-  if (Array.isArray(messages)) {
-    for (const msg of messages) {
-      if (Array.isArray(msg) && msg[0] === "execution_error" && msg[1] && typeof msg[1] === "object") {
-        const details = msg[1];
-        const excMsg = String(details.exception_message || "").trim();
-        const nodeType = String(details.node_type || "").trim();
-        if (excMsg && nodeType) return `${nodeType}: ${excMsg}`;
-        if (excMsg) return excMsg;
-      }
-    }
-  }
-  if (typeof messages === "string" && messages.trim()) {
-    return messages.trim();
-  }
-  return "ComfyUI execution error";
-}
-function pollComfyPromptCompletion(options) {
-  const {
-    promptId,
-    characterId = null,
-    characterIds,
-    maxAttempts = 480,
-    intervalMs = 2500,
-    onSuccess,
-    onError,
-    onTimeout
-  } = options;
-  const effectiveCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
-  let consecutiveMissingFromQueue = 0;
-  const tick = (attempt) => {
-    if (isPromptCancelled(promptId)) {
-      return;
-    }
-    if (attempt > maxAttempts) {
-      Promise.resolve(onTimeout?.()).catch((err) => {
-        console.warn(`ComfyUI poller timeout handler failed for ${promptId}:`, err);
-      });
-      return;
-    }
-    setTimeout(async () => {
-      if (isPromptCancelled(promptId)) {
-        return;
-      }
-      try {
-        const res = await fetch(`${appConfig.comfyuiUrl}/history/${promptId}`);
-        if (isPromptCancelled(promptId)) {
-          return;
-        }
-        if (res.ok) {
-          const hist = await res.json();
-          const entry = hist[promptId];
-          if (entry) {
-            if (isPromptCancelled(promptId)) {
-              return;
-            }
-            if (entry.status?.status_str === "error") {
-              const errMsg = formatComfyHistoryError(entry.status?.messages);
-              await onError?.(errMsg);
-              return;
-            }
-            const outputImageIds = [];
-            let firstOutputSpec = null;
-            let anyIndexed = false;
-            const outputs = entry.outputs || {};
-            for (const nodeOut of Object.values(outputs)) {
-              if (!Array.isArray(nodeOut?.images) || nodeOut.images.length === 0) continue;
-              for (const imgSpec of nodeOut.images) {
-                if (imgSpec?.type === "temp") continue;
-                const filename = imgSpec?.filename;
-                const subfolder = imgSpec?.subfolder || "";
-                if (!filename) continue;
-                if (!firstOutputSpec) {
-                  firstOutputSpec = { filename, subfolder };
-                }
-                const fullPath = path18.join(appConfig.comfyuiOutputDir, subfolder, filename);
-                if (fs19.existsSync(fullPath)) {
-                  const resIndex = await indexSingleImageFile(
-                    fullPath,
-                    appConfig.comfyuiOutputDir,
-                    false,
-                    effectiveCharacterIds.length > 0 ? effectiveCharacterIds : null
-                  );
-                  if (resIndex.imageId) {
-                    outputImageIds.push(resIndex.imageId);
-                    anyIndexed = true;
-                  }
-                } else {
-                  const imgRow = db.prepare("SELECT id FROM images WHERE filename = ? ORDER BY id DESC LIMIT 1").get(filename);
-                  if (imgRow) {
-                    outputImageIds.push(imgRow.id);
-                  }
-                }
-              }
-            }
-            await onSuccess({
-              outputImageIds,
-              firstImageId: outputImageIds[0] ?? null,
-              firstOutputSpec
-            });
-            if (anyIndexed || outputImageIds.length > 0) {
-              notifyImageIndexed();
-            } else {
-              runDirectoryScan("incremental");
-            }
-            return;
-          }
-          const hasFreshQueueSnapshot = liveMonitorState.online && liveMonitorState.lastQueueFetchMs > 0 && Date.now() - liveMonitorState.lastQueueFetchMs < 15e3;
-          if (attempt >= 10 && hasFreshQueueSnapshot && !isPromptRecentlySubmitted(promptId) && !isPromptActiveOrFinishedInComfy(promptId)) {
-            consecutiveMissingFromQueue += 1;
-            if (consecutiveMissingFromQueue >= 4) {
-              await onTimeout?.();
-              return;
-            }
-          } else {
-            consecutiveMissingFromQueue = 0;
-          }
-        }
-        tick(attempt + 1);
-      } catch {
-        tick(attempt + 1);
-      }
-    }, intervalMs);
-  };
-  tick(0);
-}
-async function testComfyUiConnection(customUrl) {
-  const baseUrl = (customUrl || appConfig.comfyuiUrl).replace(/\/+$/, "");
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`${baseUrl}/system_stats`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} from ${baseUrl}/system_stats`);
-    }
-    const stats = await res.json();
-    db.prepare(
-      `UPDATE comfyui_instances
-       SET base_url = ?, last_status = 'online', last_checked_at = datetime('now'), system_stats_json = ?
-       WHERE is_default = 1`
-    ).run(baseUrl, JSON.stringify(stats));
-    appConfig.comfyuiUrl = baseUrl;
-    return { online: true, baseUrl, systemStats: stats, error: null };
-  } catch (err) {
-    db.prepare(
-      `UPDATE comfyui_instances
-       SET base_url = ?, last_status = 'offline', last_checked_at = datetime('now')
-       WHERE is_default = 1`
-    ).run(baseUrl);
-    return {
-      online: false,
-      baseUrl,
-      systemStats: null,
-      error: err?.message || "ComfyUI unreachable"
-    };
-  }
-}
-function convertVisualWorkflowToApi(visualJsonStr) {
-  try {
-    const visual = JSON.parse(visualJsonStr);
-    const nodes = Array.isArray(visual.nodes) ? visual.nodes : [];
-    const links = Array.isArray(visual.links) ? visual.links : [];
-    const linkMap = /* @__PURE__ */ new Map();
-    for (const l of links) {
-      if (Array.isArray(l) && l.length >= 5) {
-        linkMap.set(Number(l[0]), [String(l[1]), Number(l[2])]);
-      }
-    }
-    const widgetMap = {
-      CheckpointLoaderSimple: ["ckpt_name"],
-      VAELoader: ["vae_name"],
-      CLIPTextEncode: ["text"],
-      EmptyLatentImage: ["width", "height", "batch_size"],
-      LoraLoader: ["lora_name", "strength_model", "strength_clip"],
-      LoraLoaderModelOnly: ["lora_name", "strength_model"],
-      KSampler: ["seed", "_control_after_generate", "steps", "cfg", "sampler_name", "scheduler", "denoise"],
-      SaveImage: ["filename_prefix"]
-    };
-    const apiGraph = {};
-    const unconvertedNodes = [];
-    for (const node of nodes) {
-      const id = String(node.id);
-      const type = String(node.type || "");
-      if (type === "Note" || type === "Reroute") continue;
-      const inputs = {};
-      if (Array.isArray(node.inputs)) {
-        for (const inp of node.inputs) {
-          if (inp.link !== null && inp.link !== void 0 && linkMap.has(Number(inp.link))) {
-            inputs[inp.name] = linkMap.get(Number(inp.link));
-          }
-        }
-      }
-      const knownWidgets = widgetMap[type];
-      const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
-      if (knownWidgets) {
-        knownWidgets.forEach((wName, idx) => {
-          if (!wName.startsWith("_") && values[idx] !== void 0) {
-            inputs[wName] = values[idx];
-          }
-        });
-      } else if (values.length > 0) {
-        unconvertedNodes.push(type);
-      }
-      apiGraph[id] = {
-        class_type: type,
-        inputs
-      };
-    }
-    return {
-      apiGraph: Object.keys(apiGraph).length > 0 ? apiGraph : null,
-      unconvertedNodes
-    };
-  } catch {
-    return { apiGraph: null, unconvertedNodes: [] };
-  }
-}
-async function validateWorkflowReproduction(params) {
-  let wfRow = null;
-  let imageId = params.imageId ?? null;
-  if (params.workflowId) {
-    wfRow = db.prepare("SELECT * FROM workflows WHERE id = ?").get(params.workflowId);
-  } else if (params.imageId) {
-    wfRow = db.prepare(
-      `SELECT w.* FROM image_workflows iw
-         JOIN workflows w ON w.id = iw.workflow_id
-         WHERE iw.image_id = ? LIMIT 1`
-    ).get(params.imageId);
-  }
-  const conn = await testComfyUiConnection();
-  if (!wfRow) {
-    return {
-      imageId,
-      workflowId: 0,
-      workflowFormat: "missing",
-      canSubmit: false,
-      readinessStatus: "unknown",
-      comfyuiOnline: conn.online,
-      requiredModels: [],
-      requiredNodes: [],
-      warnings: ["No embedded visual or API workflow metadata was found for this record."],
-      apiPromptPayload: null
-    };
-  }
-  let workflowFormat = "visual_only";
-  let apiPromptPayload = null;
-  const warnings = [];
-  if (wfRow.api_workflow_json) {
-    try {
-      apiPromptPayload = JSON.parse(wfRow.api_workflow_json);
-      workflowFormat = "api";
-    } catch {
-      warnings.push("Stored API workflow JSON is malformed.");
-    }
-  }
-  if (!apiPromptPayload && wfRow.visual_workflow_json) {
-    const conv = convertVisualWorkflowToApi(wfRow.visual_workflow_json);
-    if (conv.apiGraph) {
-      apiPromptPayload = conv.apiGraph;
-      workflowFormat = "visual_converted";
-      if (conv.unconvertedNodes.length > 0) {
-        warnings.push(
-          `Visual workflow converted to API format, but custom nodes (${conv.unconvertedNodes.join(
-            ", "
-          )}) have unverified widget mappings.`
-        );
-      }
-    }
-  }
-  const requiredModels = [];
-  if (imageId) {
-    const deps = db.prepare("SELECT * FROM image_models WHERE image_id = ?").all(imageId);
-    for (const d of deps) {
-      const m = db.prepare("SELECT * FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1").get(d.model_name);
-      const isInstalled = Boolean(m?.is_installed);
-      const hashVerified = Boolean(
-        isInstalled && d.model_hash && (m.sha256_hash === d.model_hash || m.autov2_hash === d.model_hash)
-      );
-      const status = !isInstalled ? "missing" : hashVerified ? "exact_match" : "available";
-      requiredModels.push({
-        name: d.model_name,
-        modelType: d.model_type,
-        hash: d.model_hash || m?.autov2_hash || null,
-        status,
-        reason: status === "exact_match" ? "Installed and SHA-256/AutoV2 hash verified" : status === "available" ? "Model filename present; hash not historically embedded in image" : "Model file is missing from ComfyUI model inventory"
-      });
-    }
-  }
-  let availableNodeClasses = null;
-  if (conn.online) {
-    try {
-      const res = await fetch(`${appConfig.comfyuiUrl}/object_info`);
-      if (res.ok) {
-        const data = await res.json();
-        availableNodeClasses = new Set(Object.keys(data));
-      }
-    } catch {
-      availableNodeClasses = null;
-    }
-  }
-  const requiredNodes = [];
-  if (apiPromptPayload) {
-    const seenClasses = /* @__PURE__ */ new Set();
-    for (const node of Object.values(apiPromptPayload)) {
-      const ct = String(node?.class_type || "");
-      if (ct && !seenClasses.has(ct)) {
-        seenClasses.add(ct);
-        const isAvail = availableNodeClasses ? availableNodeClasses.has(ct) : null;
-        requiredNodes.push({ classType: ct, isAvailable: isAvail });
-        if (isAvail === false) {
-          warnings.push(`Required custom node "${ct}" is not installed in ComfyUI.`);
-        }
-      }
-    }
-  }
-  const hasMissingModels = requiredModels.some((m) => m.status === "missing");
-  const hasMissingNodes = requiredNodes.some((n) => n.isAvailable === false);
-  const allExact = requiredModels.length > 0 && requiredModels.every((m) => m.status === "exact_match");
-  const readinessStatus = hasMissingModels || hasMissingNodes ? "incomplete" : allExact ? "exact_match" : requiredModels.length > 0 ? "available" : "unknown";
-  if (hasMissingModels) {
-    warnings.push(
-      "One or more required models are missing. Couchy will never silently substitute missing models."
-    );
-  }
-  if (!conn.online) {
-    warnings.push(`ComfyUI instance at ${conn.baseUrl} is currently offline.`);
-  }
-  return {
-    imageId,
-    workflowId: wfRow.id,
-    workflowFormat,
-    canSubmit: Boolean(apiPromptPayload && conn.online && !hasMissingModels && !hasMissingNodes),
-    readinessStatus,
-    comfyuiOnline: conn.online,
-    requiredModels,
-    requiredNodes,
-    warnings,
-    apiPromptPayload
-  };
-}
-async function submitWorkflowReproduction(params) {
-  const validation = await validateWorkflowReproduction({
-    imageId: params.imageId,
-    workflowId: params.workflowId
-  });
-  if (!validation.apiPromptPayload) {
-    throw new Error("Workflow does not have a valid API prompt graph for execution.");
-  }
-  if (!validation.comfyuiOnline) {
-    throw new Error("ComfyUI is offline. Verify connection settings before submitting.");
-  }
-  const activeEditedLoraKeys = Array.isArray(params.loras) ? new Set(
-    params.loras.map((l) => (l.loraName || "").trim().toLowerCase()).filter(Boolean)
-  ) : null;
-  const hasCheckpointOverride = Boolean(params.generationParams?.checkpointName?.trim());
-  const hasVaeOverride = Boolean(params.generationParams?.vaeName?.trim());
-  const missingDeps = validation.requiredModels.filter((m) => {
-    if (m.status !== "missing") return false;
-    if (activeEditedLoraKeys && m.modelType === "lora") {
-      return activeEditedLoraKeys.has(m.name.trim().toLowerCase());
-    }
-    if (hasCheckpointOverride && (m.modelType === "checkpoint" || m.modelType === "diffusion")) {
-      return false;
-    }
-    if (hasVaeOverride && m.modelType === "vae") {
-      return false;
-    }
-    return true;
-  }).map((m) => m.name);
-  if (missingDeps.length > 0) {
-    throw new Error(`Cannot run workflow with missing models: ${missingDeps.join(", ")}`);
-  }
-  const promptPayload = JSON.parse(
-    JSON.stringify(validation.apiPromptPayload)
-  );
-  let origPrompt = null;
-  if (params.imageId) {
-    const metaRow = db.prepare("SELECT positive_prompt FROM image_metadata WHERE image_id = ?").get(params.imageId);
-    origPrompt = metaRow?.positive_prompt ?? null;
-  }
-  const changedStats = describeInspectorParamChanges(params.imageId, {
-    loras: params.loras,
-    generationParams: params.generationParams
-  });
-  if (typeof params.positivePrompt === "string") {
-    injectPositivePromptIntoGraph(promptPayload, params.positivePrompt, origPrompt);
-  }
-  if (Array.isArray(params.loras)) {
-    injectLorasIntoGraph(promptPayload, params.loras);
-  }
-  if (params.generationParams && typeof params.generationParams === "object") {
-    injectGenerationParamsIntoGraph(promptPayload, params.generationParams);
-  }
-  const resolvedWorkflowId = validation.workflowId || params.workflowId || 0;
-  const info = db.prepare(
-    `INSERT INTO reproduction_jobs
-        (source_image_id, workflow_id, status, readiness_status, missing_dependencies_json)
-       VALUES (?, ?, 'queued', ?, ?)`
-  ).run(
-    params.imageId ?? null,
-    resolvedWorkflowId,
-    validation.readinessStatus,
-    JSON.stringify(missingDeps)
-  );
-  const jobId = Number(info.lastInsertRowid);
-  try {
-    const res = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt: promptPayload,
-        client_id: COUCHY_COMFY_CLIENT_ID
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`ComfyUI rejected prompt (${res.status}): ${errText}`);
-    }
-    const data = await res.json();
-    const promptId = data.prompt_id || `prompt-${Date.now()}`;
-    db.prepare(
-      `UPDATE reproduction_jobs
-       SET comfyui_prompt_id = ?, status = 'running'
-       WHERE id = ?`
-    ).run(promptId, jobId);
-    markPromptSubmitted(promptId);
-    let sourceCharacterId = null;
-    let sourceCharacterName = null;
-    if (params.imageId) {
-      const charRow = db.prepare(
-        `SELECT ic.character_id, c.name AS character_name
-           FROM image_characters ic
-           JOIN characters c ON c.id = ic.character_id
-           WHERE ic.image_id = ? AND ic.status = 'confirmed' LIMIT 1`
-      ).get(params.imageId);
-      if (charRow?.character_id) {
-        sourceCharacterId = Number(charRow.character_id);
-        sourceCharacterName = charRow.character_name || null;
-      }
-      registerQueuedPromptSeriesTarget(promptId, {
-        sourceImageId: params.imageId,
-        characterId: sourceCharacterId,
-        characterName: sourceCharacterName,
-        prompt: typeof params.positivePrompt === "string" && params.positivePrompt.trim() ? params.positivePrompt.trim() : `Run Workflow from Image #${params.imageId}`,
-        isUpscale: true
-      });
-    }
-    pollComfyPromptCompletion({
-      promptId,
-      characterId: sourceCharacterId,
-      maxAttempts: 480,
-      onSuccess: ({ outputImageIds }) => {
-        if (params.imageId) {
-          for (const derivedId of outputImageIds) {
-            if (derivedId !== params.imageId) {
-              attachUpscaledImageToSeries(params.imageId, derivedId, {
-                sourcePrompt: origPrompt,
-                nextPrompt: typeof params.positivePrompt === "string" ? params.positivePrompt : void 0,
-                changedStats
-              });
-            }
-          }
-          notifyImageIndexed();
-        }
-        db.prepare(
-          `UPDATE reproduction_jobs
-           SET status = 'completed',
-               output_image_ids_json = ?,
-               completed_at = datetime('now')
-           WHERE id = ?`
-        ).run(JSON.stringify(outputImageIds), jobId);
-      },
-      onError: (errMsg) => {
-        db.prepare(
-          `UPDATE reproduction_jobs
-           SET status = 'failed', execution_error = ?, completed_at = datetime('now')
-           WHERE id = ?`
-        ).run(errMsg, jobId);
-      },
-      onTimeout: () => {
-        db.prepare(
-          `UPDATE reproduction_jobs
-           SET status = 'failed',
-               execution_error = 'Job left ComfyUI queue or timed out before completing',
-               completed_at = datetime('now')
-           WHERE id = ? AND status IN ('queued', 'running')`
-        ).run(jobId);
-      }
-    });
-    return db.prepare("SELECT * FROM reproduction_jobs WHERE id = ?").get(jobId);
-  } catch (err) {
-    db.prepare(
-      `UPDATE reproduction_jobs
-       SET status = 'failed', execution_error = ?, completed_at = datetime('now')
-       WHERE id = ?`
-    ).run(err?.message || "Submission failed", jobId);
-    throw err;
-  }
-}
-async function submitImageUpscale(params) {
-  const imgRow = db.prepare(
-    "SELECT id, relative_path, filename, is_missing, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference FROM images WHERE id = ?"
-  ).get(params.imageId);
-  if (!imgRow) {
-    throw new Error("Image not found.");
-  }
-  const origPath = resolveImageDiskPath(imgRow);
-  if (imgRow.is_missing || !fs19.existsSync(origPath)) {
-    throw new Error("Original image file is missing on disk.");
-  }
-  const conn = await testComfyUiConnection();
-  if (!conn.online) {
-    throw new Error("ComfyUI is offline. Verify connection settings before upscaling.");
-  }
-  const targetMp = Math.max(0.5, Math.min(10, Number(params.targetMegapixels) || 6));
-  let loadFilename = imgRow.filename;
-  let loadSubfolder = path18.dirname(imgRow.relative_path) === "." ? "" : path18.dirname(imgRow.relative_path);
-  let loadSourceType = "output";
-  try {
-    const fileBuf = fs19.readFileSync(origPath);
-    const form = new FormData();
-    form.append("image", new Blob([fileBuf]), path18.basename(origPath));
-    form.append("overwrite", "true");
-    form.append("type", "input");
-    const uploadRes = await fetch(`${appConfig.comfyuiUrl}/upload/image`, {
-      method: "POST",
-      body: form
-    });
-    if (uploadRes.ok) {
-      const upJson = await uploadRes.json();
-      if (upJson?.name) {
-        loadFilename = upJson.name;
-        loadSubfolder = upJson.subfolder || "";
-        loadSourceType = "input";
-      }
-    }
-  } catch {
-  }
-  const baseStem = path18.basename(imgRow.filename, path18.extname(imgRow.filename));
-  const upscalePayload = compileUpscaleWorkflow({
-    imageFilename: loadFilename,
-    subfolder: loadSubfolder,
-    sourceType: loadSourceType,
-    targetMegapixels: targetMp,
-    filenamePrefix: `${baseStem}_upscaled`
-  });
-  const promptRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt: upscalePayload,
-      client_id: COUCHY_COMFY_CLIENT_ID
-    })
-  });
-  if (!promptRes.ok) {
-    const errText = await promptRes.text();
-    throw new Error(`ComfyUI rejected upscale workflow (${promptRes.status}): ${errText}`);
-  }
-  const data = await promptRes.json();
-  const promptId = data.prompt_id || `upscale-${Date.now()}`;
-  const charRow = db.prepare(
-    `SELECT ic.character_id, c.name AS character_name
-       FROM image_characters ic
-       JOIN characters c ON c.id = ic.character_id
-       WHERE ic.image_id = ? AND ic.status = 'confirmed' LIMIT 1`
-  ).get(params.imageId);
-  const sourceCharacterId = charRow?.character_id ? Number(charRow.character_id) : null;
-  registerQueuedPromptSeriesTarget(promptId, {
-    sourceImageId: params.imageId,
-    characterId: sourceCharacterId,
-    characterName: charRow?.character_name || null,
-    prompt: `Upscale ${imgRow.filename} to ${targetMp.toFixed(1)} MP`,
-    isUpscale: true
-  });
-  markPromptSubmitted(promptId);
-  pollComfyPromptCompletion({
-    promptId,
-    characterId: sourceCharacterId,
-    onSuccess: ({ outputImageIds }) => {
-      for (const derivedId of outputImageIds) {
-        if (derivedId !== params.imageId) {
-          copyImageMetadataToDerivedImage(params.imageId, derivedId);
-          attachUpscaledImageToSeries(params.imageId, derivedId, {
-            noteOverride: `Upscaled to ${targetMp.toFixed(1)} MP in Inspector`
-          });
-        }
-      }
-    },
-    onError: (errMsg) => {
-      console.warn(`Image upscale failed for image #${params.imageId}:`, errMsg);
-    }
-  });
-  return {
-    promptId,
-    targetMegapixels: targetMp,
-    sourceFilename: imgRow.filename
-  };
-}
-var init_comfyuiService = __esm({
-  "src/server/services/comfyuiService.ts"() {
-    init_db();
-    init_config();
-    init_scannerService();
-    init_characterBatchUtils();
-    init_comfyuiLiveMonitor();
-    init_liveMonitorState();
-    init_workflowCompilerService();
-    init_seriesService();
-    init_seriesChatSnapshotUtils();
-  }
-});
-
 // src/server/services/civitai/civitaiShareCore.ts
-import fs20 from "fs";
-import path19 from "path";
-import sharp6 from "sharp";
+import fs25 from "fs";
+import path26 from "path";
+import sharp7 from "sharp";
 function classifyPromptGraphMetadata(promptChunk, workflowChunk) {
   const classTypes = [];
   if (promptChunk && promptChunk.trim()) {
@@ -15181,7 +17754,7 @@ function classifyPromptGraphMetadata(promptChunk, workflowChunk) {
   return { hasNativeMetadata: false, isStandaloneUpscale: hasUpscaleNode };
 }
 async function inspectDiskImageNativeMetadata(diskPath) {
-  if (!diskPath || !fs20.existsSync(diskPath)) {
+  if (!diskPath || !fs25.existsSync(diskPath)) {
     return {
       fileExists: false,
       fileSizeBytes: 0,
@@ -15189,8 +17762,8 @@ async function inspectDiskImageNativeMetadata(diskPath) {
       isStandaloneUpscale: false
     };
   }
-  const stat = fs20.statSync(diskPath);
-  const ext = path19.extname(diskPath).toLowerCase();
+  const stat = fs25.statSync(diskPath);
+  const ext = path26.extname(diskPath).toLowerCase();
   if (ext === ".png") {
     const chunks = readPngTextChunks(diskPath);
     if (chunks.parameters && chunks.parameters.trim().length > 0) {
@@ -15210,7 +17783,7 @@ async function inspectDiskImageNativeMetadata(diskPath) {
     };
   }
   try {
-    const meta = await sharp6(diskPath).metadata();
+    const meta = await sharp7(diskPath).metadata();
     const exifText = meta.exif ? meta.exif.toString("latin1") : "";
     const hasExifGen = /Steps:\s*\d+/i.test(exifText) || /Sampler:/i.test(exifText) || /Negative prompt:/i.test(exifText);
     return {
@@ -15392,7 +17965,7 @@ async function inspectCoreImageShare(imageRow, hasCivitaiKey, allowUncharacteriz
        WHERE it.image_content_hash = ?
        ORDER BY t.name ASC`
   ).all(imageRow.content_hash);
-  const stem = path19.parse(imageRow.filename).name;
+  const stem = path26.parse(imageRow.filename).name;
   const defaultTitle = linkedCharacters.length > 0 ? `${linkedCharacters.map((c) => c.name).join(" & ")} \u2014 ${stem}` : stem;
   return {
     eligibleForContent: exclusionCode === null,
@@ -15405,7 +17978,7 @@ async function inspectCoreImageShare(imageRow, hasCivitaiKey, allowUncharacteriz
     fileSizeBytes,
     width: Number(imageRow.width || 0),
     height: Number(imageRow.height || 0),
-    format: String(imageRow.format || path19.extname(imageRow.filename).replace(/^\./, "")),
+    format: String(imageRow.format || path26.extname(imageRow.filename).replace(/^\./, "")),
     linkedCharacters,
     prefilledTitle: defaultTitle,
     prefilledDescription: metaRow?.positive_prompt ? String(metaRow.positive_prompt).trim() : "",
@@ -15989,11 +18562,11 @@ __export(imagesRoutes_exports, {
   imagesRouter: () => imagesRouter
 });
 import { Router } from "express";
-import fs21 from "fs";
-import path20 from "path";
+import fs26 from "fs";
+import path27 from "path";
 import * as archiverPkg from "archiver";
 function getImageMimeType(filename) {
-  const ext = path20.extname(filename).toLowerCase();
+  const ext = path27.extname(filename).toLowerCase();
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".webp") return "image/webp";
   return "image/png";
@@ -16091,24 +18664,24 @@ var init_imagesRoutes = __esm({
         res.status(404).end();
         return;
       }
-      const expectedThumbPath = path20.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
-      if (fs21.existsSync(expectedThumbPath)) {
+      const expectedThumbPath = path27.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
+      if (fs26.existsSync(expectedThumbPath)) {
         if (row.thumbnail_path !== expectedThumbPath) {
           db.prepare("UPDATE images SET thumbnail_path = ? WHERE id = ?").run(expectedThumbPath, row.id);
         }
         res.setHeader("Content-Type", "image/webp");
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-        res.sendFile(path20.resolve(expectedThumbPath));
+        res.sendFile(path27.resolve(expectedThumbPath));
         return;
       }
       const origPath = resolveImageDiskPath(row);
-      if (fs21.existsSync(origPath)) {
+      if (fs26.existsSync(origPath)) {
         const { thumbPath } = await ensureWebpThumbnail(origPath, row.content_hash);
-        if (thumbPath && fs21.existsSync(thumbPath)) {
+        if (thumbPath && fs26.existsSync(thumbPath)) {
           db.prepare("UPDATE images SET thumbnail_path = ? WHERE id = ?").run(thumbPath, row.id);
           res.setHeader("Content-Type", "image/webp");
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          res.sendFile(path20.resolve(thumbPath));
+          res.sendFile(path27.resolve(thumbPath));
           return;
         }
         res.sendFile(origPath);
@@ -16126,7 +18699,7 @@ var init_imagesRoutes = __esm({
         return;
       }
       const origPath = resolveImageDiskPath(row);
-      if (!fs21.existsSync(origPath)) {
+      if (!fs26.existsSync(origPath)) {
         res.status(404).json({ error: "Original file missing on disk" });
         return;
       }
@@ -16316,7 +18889,7 @@ var init_imagesRoutes = __esm({
           ).get(id);
           if (!row) continue;
           const absPath = resolveImageDiskPath(row);
-          if (!fs21.existsSync(absPath)) continue;
+          if (!fs26.existsSync(absPath)) continue;
           let entryName = row.filename;
           if (usedNames.has(entryName)) {
             entryName = `${id}_${row.filename}`;
@@ -17458,19 +20031,19 @@ var init_llmPromptUtils = __esm({
 });
 
 // src/server/services/llm/llmImageAnalysisService.ts
-import crypto7 from "crypto";
-import fs22 from "fs";
-import path21 from "path";
+import crypto9 from "crypto";
+import fs27 from "fs";
+import path28 from "path";
 function archiveUploadedPromptImage1Mp(imageBuffer, mimeHeader) {
   if (!getBoolSetting("save_uploaded_prompt_images", false)) return null;
   try {
-    fs22.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
-    const hashPrefix = crypto7.createHash("sha256").update(imageBuffer).digest("hex").slice(0, 10);
+    fs27.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
+    const hashPrefix = crypto9.createHash("sha256").update(imageBuffer).digest("hex").slice(0, 10);
     const timestamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
     const mimeLower = mimeHeader.toLowerCase();
     const ext = mimeLower.includes("png") ? "png" : mimeLower.includes("webp") ? "webp" : "jpg";
     const generatedName = `prompt-1mp-${timestamp}-${hashPrefix}.${ext}`;
-    fs22.writeFileSync(path21.join(appConfig.uploadedImagesDir, generatedName), imageBuffer);
+    fs27.writeFileSync(path28.join(appConfig.uploadedImagesDir, generatedName), imageBuffer);
     invalidateStorageUsageStatsCache();
     return generatedName;
   } catch (err) {
@@ -17880,26 +20453,26 @@ var init_faceAlignmentUtils = __esm({
 });
 
 // src/server/services/faceRecognitionService.ts
-import fs23 from "fs";
-import path22 from "path";
-import { Readable as Readable2 } from "stream";
-import sharp7 from "sharp";
+import fs28 from "fs";
+import path29 from "path";
+import { Readable as Readable3 } from "stream";
+import sharp8 from "sharp";
 import * as ort2 from "onnxruntime-node";
 function getFaceModelDir() {
-  const dir = path22.join(appConfig.localModelsDir, "insightface-buffalo-l");
-  fs23.mkdirSync(dir, { recursive: true });
+  const dir = path29.join(appConfig.localModelsDir, "insightface-buffalo-l");
+  fs28.mkdirSync(dir, { recursive: true });
   return dir;
 }
 function getDetModelPath() {
-  return path22.join(getFaceModelDir(), "det_10g.onnx");
+  return path29.join(getFaceModelDir(), "det_10g.onnx");
 }
 function getRecModelPath() {
-  return path22.join(getFaceModelDir(), "w600k_r50.onnx");
+  return path29.join(getFaceModelDir(), "w600k_r50.onnx");
 }
 function areFaceModelsDownloaded() {
   try {
-    const detStat = fs23.statSync(getDetModelPath());
-    const recStat = fs23.statSync(getRecModelPath());
+    const detStat = fs28.statSync(getDetModelPath());
+    const recStat = fs28.statSync(getRecModelPath());
     return detStat.size > 5e6 && recStat.size > 5e7;
   } catch {
     return false;
@@ -17916,10 +20489,10 @@ async function downloadFileAtomic(urls, destPath) {
       }
       const res = await fetch(url, { headers, redirect: "follow" });
       if (!res.ok || !res.body) {
-        throw new Error(`HTTP ${res.status} downloading ${path22.basename(destPath)}`);
+        throw new Error(`HTTP ${res.status} downloading ${path29.basename(destPath)}`);
       }
-      const fileStream = fs23.createWriteStream(partPath);
-      const nodeStream = Readable2.fromWeb(res.body);
+      const fileStream = fs28.createWriteStream(partPath);
+      const nodeStream = Readable3.fromWeb(res.body);
       await new Promise((resolve, reject) => {
         nodeStream.on("error", (err) => {
           fileStream.destroy();
@@ -17929,27 +20502,27 @@ async function downloadFileAtomic(urls, destPath) {
         fileStream.on("finish", resolve);
         nodeStream.pipe(fileStream);
       });
-      fs23.renameSync(partPath, destPath);
+      fs28.renameSync(partPath, destPath);
       return;
     } catch (err) {
       lastErr = err;
       try {
-        if (fs23.existsSync(partPath)) fs23.unlinkSync(partPath);
+        if (fs28.existsSync(partPath)) fs28.unlinkSync(partPath);
       } catch {
       }
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(`Failed to download ${path22.basename(destPath)}`);
+  throw lastErr instanceof Error ? lastErr : new Error(`Failed to download ${path29.basename(destPath)}`);
 }
 async function ensureFaceModelsReady() {
   if (areFaceModelsDownloaded() && detSession && recSession) return;
   if (ensureModelsPromise) return ensureModelsPromise;
   ensureModelsPromise = (async () => {
     try {
-      if (!fs23.existsSync(getDetModelPath()) || fs23.statSync(getDetModelPath()).size < 5e6) {
+      if (!fs28.existsSync(getDetModelPath()) || fs28.statSync(getDetModelPath()).size < 5e6) {
         await downloadFileAtomic(MODEL_DOWNLOAD_MIRRORS["det_10g.onnx"], getDetModelPath());
       }
-      if (!fs23.existsSync(getRecModelPath()) || fs23.statSync(getRecModelPath()).size < 5e7) {
+      if (!fs28.existsSync(getRecModelPath()) || fs28.statSync(getRecModelPath()).size < 5e7) {
         await downloadFileAtomic(MODEL_DOWNLOAD_MIRRORS["w600k_r50.onnx"], getRecModelPath());
       }
       if (!detSession) {
@@ -18026,13 +20599,13 @@ async function extractFaceEmbeddings(imageInput, maxFaces = 5) {
   if (!detSession || !recSession) {
     throw new Error("Face recognition models could not be initialized.");
   }
-  const { data: rgbBuffer, info } = await sharp7(imageInput).rotate().flatten({ background: { r: 0, g: 0, b: 0 } }).resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { data: rgbBuffer, info } = await sharp8(imageInput).rotate().flatten({ background: { r: 0, g: 0, b: 0 } }).resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const srcW = info.width;
   const srcH = info.height;
   const scale = Math.min(DET_INPUT_SIZE / srcW, DET_INPUT_SIZE / srcH);
   const resizedW = Math.max(1, Math.round(srcW * scale));
   const resizedH = Math.max(1, Math.round(srcH * scale));
-  const { data: detRgb } = await sharp7(rgbBuffer, {
+  const { data: detRgb } = await sharp8(rgbBuffer, {
     raw: { width: srcW, height: srcH, channels: 3 }
   }).resize(resizedW, resizedH).extend({
     top: 0,
@@ -18156,7 +20729,7 @@ async function syncCharacterFaceEmbeddings() {
         relative_path: src.relativePath,
         is_uploaded_reference: src.isUploadedRef
       });
-      if (!fs23.existsSync(diskPath)) continue;
+      if (!fs28.existsSync(diskPath)) continue;
       try {
         const faces = await extractFaceEmbeddings(diskPath, src.sourceKind === "portrait" ? 2 : 3);
         if (faces.length === 0) continue;
@@ -18303,8 +20876,8 @@ __export(charactersRoutes_exports, {
   charactersRouter: () => charactersRouter
 });
 import { Router as Router2 } from "express";
-import fs24 from "fs";
-import sharp8 from "sharp";
+import fs29 from "fs";
+import sharp9 from "sharp";
 var charactersRouter, updateCharacterHandler;
 var init_charactersRoutes = __esm({
   "src/server/routes/charactersRoutes.ts"() {
@@ -18528,11 +21101,11 @@ var init_charactersRoutes = __esm({
           return;
         }
         const origPath = resolveImageDiskPath(imgRow);
-        if (!fs24.existsSync(origPath)) {
+        if (!fs29.existsSync(origPath)) {
           res.status(404).json({ error: "Portrait image file is missing on disk." });
           return;
         }
-        const resizedBuffer = await sharp8(origPath).rotate().resize(1024, 1024, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
+        const resizedBuffer = await sharp9(origPath).rotate().resize(1024, 1024, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
         const dataUrl = `data:image/jpeg;base64,${resizedBuffer.toString("base64")}`;
         const analysis = await analyzeCharacterPortraitPhysicalTraits({
           imageBuffer: resizedBuffer,
@@ -18573,6 +21146,49 @@ var init_charactersRoutes = __esm({
         res.json({ character: merged });
       } catch (err) {
         res.status(400).json({ error: getErrorMessage(err, "Character merge failed") });
+      }
+    });
+    charactersRouter.get("/:id/retire-preview", (req, res) => {
+      try {
+        const charId = Number(req.params.id);
+        if (!Number.isInteger(charId) || charId <= 0) {
+          res.status(400).json({ error: "Valid character ID is required" });
+          return;
+        }
+        res.json({ preview: getCharacterRetirePreview(charId) });
+      } catch (err) {
+        const msg = getErrorMessage(err, "Failed to load retire preview");
+        res.status(msg === "Character not found" ? 404 : 400).json({ error: msg });
+      }
+    });
+    charactersRouter.post("/:id/retire", (req, res) => {
+      try {
+        const charId = Number(req.params.id);
+        if (!Number.isInteger(charId) || charId <= 0) {
+          res.status(400).json({ error: "Valid character ID is required" });
+          return;
+        }
+        const deleteLoraFiles = Boolean(req.body?.deleteLoraFiles);
+        const result = retireCharacter(charId, { deleteLoraFiles });
+        res.json(result);
+      } catch (err) {
+        const msg = getErrorMessage(err, "Failed to retire character");
+        res.status(msg === "Character not found" ? 404 : 400).json({ error: msg });
+      }
+    });
+    charactersRouter.post("/:id/reactivate", (req, res) => {
+      try {
+        const charId = Number(req.params.id);
+        if (!Number.isInteger(charId) || charId <= 0) {
+          res.status(400).json({ error: "Valid character ID is required" });
+          return;
+        }
+        const redownloadMissingLoras = req.body?.redownloadMissingLoras !== false;
+        const result = reactivateCharacter(charId, { redownloadMissingLoras });
+        res.json(result);
+      } catch (err) {
+        const msg = getErrorMessage(err, "Failed to reactivate character");
+        res.status(msg === "Character not found" ? 404 : 400).json({ error: msg });
       }
     });
     charactersRouter.post("/:id/loras", (req, res) => {
@@ -18862,8 +21478,8 @@ var init_lorasRoutes = __esm({
 
 // src/server/routes/modelsRoutes.ts
 import { Router as Router4 } from "express";
-import fs25 from "fs";
-import path23 from "path";
+import fs30 from "fs";
+import path30 from "path";
 var modelsRouter;
 var init_modelsRoutes = __esm({
   "src/server/routes/modelsRoutes.ts"() {
@@ -18991,13 +21607,13 @@ var init_modelsRoutes = __esm({
     });
     modelsRouter.get("/models/:id/preview/:filename", (req, res) => {
       const targetPath = resolveSafeModelPreviewPath(req.params.filename);
-      if (!targetPath || !fs25.existsSync(targetPath)) {
+      if (!targetPath || !fs30.existsSync(targetPath)) {
         res.status(404).end();
         return;
       }
       res.setHeader("Content-Type", "image/webp");
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-      res.sendFile(path23.resolve(targetPath));
+      res.sendFile(path30.resolve(targetPath));
     });
     modelsRouter.get("/models/:name/impact", (req, res) => {
       try {
@@ -19066,1808 +21682,6 @@ var init_modelsRoutes = __esm({
   }
 });
 
-// src/server/services/civitai/civitaiImageShareService.ts
-import crypto8 from "crypto";
-import fs26 from "fs";
-import path24 from "path";
-import sharp9 from "sharp";
-function clampWeight(val, fallback = 1) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(-10, Math.min(10, Number(n.toFixed(2))));
-}
-function stripLoraTagsFromPrompt(rawPrompt) {
-  return rawPrompt.replace(/<lora:[^>]+>/gi, "").replace(/\s*,\s*,+/g, ", ").replace(/^[,\s]+|[,\s]+$/g, "").replace(/[ \t]{2,}/g, " ").trim();
-}
-async function fetchCivitaiImageMetadata(rawUrl) {
-  const parsed = parseCivitaiShareUrl(rawUrl);
-  if (!parsed) {
-    throw new Error("Please paste a valid Civitai image or post URL.");
-  }
-  const headers = getCivitaiHeaders();
-  let activeDomain = parsed.domain;
-  let restItem = null;
-  const restEndpoint = parsed.kind === "post" ? `/api/v1/images?postId=${parsed.id}&nsfw=X&limit=1` : `/api/v1/images?imageId=${parsed.id}&nsfw=X&limit=1`;
-  const restRes = await fetchCivitaiJsonWithFallback(restEndpoint, headers, activeDomain, 1e4);
-  if (restRes?.data) {
-    activeDomain = restRes.domain;
-    const items = Array.isArray(restRes.data?.items) ? restRes.data.items : [];
-    if (parsed.kind === "image") {
-      restItem = items.find((it) => Number(it?.id) === parsed.id) || null;
-    } else {
-      restItem = items[0] || null;
-    }
-  }
-  const targetImageId = Number(restItem?.id || (parsed.kind === "image" ? parsed.id : 0));
-  let trpcGenData = null;
-  if (targetImageId > 0) {
-    const trpcInput = encodeURIComponent(JSON.stringify({ json: { id: targetImageId } }));
-    const trpcRes = await fetchCivitaiJsonWithFallback(
-      `/api/trpc/image.getGenerationData?input=${trpcInput}`,
-      headers,
-      activeDomain,
-      1e4
-    );
-    if (trpcRes?.data?.result?.data?.json) {
-      activeDomain = trpcRes.domain;
-      trpcGenData = trpcRes.data.result.data.json;
-    }
-  }
-  if (!restItem && !trpcGenData) {
-    throw new Error("Could not retrieve that image from Civitai.");
-  }
-  const meta = (trpcGenData?.meta && typeof trpcGenData.meta === "object" ? { ...restItem?.meta || {}, ...trpcGenData.meta } : restItem?.meta) || {};
-  const width = Number(restItem?.width || 0);
-  const height = Number(restItem?.height || 0);
-  const aspectRatio = width > 0 && height > 0 ? resolveClosestAspectRatio(width, height) : null;
-  const rawPrompt = typeof meta?.prompt === "string" ? meta.prompt : "";
-  const negativePrompt = typeof meta?.negativePrompt === "string" ? meta.negativePrompt.trim() : "";
-  const loraCandidates = [];
-  const seenLoraKeys = /* @__PURE__ */ new Set();
-  const pushLoraCandidate = (cand) => {
-    const key = cand.versionId ? `v:${cand.versionId}` : cand.hash ? `h:${cand.hash.toLowerCase()}` : `n:${normalizeModelStem(cand.name)}`;
-    if (!key || key === "n:" || seenLoraKeys.has(key)) return;
-    seenLoraKeys.add(key);
-    loraCandidates.push(cand);
-  };
-  const baseCandidates = [];
-  const seenBaseKeys = /* @__PURE__ */ new Set();
-  const pushBaseCandidate = (cand) => {
-    if (!cand.versionId && !cand.name && !cand.hash) return;
-    const key = cand.versionId ? `v:${cand.versionId}` : cand.hash ? `h:${cand.hash.toLowerCase()}` : `n:${normalizeModelStem(cand.name)}`;
-    if (!key || key === "n:" || seenBaseKeys.has(key)) return;
-    seenBaseKeys.add(key);
-    baseCandidates.push(cand);
-  };
-  const resourceLists = [
-    Array.isArray(trpcGenData?.resources) ? trpcGenData.resources : [],
-    Array.isArray(meta?.civitaiResources) ? meta.civitaiResources : [],
-    Array.isArray(meta?.resources) ? meta.resources : []
-  ];
-  for (const list of resourceLists) {
-    for (const r of list) {
-      if (!r || typeof r !== "object") continue;
-      const rType = r.modelType ?? r.type;
-      const vId = r.versionId || r.modelVersionId ? String(r.versionId || r.modelVersionId).trim() : null;
-      const rName = String(r.modelName || r.name || r.versionName || "").trim();
-      const rHash = typeof r.hash === "string" ? r.hash.trim() : null;
-      if (isLoraResourceType(rType)) {
-        pushLoraCandidate({
-          versionId: vId,
-          name: rName || (vId ? `LoRA #${vId}` : "Unknown LoRA"),
-          hash: rHash,
-          weight: clampWeight(r.strength ?? r.weight, 1)
-        });
-      } else if (isBaseModelResourceType(rType)) {
-        pushBaseCandidate({
-          versionId: vId,
-          name: rName,
-          hash: rHash
-        });
-      }
-    }
-  }
-  if (rawPrompt) {
-    const tagRegex = /<lora:([^:>]+)(?::([^:>]+))?(?::[^>]+)?>/gi;
-    let match;
-    while ((match = tagRegex.exec(rawPrompt)) !== null) {
-      const tokenName = match[1].trim();
-      const weightVal = match[2] !== void 0 ? clampWeight(match[2], 1) : 1;
-      const loraHash = meta?.hashes && typeof meta.hashes === "object" ? meta.hashes[`lora:${tokenName}`] || null : null;
-      pushLoraCandidate({
-        versionId: null,
-        name: tokenName,
-        hash: typeof loraHash === "string" ? loraHash : null,
-        weight: weightVal
-      });
-    }
-  }
-  if (meta?.hashes && typeof meta.hashes === "object") {
-    for (const [key, val] of Object.entries(meta.hashes)) {
-      if (typeof val !== "string" || !val.trim()) continue;
-      if (key.toLowerCase().startsWith("lora:")) {
-        pushLoraCandidate({
-          versionId: null,
-          name: key.slice(5).trim(),
-          hash: val.trim(),
-          weight: 1
-        });
-      } else if (key.toLowerCase() === "model") {
-        pushBaseCandidate({
-          versionId: null,
-          name: typeof meta?.Model === "string" ? meta.Model.trim() : "",
-          hash: val.trim()
-        });
-      }
-    }
-  }
-  if (baseCandidates.length === 0 && typeof meta?.Model === "string" && meta.Model.trim()) {
-    pushBaseCandidate({ versionId: null, name: meta.Model.trim(), hash: null });
-  }
-  const sourceBaseModel = typeof restItem?.baseModel === "string" && restItem.baseModel.trim() || typeof trpcGenData?.baseModel === "string" && trpcGenData.baseModel.trim() || null;
-  return {
-    parsed,
-    activeDomain,
-    targetImageId,
-    restItem,
-    trpcGenData,
-    meta,
-    sourceBaseModel,
-    rawPrompt,
-    negativePrompt,
-    aspectRatio,
-    loraCandidates,
-    baseCandidates
-  };
-}
-function isSaveCivitaiImportImagesEnabled() {
-  return getBoolSetting("save_civitai_import_images", true);
-}
-async function fetchAndSaveCivitaiInspirationImage(imageUrl) {
-  if (!isSaveCivitaiImportImagesEnabled()) return null;
-  const trimmedUrl = String(imageUrl || "").trim();
-  if (!/^https?:\/\//i.test(trimmedUrl)) return null;
-  if (/\.(mp4|webm|mov|avi)(\?|$)/i.test(trimmedUrl)) return null;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1e4);
-    const res = await fetch(trimmedUrl, {
-      signal: controller.signal,
-      headers: {
-        Accept: "image/*,*/*;q=0.8",
-        "User-Agent": "Couchy-ComfyUI-Gallery/1.0"
-      }
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const contentType = (res.headers.get("content-type") || "").toLowerCase();
-    if (contentType && !contentType.startsWith("image/")) {
-      return null;
-    }
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > CIVITAI_INSPIRATION_MAX_BYTES) {
-      return null;
-    }
-    const inputBuf = Buffer.from(arrayBuf);
-    const { data: rotatedBuf, info: rotatedInfo } = await sharp9(inputBuf).rotate().toBuffer({ resolveWithObject: true });
-    const srcW = Number(rotatedInfo.width || 0);
-    const srcH = Number(rotatedInfo.height || 0);
-    if (srcW <= 0 || srcH <= 0) return null;
-    const totalPixels = srcW * srcH;
-    let pipeline = sharp9(rotatedBuf);
-    let outW = srcW;
-    let outH = srcH;
-    if (totalPixels > CIVITAI_INSPIRATION_MAX_PIXELS) {
-      const scale = Math.sqrt(CIVITAI_INSPIRATION_MAX_PIXELS / totalPixels);
-      outW = Math.max(1, Math.round(srcW * scale));
-      outH = Math.max(1, Math.round(srcH * scale));
-      pipeline = pipeline.resize(outW, outH, { fit: "inside", withoutEnlargement: true });
-    }
-    const { data: outBuf, info: outInfo } = await pipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer({ resolveWithObject: true });
-    if (outBuf.length === 0) return null;
-    fs26.mkdirSync(appConfig.uploadedImagesDir, { recursive: true });
-    const hashPrefix = crypto8.createHash("sha256").update(outBuf).digest("hex").slice(0, 10);
-    const timestamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
-    const filename = `civitai-1mp-${timestamp}-${hashPrefix}.jpg`;
-    fs26.writeFileSync(path24.join(appConfig.uploadedImagesDir, filename), outBuf);
-    invalidateStorageUsageStatsCache();
-    return {
-      filename,
-      width: Number(outInfo.width || outW),
-      height: Number(outInfo.height || outH)
-    };
-  } catch {
-    return null;
-  }
-}
-async function importCivitaiImageForQuickGen(rawUrl) {
-  const {
-    parsed,
-    activeDomain,
-    targetImageId,
-    restItem,
-    trpcGenData,
-    sourceBaseModel,
-    rawPrompt,
-    negativePrompt,
-    aspectRatio,
-    loraCandidates,
-    baseCandidates
-  } = await fetchCivitaiImageMetadata(rawUrl);
-  const rawMediaType = String(restItem?.type || trpcGenData?.type || "").toLowerCase();
-  const sourceImageUrl = rawMediaType === "video" ? null : typeof restItem?.url === "string" && restItem.url.trim() || typeof trpcGenData?.url === "string" && trpcGenData.url.trim() || null;
-  const savedInspiration = await fetchAndSaveCivitaiInspirationImage(sourceImageUrl);
-  const resolvedAspectRatio = aspectRatio || (savedInspiration && savedInspiration.width > 0 && savedInspiration.height > 0 ? resolveClosestAspectRatio(savedInspiration.width, savedInspiration.height) : null);
-  const baseCandidate = baseCandidates[0] || null;
-  const { loras: installedLoras, bases: installedBases } = getVisibleInstalledModelBuckets();
-  let checkpointName = null;
-  let skippedCheckpoint = null;
-  if (baseCandidate) {
-    const matchedBase = findInstalledModelMatch(baseCandidate, installedBases);
-    if (matchedBase) {
-      checkpointName = matchedBase.filename;
-    } else if (baseCandidate.name) {
-      skippedCheckpoint = baseCandidate.name;
-    }
-  }
-  const matchedLoras = [];
-  const skippedLoras = [];
-  const addedFilenames = /* @__PURE__ */ new Set();
-  for (const cand of loraCandidates) {
-    const matched = findInstalledModelMatch(cand, installedLoras);
-    if (!matched) {
-      skippedLoras.push(cand.name);
-      continue;
-    }
-    const lowerFile = matched.filename.toLowerCase();
-    if (addedFilenames.has(lowerFile)) continue;
-    if (matchedLoras.length >= MAX_SYSTEM_LORAS) {
-      skippedLoras.push(matched.nickname || matched.name || matched.filename);
-      continue;
-    }
-    addedFilenames.add(lowerFile);
-    const strength = clampWeight(cand.weight, matched.default_model_strength ?? 1);
-    matchedLoras.push({
-      loraName: matched.filename,
-      modelStrength: strength,
-      clipStrength: strength,
-      triggerWord: matched.trigger_word || "",
-      nickname: matched.nickname || matched.name
-    });
-  }
-  const cleanedPrompt = stripLoraTagsFromPrompt(rawPrompt);
-  return {
-    sourceUrl: parsed.cleanUrl,
-    civitaiDomain: activeDomain,
-    imageId: targetImageId || parsed.id,
-    prompt: cleanedPrompt,
-    negativePrompt,
-    aspectRatio: resolvedAspectRatio,
-    checkpointName,
-    loras: matchedLoras,
-    skippedLoras,
-    skippedCheckpoint,
-    sourceBaseModel,
-    hasPromptMetadata: cleanedPrompt.length > 0,
-    inspirationFilename: savedInspiration?.filename ?? null
-  };
-}
-async function resolveCivitaiResourceCard(params) {
-  const headers = getCivitaiHeaders();
-  let detectedDomain = params.domain;
-  let targetVer = null;
-  if (params.versionId) {
-    const res = await fetchCivitaiJsonWithFallback(
-      `/api/v1/model-versions/${encodeURIComponent(params.versionId)}`,
-      headers,
-      detectedDomain,
-      9e3
-    );
-    if (res?.data) {
-      targetVer = res.data;
-      detectedDomain = res.domain;
-    }
-  } else if (params.hash) {
-    const res = await fetchCivitaiJsonWithFallback(
-      `/api/v1/model-versions/by-hash/${encodeURIComponent(params.hash)}`,
-      headers,
-      detectedDomain,
-      9e3
-    );
-    if (res?.data) {
-      targetVer = res.data;
-      detectedDomain = res.domain;
-    }
-  }
-  if (!targetVer) return null;
-  let parentModel = null;
-  const parentId = targetVer.modelId;
-  if (parentId) {
-    const parentRes = await fetchCivitaiParentModelWithDomain(
-      parentId,
-      headers,
-      detectedDomain
-    );
-    parentModel = parentRes.model;
-    if (parentRes.domain === "civitai.red") detectedDomain = "civitai.red";
-  }
-  let finalDomain = resolveCivitaiDomain(parentModel, targetVer, detectedDomain);
-  if (finalDomain === "civitai.com" && parentId) {
-    finalDomain = await probeCivitaiWebDomain(parentId, finalDomain);
-  }
-  const rawType = String(
-    parentModel?.type || targetVer?.model?.type || (params.preferredType === "lora" ? "LORA" : "Checkpoint")
-  );
-  const availableVersions = extractCivitaiVersions(
-    parentModel,
-    targetVer,
-    rawType,
-    finalDomain
-  );
-  const activeVersion = availableVersions.find((v) => v.versionId === String(targetVer.id)) || availableVersions[0];
-  if (!activeVersion) return null;
-  return buildCivitaiSearchResultCard({
-    parentModel,
-    targetVer,
-    availableVersions,
-    activeVersion,
-    fallbackDescription: "Resolved from Civitai Image URL"
-  });
-}
-async function resolveCivitaiImageModelsForDownloader(rawUrl, typeFilter) {
-  const {
-    activeDomain,
-    sourceBaseModel,
-    baseCandidates,
-    loraCandidates
-  } = await fetchCivitaiImageMetadata(rawUrl);
-  const imageIsExplicitNonKrea = Boolean(sourceBaseModel) && sourceBaseModel.toLowerCase() !== "other" && !isKrea2BaseModel(sourceBaseModel);
-  if (imageIsExplicitNonKrea) {
-    const err = new Error(
-      `Only Krea 2 images are supported (this image uses ${sourceBaseModel}).`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-  const resolvableTasks = [];
-  let unlinkedCount = 0;
-  for (const b of baseCandidates) {
-    if (b.versionId || b.hash) {
-      resolvableTasks.push({
-        kind: "checkpoint",
-        versionId: b.versionId,
-        hash: b.hash,
-        label: b.name || "Base Model"
-      });
-    } else if (b.name) {
-      unlinkedCount += 1;
-    }
-  }
-  for (const l of loraCandidates) {
-    if (l.versionId || l.hash) {
-      resolvableTasks.push({
-        kind: "lora",
-        versionId: l.versionId,
-        hash: l.hash,
-        label: l.name || "LoRA"
-      });
-    } else if (l.name) {
-      unlinkedCount += 1;
-    }
-  }
-  if (resolvableTasks.length === 0) {
-    const err = new Error(
-      isKrea2BaseModel(sourceBaseModel) ? "No linked downloadable Civitai models were found on this Krea 2 image." : "Only Krea 2 images are supported (no linked Krea 2 models found on this image)."
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-  const settled = await Promise.allSettled(
-    resolvableTasks.map(
-      (t) => resolveCivitaiResourceCard({
-        versionId: t.versionId,
-        hash: t.hash,
-        domain: activeDomain,
-        preferredType: t.kind
-      })
-    )
-  );
-  const seenCardIds = /* @__PURE__ */ new Set();
-  const kreaCards = [];
-  const nonKreaLabels = /* @__PURE__ */ new Set();
-  let failedLookups = 0;
-  for (const res of settled) {
-    if (res.status !== "fulfilled" || !res.value) {
-      failedLookups += 1;
-      continue;
-    }
-    const card = res.value;
-    const dedupeKey = `${card.provider}-${card.id}-${card.versionId || card.filename}`;
-    if (seenCardIds.has(dedupeKey)) continue;
-    seenCardIds.add(dedupeKey);
-    const cardBase = card.baseModel ? card.baseModel.trim() : "";
-    const isCardKrea = isKrea2BaseModel(cardBase) || (!cardBase || cardBase.toLowerCase() === "other") && isKrea2BaseModel(sourceBaseModel);
-    if (!isCardKrea) {
-      nonKreaLabels.add(cardBase || card.name);
-      continue;
-    }
-    kreaCards.push(card);
-  }
-  if (kreaCards.length === 0) {
-    const detectedList = Array.from(nonKreaLabels);
-    const err = new Error(
-      detectedList.length > 0 ? `Only Krea 2 images are supported (detected ${detectedList.join(", ")}).` : "Only Krea 2 images are supported \u2014 no Krea 2 models were found on this image."
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-  const filteredCards = kreaCards.filter((c) => {
-    if (!typeFilter) return true;
-    if (typeFilter === "lora") return c.modelType === "lora";
-    if (typeFilter === "checkpoint") {
-      return c.modelType === "checkpoint" || c.modelType === "diffusion";
-    }
-    return c.modelType === typeFilter;
-  });
-  const annotated = annotateInstalledSearchResults(filteredCards);
-  const noticeParts = [];
-  if (nonKreaLabels.size > 0) {
-    noticeParts.push(
-      `Only Krea 2 models shown \xB7 skipped non-Krea (${Array.from(nonKreaLabels).join(", ")})`
-    );
-  }
-  if (unlinkedCount > 0 || failedLookups > 0) {
-    const skippedTotal = unlinkedCount + failedLookups;
-    noticeParts.push(
-      `${skippedTotal} unlinked/unavailable resource${skippedTotal === 1 ? "" : "s"} omitted`
-    );
-  }
-  return {
-    items: annotated,
-    notice: noticeParts.length > 0 ? noticeParts.join(" \xB7 ") : null
-  };
-}
-var MAX_SYSTEM_LORAS, CIVITAI_INSPIRATION_MAX_PIXELS, CIVITAI_INSPIRATION_MAX_BYTES;
-var init_civitaiImageShareService = __esm({
-  "src/server/services/civitai/civitaiImageShareService.ts"() {
-    init_config();
-    init_civitaiHttpAndParse();
-    init_civitaiModelEnrichmentService();
-    init_settingsService();
-    init_storageStatsService();
-    init_utils();
-    MAX_SYSTEM_LORAS = 5;
-    CIVITAI_INSPIRATION_MAX_PIXELS = 1e6;
-    CIVITAI_INSPIRATION_MAX_BYTES = 25 * 1024 * 1024;
-  }
-});
-
-// src/server/services/modelSearchService.ts
-import path25 from "path";
-async function searchCivitaiModels(query, typeFilter) {
-  const trimmed = query.trim();
-  if (/^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(trimmed)) {
-    const resolved = await resolveDirectModelUrl(trimmed);
-    return [resolved];
-  }
-  const headers = getCivitaiHeaders();
-  if (/^[a-fA-F0-9]{10,64}$/.test(trimmed)) {
-    try {
-      const hashLookup = await fetchCivitaiJsonWithFallback(
-        `/api/v1/model-versions/by-hash/${encodeURIComponent(trimmed)}`,
-        headers,
-        "civitai.com",
-        9e3
-      );
-      if (hashLookup?.data) {
-        const ver = hashLookup.data;
-        let detectedDomain = hashLookup.domain;
-        let parentModel = null;
-        if (ver.modelId) {
-          const parentRes = await fetchCivitaiParentModelWithDomain(
-            ver.modelId,
-            headers,
-            detectedDomain
-          );
-          parentModel = parentRes.model;
-          if (parentRes.domain === "civitai.red") {
-            detectedDomain = "civitai.red";
-          }
-        }
-        const resolvedModelId = parentModel?.id || ver.modelId;
-        let finalDomain = resolveCivitaiDomain(parentModel, ver, detectedDomain);
-        if (finalDomain === "civitai.com" && resolvedModelId) {
-          finalDomain = await probeCivitaiWebDomain(resolvedModelId, finalDomain);
-        }
-        const rawType = String(parentModel?.type || ver.model?.type || "LORA");
-        const availableVersions = extractCivitaiVersions(
-          parentModel,
-          ver,
-          rawType,
-          finalDomain
-        );
-        const activeVersion = availableVersions.find((v) => v.versionId === String(ver.id)) || availableVersions[0];
-        if (activeVersion) {
-          const excerpt = activeVersion.civitaiDescription?.slice(0, 220) || `Matched exact model hash ${trimmed}`;
-          return annotateInstalledSearchResults([
-            {
-              provider: "civitai",
-              id: String(resolvedModelId || ver.id),
-              versionId: activeVersion.versionId,
-              civitaiUrl: activeVersion.civitaiUrl,
-              name: parentModel?.name || ver.model?.name || activeVersion.filename,
-              modelType: activeVersion.modelType,
-              suggestedSubfolder: activeVersion.suggestedSubfolder,
-              suggestedLoraCategory: activeVersion.suggestedLoraCategory ?? null,
-              subfolderHint: activeVersion.subfolderHint || null,
-              versionName: activeVersion.versionName,
-              baseModel: activeVersion.baseModel,
-              trainedWords: activeVersion.trainedWords,
-              recommendedWeight: activeVersion.recommendedWeight,
-              previewImageUrl: activeVersion.previewImageUrl,
-              previewImages: activeVersion.previewImages,
-              civitaiDescription: activeVersion.civitaiDescription,
-              filename: activeVersion.filename,
-              fileSize: activeVersion.fileSize,
-              sha256Hash: activeVersion.sha256Hash,
-              downloadUrl: activeVersion.downloadUrl,
-              creator: parentModel?.creator?.username || ver.model?.creator?.username || "Civitai Creator",
-              description: excerpt,
-              availableFiles: activeVersion.availableFiles,
-              totalRepoFilesCount: activeVersion.availableFiles.length,
-              availableVersions,
-              earlyAccessEndsAt: activeVersion.earlyAccessEndsAt,
-              isEarlyAccessActive: activeVersion.isEarlyAccessActive,
-              availability: activeVersion.availability,
-              earlyAccessConfig: activeVersion.earlyAccessConfig
-            }
-          ]);
-        }
-      }
-    } catch {
-    }
-  }
-  const params = new URLSearchParams();
-  params.set("limit", "12");
-  if (trimmed) params.set("query", trimmed);
-  if (typeFilter === "checkpoint") params.set("types", "Checkpoint");
-  else if (typeFilter === "lora") {
-    params.append("types", "LORA");
-    params.append("types", "LoCon");
-    params.append("types", "DoRA");
-  } else if (typeFilter === "controlnet") params.set("types", "Controlnet");
-  else if (typeFilter === "vae") params.set("types", "VAE");
-  else if (typeFilter === "upscaler") params.set("types", "Upscaler");
-  else if (typeFilter === "embedding") params.set("types", "TextualInversion");
-  const searchPath = `/api/v1/models?${params.toString()}`;
-  const searchRes = await fetchCivitaiJsonWithFallback(searchPath, headers, "civitai.com", 9e3);
-  if (!searchRes) {
-    throw new Error("Civitai API search failed on both civitai.com and civitai.red");
-  }
-  let items = Array.isArray(searchRes.data?.items) ? searchRes.data.items : [];
-  let searchDomain = searchRes.domain;
-  if (items.length === 0 && trimmed && searchDomain === "civitai.com") {
-    const redFallback = await fetchCivitaiJsonWithFallback(searchPath, headers, "civitai.red", 7e3);
-    if (redFallback?.data?.items?.length) {
-      items = redFallback.data.items;
-      searchDomain = "civitai.red";
-    }
-  }
-  const results = [];
-  for (const item of items) {
-    const latestVer = (item.modelVersions || [])[0];
-    if (!latestVer) continue;
-    const itemDomain = resolveCivitaiDomain(item, latestVer, searchDomain);
-    const rawType = String(item.type || "LORA");
-    const availableVersions = extractCivitaiVersions(item, latestVer, rawType, itemDomain);
-    const activeVersion = availableVersions[0];
-    if (!activeVersion) continue;
-    results.push({
-      provider: "civitai",
-      id: String(item.id),
-      versionId: activeVersion.versionId,
-      civitaiUrl: activeVersion.civitaiUrl,
-      name: item.name,
-      modelType: activeVersion.modelType,
-      suggestedSubfolder: activeVersion.suggestedSubfolder,
-      suggestedLoraCategory: activeVersion.suggestedLoraCategory ?? null,
-      subfolderHint: activeVersion.subfolderHint || null,
-      versionName: activeVersion.versionName,
-      baseModel: activeVersion.baseModel,
-      trainedWords: activeVersion.trainedWords,
-      recommendedWeight: activeVersion.recommendedWeight,
-      previewImageUrl: activeVersion.previewImageUrl,
-      previewImages: activeVersion.previewImages,
-      civitaiDescription: activeVersion.civitaiDescription,
-      filename: activeVersion.filename,
-      fileSize: activeVersion.fileSize,
-      sha256Hash: activeVersion.sha256Hash,
-      downloadUrl: activeVersion.downloadUrl,
-      creator: item.creator?.username || "Unknown",
-      description: activeVersion.civitaiDescription?.slice(0, 220) || String(item.description || "").replace(/<[^>]+>/g, "").slice(0, 220),
-      availableFiles: activeVersion.availableFiles,
-      totalRepoFilesCount: activeVersion.availableFiles.length,
-      availableVersions,
-      earlyAccessEndsAt: activeVersion.earlyAccessEndsAt,
-      isEarlyAccessActive: activeVersion.isEarlyAccessActive,
-      availability: activeVersion.availability,
-      earlyAccessConfig: activeVersion.earlyAccessConfig
-    });
-  }
-  return annotateInstalledSearchResults(results);
-}
-async function searchHuggingFaceModels(query, typeFilter) {
-  const trimmed = query.trim();
-  const directRepo = parseHuggingFaceRepoAndFile(trimmed);
-  if (directRepo && /^https?:\/\//i.test(trimmed)) {
-    const resolved = await resolveDirectModelUrl(trimmed);
-    return [resolved];
-  }
-  const headers = {};
-  if (appConfig.hfApiToken) {
-    headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
-  }
-  const results = [];
-  const seenRepos = /* @__PURE__ */ new Set();
-  if (directRepo) {
-    try {
-      const resolved = await resolveDirectModelUrl(directRepo.repoId);
-      results.push(resolved);
-      seenRepos.add(resolved.id.toLowerCase());
-    } catch {
-    }
-  }
-  const typeHint = typeFilter === "clip" ? "text_encoders clip safetensors" : typeFilter === "diffusion" ? "gguf diffusion safetensors" : typeFilter ? `${typeFilter} safetensors` : "safetensors comfyui";
-  const searchTerm = trimmed ? typeFilter === "clip" && !/clip|t5|encoder/i.test(trimmed) ? `${trimmed} clip` : trimmed : typeHint;
-  const url = new URL("https://huggingface.co/api/models");
-  url.searchParams.set("search", searchTerm);
-  url.searchParams.set("limit", "10");
-  url.searchParams.set("full", "true");
-  const res = await fetch(url.toString(), { headers });
-  if (!res.ok) {
-    throw new Error(`Hugging Face API returned HTTP ${res.status}`);
-  }
-  const items = await res.json();
-  for (const repo of items || []) {
-    const repoId = String(repo.id || "");
-    if (!repoId || seenRepos.has(repoId.toLowerCase())) continue;
-    const tags = Array.isArray(repo.tags) ? repo.tags : [];
-    const siblings = Array.isArray(repo.siblings) ? repo.siblings : [];
-    const availableFiles = [];
-    for (const s of siblings) {
-      const rfilename = String(s.rfilename || "");
-      const ext = path25.extname(rfilename).toLowerCase();
-      if (!DOWNLOAD_WEIGHT_EXTS.has(ext)) continue;
-      const inferred = inferSubfolderAndTypeFromPath(rfilename, tags);
-      const encodedPath = rfilename.split("/").map((seg) => encodeURIComponent(seg)).join("/");
-      availableFiles.push({
-        rfilename,
-        filename: path25.basename(rfilename),
-        fileSize: typeof s.size === "number" ? s.size : s.lfs?.size ?? null,
-        sha256Hash: s.lfs?.oid ? String(s.lfs.oid).toUpperCase() : null,
-        downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${encodedPath}`,
-        modelType: inferred.modelType,
-        suggestedSubfolder: inferred.suggestedSubfolder
-      });
-    }
-    if (availableFiles.length === 0) continue;
-    const matchingFile = typeFilter ? availableFiles.find(
-      (f) => f.modelType === typeFilter || typeFilter === "checkpoint" && f.modelType === "diffusion" || typeFilter === "diffusion" && f.modelType === "checkpoint"
-    ) : availableFiles.find(
-      (f) => f.modelType === "diffusion" || f.modelType === "checkpoint" || f.modelType === "lora"
-    ) || availableFiles[0];
-    if (typeFilter && !matchingFile) continue;
-    const primary = matchingFile || availableFiles[0];
-    const suggestedLoraCategory = primary.modelType === "lora" ? classifyLoraFromMetadata({
-      name: repoId,
-      filename: primary.filename,
-      tags
-    }) : null;
-    results.push({
-      provider: "huggingface",
-      id: repoId,
-      hfRepoId: repoId,
-      name: repoId,
-      modelType: primary.modelType,
-      suggestedSubfolder: primary.suggestedSubfolder,
-      suggestedLoraCategory,
-      versionName: "main",
-      filename: primary.filename,
-      fileSize: primary.fileSize,
-      sha256Hash: primary.sha256Hash,
-      downloadUrl: primary.downloadUrl,
-      creator: repoId.split("/")[0] || "HuggingFace",
-      description: `Hugging Face repository ${repoId} (${repo.downloads || 0} downloads \xB7 ${availableFiles.length} weight file${availableFiles.length === 1 ? "" : "s"})`,
-      availableFiles,
-      totalRepoFilesCount: availableFiles.length
-    });
-  }
-  return annotateInstalledSearchResults(results);
-}
-async function resolveDirectModelUrl(rawInput) {
-  const input = rawInput.trim();
-  if (!input) {
-    throw new Error("Please paste a URL or Hugging Face repository ID.");
-  }
-  const hfParsed = parseHuggingFaceRepoAndFile(input);
-  if (hfParsed) {
-    const repoData = await listHuggingFaceRepoFiles(hfParsed.repoId, hfParsed.branch);
-    if (repoData.files.length === 0) {
-      throw new Error(`No supported model weight files found in Hugging Face repo ${hfParsed.repoId}.`);
-    }
-    const matchedFile = (hfParsed.filePath ? repoData.files.find(
-      (f) => f.rfilename.toLowerCase() === hfParsed.filePath.toLowerCase() || f.filename.toLowerCase() === path25.basename(hfParsed.filePath).toLowerCase()
-    ) : null) || repoData.files[0];
-    const suggestedLoraCategory = matchedFile.modelType === "lora" ? classifyLoraFromMetadata({
-      name: repoData.repoId,
-      filename: matchedFile.filename,
-      tags: repoData.tags
-    }) : null;
-    return annotateInstalledSearchResults([
-      {
-        provider: "huggingface",
-        id: repoData.repoId,
-        hfRepoId: repoData.repoId,
-        name: repoData.repoId,
-        modelType: matchedFile.modelType,
-        suggestedSubfolder: matchedFile.suggestedSubfolder,
-        suggestedLoraCategory,
-        versionName: hfParsed.branch,
-        filename: matchedFile.filename,
-        fileSize: matchedFile.fileSize,
-        sha256Hash: matchedFile.sha256Hash,
-        downloadUrl: matchedFile.downloadUrl,
-        creator: repoData.repoId.split("/")[0] || "HuggingFace",
-        description: `Hugging Face repository ${repoData.repoId} (${repoData.files.length} weight file${repoData.files.length === 1 ? "" : "s"})`,
-        availableFiles: repoData.files,
-        totalRepoFilesCount: repoData.files.length
-      }
-    ])[0];
-  }
-  if (/^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(input)) {
-    const result = await resolveCivitaiModelUrl(input);
-    return annotateInstalledSearchResults([result])[0];
-  }
-  if (/^https?:\/\//i.test(input)) {
-    const parsedUrl = new URL(input);
-    const rawBasename = decodeURIComponent(path25.basename(parsedUrl.pathname)) || "downloaded_model.safetensors";
-    const cleanFilename = DOWNLOAD_WEIGHT_EXTS.has(path25.extname(rawBasename).toLowerCase()) ? rawBasename : `${rawBasename}.safetensors`;
-    const inferred = inferSubfolderAndTypeFromPath(parsedUrl.pathname);
-    const suggestedLoraCategory = inferred.modelType === "lora" ? classifyLoraFromMetadata({
-      name: cleanFilename,
-      filename: cleanFilename
-    }) : null;
-    return annotateInstalledSearchResults([
-      {
-        provider: "direct",
-        id: cleanFilename,
-        name: cleanFilename.replace(/\.(safetensors|gguf|ckpt|pt|pth|bin|sft)$/i, ""),
-        modelType: inferred.modelType,
-        suggestedSubfolder: inferred.suggestedSubfolder,
-        suggestedLoraCategory,
-        versionName: "Direct URL",
-        filename: cleanFilename,
-        fileSize: null,
-        sha256Hash: null,
-        downloadUrl: input,
-        creator: parsedUrl.hostname,
-        description: `Direct download from ${parsedUrl.hostname}`,
-        availableFiles: [
-          {
-            rfilename: cleanFilename,
-            filename: cleanFilename,
-            fileSize: null,
-            sha256Hash: null,
-            downloadUrl: input,
-            modelType: inferred.modelType,
-            suggestedSubfolder: inferred.suggestedSubfolder
-          }
-        ],
-        totalRepoFilesCount: 1
-      }
-    ])[0];
-  }
-  throw new Error(
-    "Unrecognized URL or repository format. Paste a Civitai URL, Hugging Face URL/repo (owner/repo), or direct model file link."
-  );
-}
-async function smartSearchModels(query, typeFilter) {
-  const trimmed = query.trim();
-  if (/^https?:\/\//i.test(trimmed)) {
-    const resolved = await resolveDirectModelUrl(trimmed);
-    return [resolved];
-  }
-  const hfRepo = parseHuggingFaceRepoAndFile(trimmed);
-  if (hfRepo) {
-    const resolved = await resolveDirectModelUrl(trimmed);
-    return [resolved];
-  }
-  if (/^[a-fA-F0-9]{10,64}$/.test(trimmed)) {
-    const civitaiHashMatches = await searchCivitaiModels(trimmed, typeFilter);
-    if (civitaiHashMatches.length > 0) {
-      return civitaiHashMatches;
-    }
-  }
-  const shouldQueryCivitai = typeFilter !== "clip";
-  const [civitaiRes, hfRes] = await Promise.allSettled([
-    shouldQueryCivitai ? searchCivitaiModels(trimmed, typeFilter) : Promise.resolve([]),
-    searchHuggingFaceModels(trimmed, typeFilter)
-  ]);
-  const combined = [];
-  if (civitaiRes.status === "fulfilled") {
-    combined.push(...civitaiRes.value);
-  }
-  if (hfRes.status === "fulfilled") {
-    combined.push(...hfRes.value);
-  }
-  if (combined.length === 0 && civitaiRes.status === "rejected" && hfRes.status === "rejected") {
-    throw new Error(
-      civitaiRes.reason?.message || hfRes.reason?.message || "External model search failed"
-    );
-  }
-  return combined;
-}
-async function smartSearchModelsWithNotice(query, typeFilter) {
-  const trimmed = query.trim();
-  if (parseCivitaiShareUrl(trimmed)) {
-    return resolveCivitaiImageModelsForDownloader(trimmed, typeFilter);
-  }
-  const items = await smartSearchModels(query, typeFilter);
-  return { items, notice: null };
-}
-var init_modelSearchService = __esm({
-  "src/server/services/modelSearchService.ts"() {
-    init_config();
-    init_modelDownloadPaths();
-    init_huggingFaceMetadataService();
-    init_civitaiHttpAndParse();
-    init_civitaiModelEnrichmentService();
-    init_civitaiImageShareService();
-    init_loraClassifierService();
-  }
-});
-
-// src/server/services/characterDownloadAutomationService.ts
-var characterDownloadAutomationService_exports = {};
-__export(characterDownloadAutomationService_exports, {
-  handleDownloadedCharacterLoraAutomation: () => handleDownloadedCharacterLoraAutomation,
-  processPendingLoraHeadshotTasks: () => processPendingLoraHeadshotTasks,
-  startLoraHeadshotWatcher: () => startLoraHeadshotWatcher
-});
-function createOrLinkCharacterForDownloadedLora(params) {
-  const cleanFilename = params.loraFilename.trim();
-  const fallbackStem = cleanFilename.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, "");
-  const cleanCharName = params.characterName.trim() || fallbackStem || "New Character";
-  const cleanTrigger = params.triggerWord.trim();
-  let charRow = db.prepare("SELECT id FROM characters WHERE LOWER(name) = LOWER(?) LIMIT 1").get(cleanCharName);
-  if (!charRow) {
-    const info = db.prepare(
-      `INSERT INTO characters (name, description, physical_description, notes)
-         VALUES (?, '', '', '')`
-    ).run(cleanCharName);
-    charRow = { id: Number(info.lastInsertRowid) };
-  }
-  const modelRow = db.prepare(
-    "SELECT id, sha256_hash, trigger_word FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1"
-  ).get(cleanFilename);
-  if (modelRow) {
-    db.prepare(
-      `UPDATE models
-       SET lora_category = 'character',
-           trigger_word = CASE
-             WHEN (? <> '' AND COALESCE(NULLIF(TRIM(trigger_word), ''), '') = '') THEN ?
-             ELSE trigger_word
-           END
-       WHERE id = ?`
-    ).run(cleanTrigger, cleanTrigger, modelRow.id);
-    invalidateInstalledModelsCache();
-  }
-  db.prepare(
-    `INSERT INTO character_loras
-      (character_id, model_id, lora_name, lora_hash, lora_category, appearance_label, trigger_word, notes)
-     VALUES (?, ?, ?, ?, 'character', 'Default', ?, '')
-     ON CONFLICT(character_id, lora_name) DO UPDATE SET
-       model_id = COALESCE(character_loras.model_id, excluded.model_id),
-       lora_category = 'character',
-       trigger_word = CASE
-         WHEN excluded.trigger_word <> '' THEN excluded.trigger_word
-         ELSE character_loras.trigger_word
-       END`
-  ).run(charRow.id, modelRow?.id ?? null, cleanFilename, modelRow?.sha256_hash ?? null, cleanTrigger);
-  runAssistedCharacterIdentificationForAll();
-  notifyImageIndexed();
-  return charRow.id;
-}
-async function resolveConfirmedComfyLoraPath(loraFilename) {
-  const modelRow = db.prepare(
-    "SELECT is_installed, comfyui_path FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1"
-  ).get(loraFilename);
-  if (!modelRow || modelRow.is_installed !== 1) {
-    return null;
-  }
-  const targetLower = loraFilename.trim().toLowerCase();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const res = await fetch(`${appConfig.comfyuiUrl}/object_info/LoraLoader`, {
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const list = data?.LoraLoader?.input?.required?.lora_name?.[0];
-    if (!Array.isArray(list)) return null;
-    for (const rawEntry of list) {
-      if (typeof rawEntry !== "string") continue;
-      const normalized = rawEntry.replace(/\\/g, "/").trim();
-      const base = (normalized.split("/").pop() || normalized).toLowerCase();
-      if (base === targetLower) {
-        return rawEntry;
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-function trackHeadshotGenerationItem(taskId, characterId, itemId, promptId, fallbackUpscaleMp, baseImageId) {
-  pollComfyPromptCompletion({
-    promptId,
-    characterId,
-    onSuccess: async ({ firstImageId, firstOutputSpec }) => {
-      if (fallbackUpscaleMp && fallbackUpscaleMp > 3 && firstOutputSpec) {
-        try {
-          const upscalePayload = compileUpscaleWorkflow({
-            imageFilename: firstOutputSpec.filename,
-            subfolder: firstOutputSpec.subfolder,
-            targetMegapixels: fallbackUpscaleMp
-          });
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8e3);
-          const upRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({
-              prompt: upscalePayload,
-              client_id: COUCHY_COMFY_CLIENT_ID
-            })
-          });
-          clearTimeout(timer);
-          if (upRes.ok) {
-            const upData = await upRes.json();
-            if (upData.prompt_id) {
-              db.prepare(
-                `UPDATE generation_items
-                 SET comfyui_prompt_id = ?, output_image_id = COALESCE(?, output_image_id)
-                 WHERE id = ?`
-              ).run(upData.prompt_id, firstImageId, itemId);
-              invalidateComfyQueueCache();
-              trackHeadshotGenerationItem(
-                taskId,
-                characterId,
-                itemId,
-                upData.prompt_id,
-                void 0,
-                firstImageId
-              );
-              return;
-            }
-          }
-        } catch {
-        }
-      }
-      if (baseImageId && firstImageId && baseImageId !== firstImageId) {
-        copyImageMetadataToDerivedImage(baseImageId, firstImageId);
-      }
-      const resolvedOutputImageId = firstImageId ?? baseImageId ?? null;
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'completed', output_image_id = COALESCE(?, output_image_id), completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(resolvedOutputImageId, itemId);
-      if (resolvedOutputImageId) {
-        const imgRow = db.prepare("SELECT content_hash FROM images WHERE id = ?").get(resolvedOutputImageId);
-        db.prepare(
-          `UPDATE characters
-           SET portrait_image_id = COALESCE(portrait_image_id, ?),
-               portrait_content_hash = COALESCE(portrait_content_hash, ?),
-               updated_at = datetime('now')
-           WHERE id = ?`
-        ).run(resolvedOutputImageId, imgRow?.content_hash || null, characterId);
-      }
-      db.prepare(
-        `UPDATE pending_lora_character_tasks
-         SET status = 'completed', error_message = NULL, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(taskId);
-      notifyImageIndexed();
-      logger.info(
-        "CharAutomation",
-        `Headshot completed for character #${characterId} -> image #${resolvedOutputImageId ?? "none"}`
-      );
-    },
-    onError: (errMsg) => {
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'failed', error_message = ?, completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(errMsg, itemId);
-      db.prepare(
-        `UPDATE pending_lora_character_tasks
-         SET status = 'failed', error_message = ?, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(errMsg, taskId);
-      recordComfyExecutionError({ promptId, message: errMsg });
-      notifyImageIndexed();
-    },
-    onTimeout: () => {
-      db.prepare(
-        `UPDATE pending_lora_character_tasks
-         SET status = 'failed', error_message = 'Timed out waiting for ComfyUI headshot completion.', updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(taskId);
-    }
-  });
-}
-async function dispatchHeadshotGeneration(task, comfyLoraPath) {
-  const wfRow = db.prepare("SELECT id FROM workflows WHERE is_default = 1 ORDER BY id ASC LIMIT 1").get() || db.prepare("SELECT id FROM workflows ORDER BY is_saved_library DESC, id ASC LIMIT 1").get();
-  if (!wfRow) {
-    throw new Error("No default workflow configured for automatic headshot generation.");
-  }
-  if (!task.character_id) {
-    throw new Error("Missing character ID for automatic headshot task.");
-  }
-  let wfDefaultMp = null;
-  let wfDefaultAr = null;
-  let wfDefaultCkpt = null;
-  try {
-    const wfDefaults = getWorkflowDefaults(wfRow.id);
-    wfDefaultMp = wfDefaults.defaultMegapixels ?? null;
-    wfDefaultAr = wfDefaults.defaultAspectRatio ?? null;
-    wfDefaultCkpt = wfDefaults.defaultCheckpoint ?? null;
-  } catch {
-  }
-  const resolvedAr = normalizeResolutionSelectorRatio(wfDefaultAr || void 0);
-  const resolvedMp = Math.max(0.5, Math.min(10, wfDefaultMp ?? 3));
-  const { width, height } = computeDimensionsFromMegapixels(resolvedAr, resolvedMp);
-  const cleanTrigger = (task.trigger_word || "").trim();
-  const promptLead = cleanTrigger || task.character_name.trim();
-  const positivePrompt = promptLead ? `${promptLead} headshot smiling on neutral background.` : "headshot smiling on neutral background.";
-  const loraWeight = typeof task.recommended_weight === "number" && Number.isFinite(task.recommended_weight) ? Math.max(-10, Math.min(10, task.recommended_weight)) : 1;
-  const batchInfo = db.prepare(
-    `INSERT INTO generation_batches
-        (character_id, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json)
-       VALUES (?, ?, 'Auto Headshot', 'single', 1, ?, ?, ?, ?, ?, 1, ?)`
-  ).run(
-    task.character_id,
-    wfRow.id,
-    resolvedAr,
-    resolvedMp,
-    width,
-    height,
-    wfDefaultCkpt,
-    JSON.stringify([comfyLoraPath])
-  );
-  const batchId = Number(batchInfo.lastInsertRowid);
-  const seed = String(Math.floor(Math.random() * 1e15) + 1);
-  const itemInfo = db.prepare(
-    `INSERT INTO generation_items (batch_id, item_index, prompt, negative_prompt, seed, status)
-       VALUES (?, 1, ?, '', ?, 'pending')`
-  ).run(batchId, positivePrompt, seed);
-  const itemId = Number(itemInfo.lastInsertRowid);
-  const apiPayload = compileWorkflowForGeneration({
-    workflowId: wfRow.id,
-    positivePrompt,
-    triggerWord: "",
-    negativePrompt: "",
-    seed,
-    aspectRatio: resolvedAr,
-    megapixels: resolvedMp,
-    width,
-    height,
-    loras: [
-      {
-        loraName: comfyLoraPath,
-        modelStrength: loraWeight,
-        clipStrength: loraWeight,
-        triggerWord: cleanTrigger
-      }
-    ],
-    checkpointName: wfDefaultCkpt || void 0
-  });
-  const hasInlineUpscale = Boolean(findInlineUpscaleNodes(apiPayload));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8e3);
-  const comfyRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    signal: controller.signal,
-    body: JSON.stringify({
-      prompt: apiPayload,
-      client_id: COUCHY_COMFY_CLIENT_ID
-    })
-  });
-  clearTimeout(timer);
-  if (!comfyRes.ok) {
-    const errText = await comfyRes.text();
-    db.prepare(
-      `UPDATE generation_items
-       SET status = 'failed', error_message = ?, completed_at = datetime('now')
-       WHERE id = ?`
-    ).run(`ComfyUI HTTP ${comfyRes.status}: ${errText}`, itemId);
-    throw new Error(`ComfyUI HTTP ${comfyRes.status}: ${errText}`);
-  }
-  const data = await comfyRes.json();
-  const promptId = data.prompt_id || `prompt-${Date.now()}-${itemId}`;
-  db.prepare(
-    `UPDATE generation_items SET comfyui_prompt_id = ?, status = 'submitted' WHERE id = ?`
-  ).run(promptId, itemId);
-  db.prepare(
-    `UPDATE pending_lora_character_tasks
-     SET status = 'submitted', generation_item_id = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(itemId, task.id);
-  invalidateComfyQueueCache();
-  trackHeadshotGenerationItem(
-    task.id,
-    task.character_id,
-    itemId,
-    promptId,
-    resolvedMp > 3 && !hasInlineUpscale ? resolvedMp : void 0
-  );
-  logger.info(
-    "CharAutomation",
-    `Submitted auto-headshot for "${task.character_name}" (${promptId}) using LoRA "${comfyLoraPath}"`
-  );
-}
-async function processPendingLoraHeadshotTasks() {
-  if (isProcessingTasks) return;
-  const awaitingCount = db.prepare(
-    `SELECT COUNT(*) AS c FROM pending_lora_character_tasks WHERE status = 'awaiting_comfy'`
-  ).get().c;
-  if (awaitingCount === 0) return;
-  isProcessingTasks = true;
-  try {
-    await syncModelInventory();
-    const awaiting = db.prepare(
-      `SELECT * FROM pending_lora_character_tasks
-         WHERE status = 'awaiting_comfy'
-         ORDER BY id ASC`
-    ).all();
-    for (const task of awaiting) {
-      const comfyLoraPath = await resolveConfirmedComfyLoraPath(task.lora_filename);
-      if (!comfyLoraPath) continue;
-      const claim = db.prepare(
-        `UPDATE pending_lora_character_tasks
-           SET status = 'submitting', updated_at = datetime('now')
-           WHERE id = ? AND status = 'awaiting_comfy'`
-      ).run(task.id);
-      if (claim.changes !== 1) continue;
-      try {
-        await dispatchHeadshotGeneration(task, comfyLoraPath);
-      } catch (err) {
-        const msg = err?.message || "Failed to submit headshot generation";
-        db.prepare(
-          `UPDATE pending_lora_character_tasks
-           SET status = 'failed', error_message = ?, updated_at = datetime('now')
-           WHERE id = ?`
-        ).run(msg, task.id);
-        logger.warn("CharAutomation", `Headshot dispatch failed for task #${task.id}: ${msg}`);
-      }
-    }
-  } catch (err) {
-    logger.warn("CharAutomation", "Pending headshot watcher tick failed", err);
-  } finally {
-    isProcessingTasks = false;
-  }
-}
-async function handleDownloadedCharacterLoraAutomation(params) {
-  const auto = params.automation;
-  if (!auto?.addCharacter) return;
-  const characterId = createOrLinkCharacterForDownloadedLora({
-    loraFilename: params.loraFilename,
-    characterName: auto.characterName,
-    triggerWord: auto.triggerWord || ""
-  });
-  logger.info(
-    "CharAutomation",
-    `Created/linked character #${characterId} ("${auto.characterName}") for downloaded LoRA "${params.loraFilename}"`
-  );
-  if (!auto.generateHeadshot) return;
-  const validJobId = params.downloadJobId > 0 ? db.prepare("SELECT id FROM download_jobs WHERE id = ?").get(params.downloadJobId)?.id ?? null : null;
-  db.prepare(
-    `INSERT INTO pending_lora_character_tasks
-      (download_job_id, lora_filename, character_name, trigger_word, recommended_weight, generate_headshot, character_id, status)
-     VALUES (?, ?, ?, ?, ?, 1, ?, 'awaiting_comfy')`
-  ).run(
-    validJobId,
-    params.loraFilename,
-    auto.characterName.trim() || params.loraFilename,
-    (auto.triggerWord || "").trim(),
-    params.recommendedWeight ?? null,
-    characterId
-  );
-  await processPendingLoraHeadshotTasks();
-}
-function startLoraHeadshotWatcher() {
-  if (watcherTimer) return watcherTimer;
-  db.prepare(
-    `UPDATE pending_lora_character_tasks
-     SET status = 'awaiting_comfy', updated_at = datetime('now')
-     WHERE status = 'submitting'`
-  ).run();
-  setTimeout(() => {
-    processPendingLoraHeadshotTasks().catch(() => {
-    });
-  }, 5e3);
-  watcherTimer = setInterval(() => {
-    processPendingLoraHeadshotTasks().catch(() => {
-    });
-  }, WATCHER_INTERVAL_MS);
-  return watcherTimer;
-}
-var WATCHER_INTERVAL_MS, watcherTimer, isProcessingTasks;
-var init_characterDownloadAutomationService = __esm({
-  "src/server/services/characterDownloadAutomationService.ts"() {
-    init_db();
-    init_config();
-    init_logger();
-    init_modelInventoryService();
-    init_characterService();
-    init_scannerService();
-    init_civitaiModelEnrichmentService();
-    init_comfyuiLiveMonitor();
-    init_comfyuiService();
-    init_workflowCompilerService();
-    init_types();
-    WATCHER_INTERVAL_MS = 15e3;
-    watcherTimer = null;
-    isProcessingTasks = false;
-  }
-});
-
-// src/shared/pillSettings.ts
-function normalizePillTypeSettings(raw) {
-  const input = raw && typeof raw === "object" ? raw : {};
-  const result = {
-    character: { ...DEFAULT_PILL_TYPE_SETTINGS.character },
-    baseModel: { ...DEFAULT_PILL_TYPE_SETTINGS.baseModel },
-    lora: { ...DEFAULT_PILL_TYPE_SETTINGS.lora },
-    loraCategoryColors: {}
-  };
-  for (const entity of ENTITY_KEYS) {
-    const entry = input[entity];
-    if (entry && typeof entry === "object") {
-      if (typeof entry.color === "string" && VALID_COLOR_SET.has(entry.color)) {
-        result[entity].color = entry.color;
-      }
-      if (typeof entry.insertMentionName === "boolean") {
-        result[entity].insertMentionName = entry.insertMentionName;
-      }
-    }
-  }
-  if (input.loraCategoryColors && typeof input.loraCategoryColors === "object") {
-    const normalizedCategories = {};
-    for (const [catKey, colorVal] of Object.entries(input.loraCategoryColors)) {
-      if (VALID_CUSTOM_CATEGORY_SET.has(catKey) && typeof colorVal === "string" && VALID_COLOR_SET.has(colorVal)) {
-        normalizedCategories[catKey] = colorVal;
-      }
-    }
-    result.loraCategoryColors = normalizedCategories;
-  }
-  return result;
-}
-function normalizePresetPillColor(color) {
-  if (color && VALID_PRESET_COLOR_SET.has(color)) {
-    return color;
-  }
-  return "fuchsia";
-}
-var DEFAULT_PILL_TYPE_SETTINGS, CUSTOMIZABLE_LORA_CATEGORIES, LORA_CATEGORY_OPTIONS, VALID_LORA_CATEGORIES, PILL_COLOR_OPTIONS, VALID_COLOR_SET, ENTITY_KEYS, VALID_CUSTOM_CATEGORY_SET, PRESET_PILL_COLOR_OPTIONS, VALID_PRESET_COLOR_SET;
-var init_pillSettings = __esm({
-  "src/shared/pillSettings.ts"() {
-    DEFAULT_PILL_TYPE_SETTINGS = {
-      character: { color: "indigo", insertMentionName: false },
-      baseModel: { color: "emerald", insertMentionName: false },
-      lora: { color: "amber", insertMentionName: false },
-      loraCategoryColors: {}
-    };
-    CUSTOMIZABLE_LORA_CATEGORIES = [
-      { key: "style", label: "Style" },
-      { key: "clothing", label: "Clothing" },
-      { key: "pose", label: "Pose" },
-      { key: "concept", label: "Concept" },
-      { key: "object", label: "Object" },
-      { key: "other", label: "Other" },
-      { key: "unclassified", label: "Unclassified" }
-    ];
-    LORA_CATEGORY_OPTIONS = [
-      { value: "unclassified", label: "Unclassified" },
-      { value: "character", label: "Character" },
-      { value: "style", label: "Style" },
-      { value: "clothing", label: "Clothing / Outfit" },
-      { value: "pose", label: "Pose" },
-      { value: "concept", label: "Concept" },
-      { value: "object", label: "Object" },
-      { value: "other", label: "Other" }
-    ];
-    VALID_LORA_CATEGORIES = new Set(
-      LORA_CATEGORY_OPTIONS.map((opt) => opt.value)
-    );
-    PILL_COLOR_OPTIONS = [
-      "indigo",
-      "emerald",
-      "amber",
-      "sky",
-      "rose",
-      "violet",
-      "teal",
-      "zinc"
-    ];
-    VALID_COLOR_SET = new Set(PILL_COLOR_OPTIONS);
-    ENTITY_KEYS = ["character", "baseModel", "lora"];
-    VALID_CUSTOM_CATEGORY_SET = new Set(
-      CUSTOMIZABLE_LORA_CATEGORIES.map((c) => c.key)
-    );
-    PRESET_PILL_COLOR_OPTIONS = [
-      "fuchsia",
-      "cyan",
-      "orange",
-      "lime",
-      "pink",
-      "purple"
-    ];
-    VALID_PRESET_COLOR_SET = new Set(PRESET_PILL_COLOR_OPTIONS);
-  }
-});
-
-// src/server/services/modelDownloadPostProcess.ts
-import path26 from "path";
-async function finalizeCompletedModelDownload(jobId, params, bytesDownloaded, actualHash, hashVerified) {
-  db.prepare(
-    `UPDATE download_jobs
-     SET status = 'completed', bytes_downloaded = ?, actual_hash = ?,
-         hash_verified = ?, error_message = NULL, completed_at = datetime('now')
-     WHERE id = ?`
-  ).run(bytesDownloaded, actualHash, hashVerified ? 1 : 0, jobId);
-  const resolvedDest = path26.resolve(params.destinationPath);
-  const resolvedComfyModels = path26.resolve(appConfig.comfyuiModelsDir || "");
-  const downloadedDirectlyIntoComfy = Boolean(
-    resolvedComfyModels && (resolvedDest === resolvedComfyModels || resolvedDest.startsWith(resolvedComfyModels + path26.sep))
-  );
-  let resolvedLoraCategory = "unclassified";
-  if (params.effectiveModelType === "lora") {
-    const requestedCat = params.loraCategory && VALID_LORA_CATEGORIES.has(params.loraCategory) ? params.loraCategory : "unclassified";
-    resolvedLoraCategory = requestedCat !== "unclassified" ? requestedCat : classifySafetensorsHeaderOnDisk(params.destinationPath, {
-      name: params.modelName,
-      filename: params.safeFilename,
-      trainedWords: params.civitaiMeta?.trainedWords || [],
-      description: params.civitaiMeta?.civitaiDescription || null,
-      baseModel: params.civitaiMeta?.baseModel || null
-    });
-  }
-  db.prepare(
-    `INSERT INTO models
-      (name, filename, model_type, lora_category, file_path, file_size, sha256_hash, autov2_hash, is_installed, source_type, download_url, hf_repo_id, download_file_path, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'filesystem', ?, ?, ?, datetime('now'))
-     ON CONFLICT(filename) DO UPDATE SET
-       model_type = excluded.model_type,
-       lora_category = CASE
-         WHEN excluded.lora_category <> 'unclassified' THEN excluded.lora_category
-         ELSE models.lora_category
-       END,
-       file_path = excluded.file_path,
-       file_size = excluded.file_size,
-       sha256_hash = excluded.sha256_hash,
-       autov2_hash = excluded.autov2_hash,
-       is_installed = excluded.is_installed,
-       download_url = excluded.download_url,
-       hf_repo_id = COALESCE(excluded.hf_repo_id, models.hf_repo_id),
-       download_file_path = excluded.download_file_path,
-       last_seen_at = datetime('now')`
-  ).run(
-    params.modelName,
-    params.safeFilename,
-    params.effectiveModelType,
-    resolvedLoraCategory,
-    params.destinationPath,
-    bytesDownloaded,
-    actualHash.toLowerCase(),
-    actualHash.slice(0, 10).toLowerCase(),
-    downloadedDirectlyIntoComfy ? 1 : 0,
-    params.sourceUrl,
-    params.hfRepoId || null,
-    downloadedDirectlyIntoComfy ? null : params.destinationPath
-  );
-  invalidateInstalledModelsCache();
-  invalidateStorageUsageStatsCache();
-  const savedRow = db.prepare("SELECT id FROM models WHERE LOWER(filename) = LOWER(?)").get(params.safeFilename);
-  if (savedRow && params.provider === "civitai") {
-    try {
-      if (params.civitaiMeta) {
-        const meta = {
-          civitaiId: params.civitaiMeta.civitaiId ?? null,
-          civitaiVersionId: params.civitaiMeta.civitaiVersionId ?? null,
-          civitaiUrl: params.civitaiMeta.civitaiUrl ?? null,
-          baseModel: params.civitaiMeta.baseModel ?? null,
-          trainedWords: Array.isArray(params.civitaiMeta.trainedWords) ? params.civitaiMeta.trainedWords : [],
-          recommendedWeight: params.civitaiMeta.recommendedWeight ?? null,
-          civitaiDescription: params.civitaiMeta.civitaiDescription ?? null,
-          previewImages: Array.isArray(params.civitaiMeta.previewImages) ? params.civitaiMeta.previewImages : []
-        };
-        const cacheKey = `m${savedRow.id}_${meta.civitaiVersionId || actualHash.slice(0, 10).toLowerCase()}`;
-        const cachedPreviews = await cacheModelPreviewImages(cacheKey, meta.previewImages);
-        applyCivitaiEnrichmentToModel(savedRow.id, meta, cachedPreviews);
-      } else {
-        await fetchAndEnrichModelFromCivitai(savedRow.id);
-      }
-    } catch {
-    }
-  }
-  await syncModelInventory();
-  if (params.effectiveModelType === "lora" && params.mentionAutomation && (params.mentionAutomation.mentionEnabled || params.mentionAutomation.nickname.trim())) {
-    const cleanNick = params.mentionAutomation.nickname.trim().replace(/^@+/, "").toLowerCase();
-    try {
-      updateLoraMentionConfig({
-        loraName: params.safeFilename,
-        mentionEnabled: params.mentionAutomation.mentionEnabled,
-        ...cleanNick ? { nickname: cleanNick } : {}
-      });
-    } catch (err) {
-      console.warn(
-        `[Download] Failed to apply @mention config for ${params.safeFilename}:`,
-        err
-      );
-    }
-  }
-  if (params.effectiveModelType === "lora" && resolvedLoraCategory === "character" && params.characterAutomation?.addCharacter) {
-    await handleDownloadedCharacterLoraAutomation({
-      downloadJobId: jobId,
-      loraFilename: params.safeFilename,
-      recommendedWeight: params.civitaiMeta?.recommendedWeight ?? null,
-      automation: params.characterAutomation
-    }).catch(() => {
-    });
-  }
-}
-var init_modelDownloadPostProcess = __esm({
-  "src/server/services/modelDownloadPostProcess.ts"() {
-    init_db();
-    init_config();
-    init_modelInventoryService();
-    init_civitaiModelEnrichmentService();
-    init_storageStatsService();
-    init_loraClassifierService();
-    init_characterDownloadAutomationService();
-    init_pillSettings();
-  }
-});
-
-// src/server/services/modelDownloadExecutor.ts
-import fs27 from "fs";
-import path27 from "path";
-import crypto9 from "crypto";
-import { Readable as Readable3 } from "stream";
-function markDownloadJobPending(jobId) {
-  if (Number.isFinite(jobId) && jobId > 0) {
-    executingDownloadJobIds.add(jobId);
-  }
-}
-function clearDownloadJobPending(jobId) {
-  executingDownloadJobIds.delete(jobId);
-}
-function isDownloadJobActive(jobId) {
-  return activeDownloadControllers.has(jobId) || executingDownloadJobIds.has(jobId);
-}
-function abortActiveDownloadStream(jobId) {
-  cancelledDownloadJobIds.add(jobId);
-  executingDownloadJobIds.delete(jobId);
-  const controller = activeDownloadControllers.get(jobId);
-  if (controller) {
-    controller.abort();
-    activeDownloadControllers.delete(jobId);
-    return true;
-  }
-  return false;
-}
-function abortAllActiveDownloadStreams() {
-  let count = 0;
-  for (const [jobId, controller] of activeDownloadControllers.entries()) {
-    cancelledDownloadJobIds.add(jobId);
-    controller.abort();
-    activeDownloadControllers.delete(jobId);
-    count += 1;
-  }
-  return count;
-}
-async function probeCivitaiEarlyAccessOnAuthError(jobId, params) {
-  try {
-    const urlVerMatch = params.sourceUrl.match(/\/api\/download\/models\/(\d+)/i);
-    const versionId = params.civitaiMeta?.civitaiVersionId || (urlVerMatch ? urlVerMatch[1] : null);
-    if (!versionId) return null;
-    const preferredDomain = /civitai\.red/i.test(params.sourceUrl) ? "civitai.red" : "civitai.com";
-    const verRes = await fetchCivitaiJsonWithFallback(
-      `/api/v1/model-versions/${encodeURIComponent(String(versionId))}`,
-      getCivitaiHeaders(),
-      preferredDomain,
-      6e3,
-      { bypassCache: true }
-    );
-    if (!verRes?.data) return null;
-    const ea = extractCivitaiEarlyAccessInfo(verRes.data);
-    if (!ea.earlyAccessEndsAt || Date.parse(ea.earlyAccessEndsAt) <= Date.now()) {
-      return null;
-    }
-    const row = db.prepare("SELECT payload_json FROM download_jobs WHERE id = ?").get(jobId);
-    if (row) {
-      let existingPayload = {};
-      try {
-        existingPayload = row.payload_json ? JSON.parse(row.payload_json) : {};
-      } catch {
-        existingPayload = {};
-      }
-      existingPayload.earlyAccessEndsAt = ea.earlyAccessEndsAt;
-      db.prepare("UPDATE download_jobs SET payload_json = ? WHERE id = ?").run(
-        JSON.stringify(existingPayload),
-        jobId
-      );
-    }
-    return ea.earlyAccessEndsAt;
-  } catch {
-    return null;
-  }
-}
-async function executeDownloadJob(jobId, params) {
-  if (activeDownloadControllers.has(jobId)) {
-    return;
-  }
-  const partPath = `${params.destinationPath}.part.${jobId}`;
-  cancelledDownloadJobIds.delete(jobId);
-  executingDownloadJobIds.add(jobId);
-  const abortController = new AbortController();
-  activeDownloadControllers.set(jobId, abortController);
-  let fileStream = null;
-  try {
-    fs27.mkdirSync(path27.dirname(params.destinationPath), { recursive: true });
-    const headers = {};
-    if (params.provider === "civitai" && appConfig.civitaiApiKey) {
-      headers.Authorization = `Bearer ${appConfig.civitaiApiKey}`;
-    } else if (params.provider === "huggingface" && appConfig.hfApiToken) {
-      headers.Authorization = `Bearer ${appConfig.hfApiToken}`;
-    }
-    let res = await fetch(params.sourceUrl, { headers, signal: abortController.signal });
-    if ((!res.ok || !res.body) && /^https?:\/\/(www\.)?civitai\.(com|red)\//i.test(params.sourceUrl)) {
-      const altDomain = /civitai\.red/i.test(params.sourceUrl) ? "civitai.com" : "civitai.red";
-      const altUrl = rewriteCivitaiDownloadUrl(params.sourceUrl, altDomain);
-      const retryRes = await fetch(altUrl, { headers, signal: abortController.signal });
-      if (retryRes.ok && retryRes.body) {
-        res = retryRes;
-      }
-    }
-    if (!res.ok || !res.body) {
-      if ((res.status === 401 || res.status === 403) && params.provider === "civitai") {
-        const discoveredEndsAt = await probeCivitaiEarlyAccessOnAuthError(jobId, params);
-        const unlockHint = discoveredEndsAt ? `Early Access active until ${new Date(discoveredEndsAt).toLocaleString()} \u2014 click Schedule After Unlock below to queue it automatically.` : "Early Access or Creator permission required \u2014 check CIVITAI_API_KEY or wait until early access ends";
-        const authErr = new Error(`Civitai returned HTTP ${res.status} (${unlockHint})`);
-        authErr.httpStatus = res.status;
-        throw authErr;
-      }
-      throw new Error(`Download failed with HTTP ${res.status}`);
-    }
-    const totalBytes = Number(res.headers.get("content-length") || 0);
-    db.prepare("UPDATE download_jobs SET total_bytes = ? WHERE id = ?").run(totalBytes, jobId);
-    const hash = crypto9.createHash("sha256");
-    fileStream = fs27.createWriteStream(partPath);
-    let bytesDownloaded = 0;
-    let lastUpdate = Date.now();
-    const nodeReadable = Readable3.fromWeb(res.body);
-    for await (const chunk of nodeReadable) {
-      if (abortController.signal.aborted || cancelledDownloadJobIds.has(jobId)) {
-        nodeReadable.destroy();
-        throw new Error("Download cancelled by user.");
-      }
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      hash.update(buf);
-      fileStream.write(buf);
-      bytesDownloaded += buf.length;
-      if (Date.now() - lastUpdate > 400) {
-        db.prepare("UPDATE download_jobs SET bytes_downloaded = ? WHERE id = ?").run(
-          bytesDownloaded,
-          jobId
-        );
-        lastUpdate = Date.now();
-      }
-    }
-    await new Promise((resolve, reject) => {
-      fileStream.end((err) => err ? reject(err) : resolve());
-    });
-    fileStream = null;
-    if (abortController.signal.aborted || cancelledDownloadJobIds.has(jobId)) {
-      throw new Error("Download cancelled by user.");
-    }
-    const actualHash = hash.digest("hex").toUpperCase();
-    const expected = params.expectedHash ? params.expectedHash.trim().toUpperCase() : null;
-    const hashVerified = expected ? actualHash === expected || actualHash.startsWith(expected) : true;
-    if (expected && !hashVerified) {
-      fs27.unlinkSync(partPath);
-      throw new Error(`Hash mismatch: expected ${expected}, got ${actualHash}`);
-    }
-    fs27.renameSync(partPath, params.destinationPath);
-    await finalizeCompletedModelDownload(jobId, params, bytesDownloaded, actualHash, hashVerified);
-  } catch (err) {
-    if (fileStream) {
-      try {
-        fileStream.destroy();
-      } catch {
-      }
-    }
-    if (fs27.existsSync(partPath)) {
-      try {
-        fs27.unlinkSync(partPath);
-      } catch {
-      }
-    }
-    const wasCancelled = cancelledDownloadJobIds.has(jobId) || abortController.signal.aborted || err?.name === "AbortError";
-    if (wasCancelled) {
-      db.prepare(`DELETE FROM download_jobs WHERE id = ? AND status IN ('downloading', 'queued')`).run(
-        jobId
-      );
-      return;
-    }
-    if (params.deferAuthErrorToCaller && (err?.httpStatus === 401 || err?.httpStatus === 403)) {
-      throw err;
-    }
-    db.prepare(
-      `UPDATE download_jobs
-       SET status = 'failed', error_message = ?, completed_at = datetime('now')
-       WHERE id = ?`
-    ).run(err?.message || "Download error", jobId);
-  } finally {
-    activeDownloadControllers.delete(jobId);
-    executingDownloadJobIds.delete(jobId);
-    cancelledDownloadJobIds.delete(jobId);
-  }
-}
-var activeDownloadControllers, executingDownloadJobIds, cancelledDownloadJobIds;
-var init_modelDownloadExecutor = __esm({
-  "src/server/services/modelDownloadExecutor.ts"() {
-    init_db();
-    init_config();
-    init_civitaiHttpAndParse();
-    init_modelDownloadPostProcess();
-    activeDownloadControllers = /* @__PURE__ */ new Map();
-    executingDownloadJobIds = /* @__PURE__ */ new Set();
-    cancelledDownloadJobIds = /* @__PURE__ */ new Set();
-  }
-});
-
-// src/server/services/modelDownloadConfirmationService.ts
-import fs28 from "fs";
-import path28 from "path";
-async function startConfirmedModelDownload(params) {
-  const safeFilename = path28.basename(params.filename.trim());
-  if (!safeFilename || safeFilename.startsWith(".")) {
-    throw new Error("Invalid destination filename.");
-  }
-  const defaultFolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[params.modelType] || "checkpoints";
-  const safeSubfolder = (params.subfolder || defaultFolder).replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase();
-  const effectiveModelType = SUBFOLDER_TO_MODEL_TYPE[safeSubfolder] || params.modelType;
-  const targetDir = path28.join(appConfig.downloadsDir, safeSubfolder);
-  const resolvedRoot = path28.resolve(appConfig.downloadsDir);
-  const resolvedTargetDir = path28.resolve(targetDir);
-  if (!resolvedTargetDir.startsWith(resolvedRoot)) {
-    throw new Error("Destination directory validation failed.");
-  }
-  fs28.mkdirSync(resolvedTargetDir, { recursive: true });
-  const destinationPath = path28.join(resolvedTargetDir, safeFilename);
-  if (fs28.existsSync(destinationPath) && !params.allowOverwrite) {
-    throw new Error(
-      `File "${safeFilename}" already exists in ${resolvedTargetDir}. Confirm overwrite explicitly to replace it.`
-    );
-  }
-  let scheduledIso = null;
-  if (params.scheduledFor && String(params.scheduledFor).trim()) {
-    const parsedMs = Date.parse(String(params.scheduledFor).trim());
-    if (!Number.isFinite(parsedMs)) {
-      throw new Error("Invalid scheduledFor timestamp.");
-    }
-    if (parsedMs > Date.now() + 5e3) {
-      scheduledIso = new Date(parsedMs).toISOString();
-    }
-  }
-  const normalizedLoraCategory = effectiveModelType === "lora" && params.loraCategory && VALID_LORA_CATEGORIES.has(params.loraCategory) ? params.loraCategory : null;
-  const normalizedCharacterAutomation = effectiveModelType === "lora" && normalizedLoraCategory === "character" && params.characterAutomation?.addCharacter ? {
-    addCharacter: true,
-    generateHeadshot: Boolean(params.characterAutomation.generateHeadshot),
-    characterName: String(params.characterAutomation.characterName || "").trim(),
-    triggerWord: String(params.characterAutomation.triggerWord || "").trim()
-  } : null;
-  const cleanMentionNick = effectiveModelType === "lora" && params.mentionAutomation?.nickname ? String(params.mentionAutomation.nickname).trim().replace(/^@+/, "").toLowerCase() : "";
-  const wantMentionEnabled = Boolean(
-    effectiveModelType === "lora" && params.mentionAutomation?.mentionEnabled
-  );
-  if (cleanMentionNick) {
-    const existingNick = db.prepare(`SELECT filename FROM models WHERE LOWER(nickname) = ? AND LOWER(filename) != LOWER(?)`).get(cleanMentionNick, safeFilename);
-    if (existingNick) {
-      throw new Error(
-        `Mention tag "@${cleanMentionNick}" is already assigned to ${existingNick.filename}.`
-      );
-    }
-  }
-  const normalizedMentionAutomation = wantMentionEnabled || cleanMentionNick ? {
-    mentionEnabled: wantMentionEnabled,
-    nickname: cleanMentionNick
-  } : null;
-  const payloadJson = JSON.stringify({
-    subfolder: safeSubfolder,
-    allowOverwrite: Boolean(params.allowOverwrite),
-    hfRepoId: params.hfRepoId || null,
-    civitaiMeta: params.civitaiMeta || null,
-    loraCategory: normalizedLoraCategory,
-    characterAutomation: normalizedCharacterAutomation,
-    mentionAutomation: normalizedMentionAutomation,
-    retryCount: 0
-  });
-  const initialStatus = scheduledIso ? "scheduled" : "downloading";
-  const info = db.prepare(
-    `INSERT INTO download_jobs
-        (provider, model_name, model_type, source_url, destination_path, expected_hash, status, scheduled_for, payload_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    params.provider,
-    params.modelName,
-    effectiveModelType,
-    params.sourceUrl,
-    destinationPath,
-    params.expectedHash || null,
-    initialStatus,
-    scheduledIso,
-    payloadJson
-  );
-  const jobId = Number(info.lastInsertRowid);
-  if (!scheduledIso) {
-    markDownloadJobPending(jobId);
-    setImmediate(() => {
-      executeDownloadJob(jobId, {
-        provider: params.provider,
-        modelName: params.modelName,
-        safeFilename,
-        effectiveModelType,
-        destinationPath,
-        sourceUrl: params.sourceUrl,
-        expectedHash: params.expectedHash || null,
-        hfRepoId: params.hfRepoId || null,
-        civitaiMeta: params.civitaiMeta || null,
-        loraCategory: normalizedLoraCategory,
-        characterAutomation: normalizedCharacterAutomation,
-        mentionAutomation: normalizedMentionAutomation
-      }).catch(() => {
-        clearDownloadJobPending(jobId);
-      });
-    });
-  }
-  return db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(jobId);
-}
-var init_modelDownloadConfirmationService = __esm({
-  "src/server/services/modelDownloadConfirmationService.ts"() {
-    init_db();
-    init_config();
-    init_modelDownloadPaths();
-    init_modelDownloadExecutor();
-    init_pillSettings();
-  }
-});
-
-// src/server/services/modelManagerService.ts
-var init_modelManagerService = __esm({
-  "src/server/services/modelManagerService.ts"() {
-    init_modelSearchService();
-    init_modelDownloadExecutor();
-    init_modelDownloadConfirmationService();
-  }
-});
-
 // src/server/services/downloadSchedulerService.ts
 var downloadSchedulerService_exports = {};
 __export(downloadSchedulerService_exports, {
@@ -20877,8 +21691,8 @@ __export(downloadSchedulerService_exports, {
   runScheduledDownloadNow: () => runScheduledDownloadNow,
   startDownloadScheduler: () => startDownloadScheduler
 });
-import fs29 from "fs";
-import path29 from "path";
+import fs31 from "fs";
+import path31 from "path";
 function parseJobPayload(raw) {
   if (!raw) {
     return { subfolder: "checkpoints", allowOverwrite: false, retryCount: 0 };
@@ -20935,7 +21749,7 @@ async function refreshCivitaiScheduledMetadata(job, payload) {
       freshVer.baseModel,
       domain
     );
-    const targetBasename = path29.basename(String(job.destination_path || "")).toLowerCase();
+    const targetBasename = path31.basename(String(job.destination_path || "")).toLowerCase();
     const matched = files.find((f) => f.filename.toLowerCase() === targetBasename) || files[0];
     if (matched) {
       sourceUrl = matched.downloadUrl;
@@ -20948,8 +21762,8 @@ async function refreshCivitaiScheduledMetadata(job, payload) {
 async function runClaimedScheduledJob(job, skipEarlyAccessRefresh = false) {
   const payload = parseJobPayload(job.payload_json);
   const destinationPath = String(job.destination_path || "");
-  const safeFilename = path29.basename(destinationPath);
-  if (fs29.existsSync(destinationPath) && !payload.allowOverwrite) {
+  const safeFilename = path31.basename(destinationPath);
+  if (fs31.existsSync(destinationPath) && !payload.allowOverwrite) {
     db.prepare(
       `UPDATE download_jobs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
@@ -21174,435 +21988,9 @@ var init_downloadSchedulerService = __esm({
   }
 });
 
-// src/server/services/modelRedownloadService.ts
-import fs30 from "fs";
-import path30 from "path";
-async function drainRedownloadQueue() {
-  if (isProcessingRedownloadQueue) return;
-  isProcessingRedownloadQueue = true;
-  try {
-    while (redownloadQueue.length > 0) {
-      const next = redownloadQueue.shift();
-      if (!next) break;
-      const claim = db.prepare(
-        `UPDATE download_jobs
-           SET status = 'downloading', error_message = NULL
-           WHERE id = ? AND status IN ('queued', 'downloading')`
-      ).run(next.jobId);
-      if (claim.changes === 0) {
-        clearDownloadJobPending(next.jobId);
-        continue;
-      }
-      try {
-        await executeDownloadJob(next.jobId, next.execParams);
-      } catch (err) {
-        clearDownloadJobPending(next.jobId);
-        logger.warn(
-          "Downloader",
-          `Sequential redownload job #${next.jobId} (${next.execParams.safeFilename}) failed`,
-          err
-        );
-      }
-    }
-  } finally {
-    isProcessingRedownloadQueue = false;
-  }
-}
-function fileExistsWithSize(filePath) {
-  if (!filePath || typeof filePath !== "string") return false;
-  try {
-    const st = fs30.statSync(filePath);
-    return st.isFile() && st.size > 0;
-  } catch {
-    return false;
-  }
-}
-function inferProvider(sourceUrl, civitaiId, civitaiVersionId, hfRepoId, jobProvider) {
-  if (jobProvider === "civitai" || jobProvider === "huggingface") {
-    return jobProvider;
-  }
-  const url = String(sourceUrl || "").toLowerCase();
-  if (url.includes("civitai.com") || url.includes("civitai.red") || civitaiId || civitaiVersionId) {
-    return "civitai";
-  }
-  if (url.includes("huggingface.co") || hfRepoId) {
-    return "huggingface";
-  }
-  return null;
-}
-function resolveFallbackDownloadUrl(params) {
-  if (params.directUrl && /^https?:\/\//i.test(params.directUrl.trim())) {
-    return params.directUrl.trim();
-  }
-  if (params.jobUrl && /^https?:\/\//i.test(params.jobUrl.trim())) {
-    return params.jobUrl.trim();
-  }
-  if (params.civitaiVersionId && String(params.civitaiVersionId).trim()) {
-    const verId = String(params.civitaiVersionId).trim();
-    const domain = String(params.civitaiUrl || "").includes("civitai.red") ? "civitai.red" : "civitai.com";
-    return `https://${domain}/api/download/models/${encodeURIComponent(verId)}`;
-  }
-  if (params.hfRepoId && String(params.hfRepoId).trim()) {
-    const repo = String(params.hfRepoId).trim().replace(/^\/+|\/+$/g, "");
-    return `https://huggingface.co/${repo}/resolve/main/${encodeURIComponent(params.filename)}`;
-  }
-  return null;
-}
-function listMissingRedownloadCandidates() {
-  const activeDownloadingJobs = db.prepare(
-    `SELECT destination_path FROM download_jobs WHERE status IN ('downloading', 'queued')`
-  ).all();
-  const activeFilenames = new Set(
-    activeDownloadingJobs.map((j) => path30.basename(String(j.destination_path || "")).toLowerCase()).filter(Boolean)
-  );
-  const allJobs = db.prepare(
-    `SELECT * FROM download_jobs
-       WHERE provider IN ('civitai', 'huggingface')
-       ORDER BY id DESC`
-  ).all();
-  const latestJobByFilename = /* @__PURE__ */ new Map();
-  for (const job of allJobs) {
-    const dest = String(job.destination_path || "");
-    const fname = path30.basename(dest).toLowerCase();
-    if (fname && !latestJobByFilename.has(fname)) {
-      latestJobByFilename.set(fname, job);
-    }
-  }
-  const modelsRows = db.prepare(
-    `SELECT id, name, filename, model_type, lora_category, file_path, download_file_path,
-              sha256_hash, is_installed, COALESCE(is_hidden, 0) AS is_hidden,
-              download_url, civitai_id, civitai_version_id, civitai_url, hf_repo_id
-       FROM models`
-  ).all();
-  const candidates = /* @__PURE__ */ new Map();
-  for (const m of modelsRows) {
-    if (m.is_hidden) continue;
-    const safeFilename = path30.basename(String(m.filename || "").trim());
-    if (!safeFilename) continue;
-    const key = safeFilename.toLowerCase();
-    if (activeFilenames.has(key)) continue;
-    const matchingJob = latestJobByFilename.get(key) || null;
-    const modelType = m.model_type || "lora";
-    const defaultSubfolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[modelType] || "loras";
-    const expectedDownloadPath = path30.join(appConfig.downloadsDir, defaultSubfolder, safeFilename);
-    const existsOnDisk = fileExistsWithSize(m.file_path) || fileExistsWithSize(m.download_file_path) || fileExistsWithSize(matchingJob?.destination_path) || fileExistsWithSize(expectedDownloadPath);
-    if (existsOnDisk) continue;
-    let jobPayload = null;
-    if (matchingJob?.payload_json) {
-      try {
-        jobPayload = JSON.parse(matchingJob.payload_json);
-      } catch {
-        jobPayload = null;
-      }
-    }
-    const provider = inferProvider(
-      m.download_url || matchingJob?.source_url,
-      m.civitai_id,
-      m.civitai_version_id || jobPayload?.civitaiMeta?.civitaiVersionId,
-      m.hf_repo_id || jobPayload?.hfRepoId,
-      matchingJob?.provider
-    );
-    if (!provider) continue;
-    const sourceUrl = resolveFallbackDownloadUrl({
-      directUrl: m.download_url,
-      jobUrl: matchingJob?.source_url || null,
-      civitaiVersionId: m.civitai_version_id || jobPayload?.civitaiMeta?.civitaiVersionId || null,
-      civitaiUrl: m.civitai_url || jobPayload?.civitaiMeta?.civitaiUrl || null,
-      hfRepoId: m.hf_repo_id || jobPayload?.hfRepoId || null,
-      filename: safeFilename
-    });
-    if (!sourceUrl) continue;
-    const subfolder = jobPayload?.subfolder || defaultSubfolder;
-    const loraCategory = m.lora_category && VALID_LORA_CATEGORIES.has(m.lora_category) ? m.lora_category : jobPayload?.loraCategory || null;
-    candidates.set(key, {
-      key,
-      filename: safeFilename,
-      modelName: m.name || matchingJob?.model_name || safeFilename,
-      modelType,
-      subfolder,
-      provider,
-      sourceUrl,
-      expectedHash: m.sha256_hash || matchingJob?.expected_hash || matchingJob?.actual_hash || null,
-      hfRepoId: m.hf_repo_id || jobPayload?.hfRepoId || null,
-      loraCategory,
-      civitaiMeta: jobPayload?.civitaiMeta || null,
-      modelId: m.id,
-      lastJobId: matchingJob?.id ?? null
-    });
-  }
-  for (const [key, job] of latestJobByFilename.entries()) {
-    if (candidates.has(key) || activeFilenames.has(key)) continue;
-    if (job.status === "scheduled" || job.status === "downloading" || job.status === "queued") {
-      continue;
-    }
-    const destPath = String(job.destination_path || "");
-    const safeFilename = path30.basename(destPath);
-    if (!safeFilename) continue;
-    if (fileExistsWithSize(destPath)) continue;
-    const existingModel = modelsRows.find((m) => m.filename.toLowerCase() === key);
-    if (existingModel?.is_hidden) continue;
-    if (existingModel && (fileExistsWithSize(existingModel.file_path) || fileExistsWithSize(existingModel.download_file_path))) {
-      continue;
-    }
-    let jobPayload = null;
-    if (job.payload_json) {
-      try {
-        jobPayload = JSON.parse(job.payload_json);
-      } catch {
-        jobPayload = null;
-      }
-    }
-    const provider = inferProvider(
-      job.source_url,
-      jobPayload?.civitaiMeta?.civitaiId,
-      jobPayload?.civitaiMeta?.civitaiVersionId,
-      jobPayload?.hfRepoId,
-      job.provider
-    );
-    if (!provider) continue;
-    const sourceUrl = resolveFallbackDownloadUrl({
-      directUrl: null,
-      jobUrl: job.source_url || null,
-      civitaiVersionId: jobPayload?.civitaiMeta?.civitaiVersionId || null,
-      civitaiUrl: jobPayload?.civitaiMeta?.civitaiUrl || null,
-      hfRepoId: jobPayload?.hfRepoId || null,
-      filename: safeFilename
-    });
-    if (!sourceUrl) continue;
-    const modelType = job.model_type || "lora";
-    const defaultSubfolder = MODEL_TYPE_TO_DEFAULT_SUBFOLDER[modelType] || "loras";
-    const subfolder = jobPayload?.subfolder || defaultSubfolder;
-    candidates.set(key, {
-      key,
-      filename: safeFilename,
-      modelName: job.model_name || safeFilename,
-      modelType,
-      subfolder,
-      provider,
-      sourceUrl,
-      expectedHash: job.expected_hash || job.actual_hash || null,
-      hfRepoId: jobPayload?.hfRepoId || null,
-      loraCategory: jobPayload?.loraCategory || null,
-      civitaiMeta: jobPayload?.civitaiMeta || null,
-      modelId: existingModel?.id ?? null,
-      lastJobId: job.id
-    });
-  }
-  return Array.from(candidates.values());
-}
-function createQueuedRedownloadTask(candidate) {
-  const safeSubfolder = candidate.subfolder || MODEL_TYPE_TO_DEFAULT_SUBFOLDER[candidate.modelType] || "loras";
-  const effectiveModelType = SUBFOLDER_TO_MODEL_TYPE[safeSubfolder] || candidate.modelType;
-  const targetDir = path30.resolve(path30.join(appConfig.downloadsDir, safeSubfolder));
-  fs30.mkdirSync(targetDir, { recursive: true });
-  const destinationPath = path30.join(targetDir, candidate.filename);
-  const payloadJson = JSON.stringify({
-    subfolder: safeSubfolder,
-    allowOverwrite: true,
-    hfRepoId: candidate.hfRepoId || null,
-    civitaiMeta: candidate.civitaiMeta || null,
-    loraCategory: candidate.loraCategory || null,
-    characterAutomation: null,
-    mentionAutomation: null,
-    retryCount: 0
-  });
-  db.prepare(
-    `DELETE FROM download_jobs
-     WHERE LOWER(destination_path) = LOWER(?)
-       AND status IN ('queued', 'downloading')
-       AND bytes_downloaded = 0`
-  ).run(destinationPath);
-  const info = db.prepare(
-    `INSERT INTO download_jobs
-        (provider, model_name, model_type, source_url, destination_path, expected_hash, status, scheduled_for, payload_json)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', NULL, ?)`
-  ).run(
-    candidate.provider,
-    candidate.modelName,
-    effectiveModelType,
-    candidate.sourceUrl,
-    destinationPath,
-    candidate.expectedHash || null,
-    payloadJson
-  );
-  const jobId = Number(info.lastInsertRowid);
-  const job = db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(jobId);
-  return {
-    job,
-    task: {
-      jobId,
-      execParams: {
-        provider: candidate.provider,
-        modelName: candidate.modelName,
-        safeFilename: candidate.filename,
-        effectiveModelType,
-        destinationPath,
-        sourceUrl: candidate.sourceUrl,
-        expectedHash: candidate.expectedHash || null,
-        hfRepoId: candidate.hfRepoId || null,
-        civitaiMeta: candidate.civitaiMeta || null,
-        loraCategory: candidate.loraCategory || null,
-        characterAutomation: null,
-        mentionAutomation: null
-      }
-    }
-  };
-}
-function adoptStuckOrOrphanedJobs() {
-  const inMemoryIds = new Set(redownloadQueue.map((t) => t.jobId));
-  const stuckRows = db.prepare(
-    `SELECT * FROM download_jobs
-       WHERE status IN ('queued', 'downloading')
-         AND provider IN ('civitai', 'huggingface')
-       ORDER BY id DESC`
-  ).all();
-  let adoptedCount = 0;
-  for (const row of stuckRows) {
-    const jobId = Number(row.id);
-    if (inMemoryIds.has(jobId) || isDownloadJobActive(jobId)) continue;
-    if (isProcessingRedownloadQueue && row.status === "downloading" && Number(row.bytes_downloaded) > 0) {
-      continue;
-    }
-    const destPath = String(row.destination_path || "");
-    const safeFilename = path30.basename(destPath);
-    if (!safeFilename) continue;
-    if (fileExistsWithSize(destPath)) {
-      db.prepare(
-        `UPDATE download_jobs SET status = 'completed', completed_at = datetime('now') WHERE id = ?`
-      ).run(jobId);
-      continue;
-    }
-    let payload = null;
-    if (row.payload_json) {
-      try {
-        payload = JSON.parse(row.payload_json);
-      } catch {
-        payload = null;
-      }
-    }
-    db.prepare(`UPDATE download_jobs SET status = 'queued' WHERE id = ?`).run(jobId);
-    markDownloadJobPending(jobId);
-    redownloadQueue.push({
-      jobId,
-      execParams: {
-        provider: row.provider,
-        modelName: row.model_name || safeFilename,
-        safeFilename,
-        effectiveModelType: row.model_type || "lora",
-        destinationPath: destPath,
-        sourceUrl: String(row.source_url || ""),
-        expectedHash: row.expected_hash || null,
-        hfRepoId: payload?.hfRepoId || null,
-        civitaiMeta: payload?.civitaiMeta || null,
-        loraCategory: payload?.loraCategory || null,
-        characterAutomation: null,
-        mentionAutomation: null
-      }
-    });
-    adoptedCount += 1;
-  }
-  return adoptedCount;
-}
-function startRedownloadMissingModels(options) {
-  const adoptedCount = !options?.onlyJobId && !options?.onlyFilename ? adoptStuckOrOrphanedJobs() : 0;
-  let candidates = listMissingRedownloadCandidates();
-  if (options?.onlyJobId) {
-    const targetJob = db.prepare("SELECT * FROM download_jobs WHERE id = ?").get(options.onlyJobId);
-    const targetFname = targetJob ? path30.basename(String(targetJob.destination_path || "")).toLowerCase() : "";
-    candidates = candidates.filter(
-      (c) => c.lastJobId === options.onlyJobId || targetFname && c.key === targetFname
-    );
-  } else if (options?.onlyFilename) {
-    const targetKey = path30.basename(options.onlyFilename.trim()).toLowerCase();
-    candidates = candidates.filter((c) => c.key === targetKey);
-  }
-  const createdJobs = [];
-  const createdTasks = [];
-  for (const candidate of candidates) {
-    const { job, task } = createQueuedRedownloadTask(candidate);
-    if (job) createdJobs.push(job);
-    createdTasks.push(task);
-  }
-  createdTasks.reverse();
-  redownloadQueue.unshift(...createdTasks);
-  setImmediate(() => {
-    drainRedownloadQueue().catch(() => {
-    });
-  });
-  return {
-    queuedCount: createdJobs.length + adoptedCount,
-    jobs: createdJobs
-  };
-}
-function ensureRedownloadQueueRunning() {
-  if (isProcessingRedownloadQueue) return;
-  const adopted = adoptStuckOrOrphanedJobs();
-  if (adopted > 0 || redownloadQueue.length > 0) {
-    setImmediate(() => {
-      drainRedownloadQueue().catch(() => {
-      });
-    });
-  }
-}
-function cleanupPartFilesForJob(destinationPath, jobId) {
-  if (!destinationPath) return;
-  for (const candidate of [`${destinationPath}.part.${jobId}`, `${destinationPath}.part`]) {
-    if (fs30.existsSync(candidate)) {
-      try {
-        fs30.unlinkSync(candidate);
-      } catch {
-      }
-    }
-  }
-}
-function cancelDownloadJob(jobId) {
-  const job = db.prepare("SELECT id, status, destination_path FROM download_jobs WHERE id = ?").get(jobId);
-  if (!job) {
-    throw new Error("Download job not found.");
-  }
-  if (!["downloading", "queued", "scheduled"].includes(job.status)) {
-    throw new Error(`Cannot cancel a download with status "${job.status}".`);
-  }
-  for (let i = redownloadQueue.length - 1; i >= 0; i -= 1) {
-    if (redownloadQueue[i].jobId === jobId) {
-      redownloadQueue.splice(i, 1);
-    }
-  }
-  abortActiveDownloadStream(jobId);
-  cleanupPartFilesForJob(job.destination_path, jobId);
-  db.prepare(`DELETE FROM download_jobs WHERE id = ?`).run(jobId);
-  return { ok: true, deletedId: jobId };
-}
-function cancelAllActiveAndQueuedDownloads() {
-  redownloadQueue.length = 0;
-  const activeOrQueuedRows = db.prepare(
-    `SELECT id, destination_path FROM download_jobs WHERE status IN ('downloading', 'queued')`
-  ).all();
-  abortAllActiveDownloadStreams();
-  for (const row of activeOrQueuedRows) {
-    abortActiveDownloadStream(row.id);
-    cleanupPartFilesForJob(row.destination_path, row.id);
-  }
-  const info = db.prepare(`DELETE FROM download_jobs WHERE status IN ('downloading', 'queued')`).run();
-  return { ok: true, cancelledCount: Number(info.changes || activeOrQueuedRows.length) };
-}
-var redownloadQueue, isProcessingRedownloadQueue;
-var init_modelRedownloadService = __esm({
-  "src/server/services/modelRedownloadService.ts"() {
-    init_db();
-    init_config();
-    init_logger();
-    init_modelDownloadPaths();
-    init_modelManagerService();
-    init_pillSettings();
-    redownloadQueue = [];
-    isProcessingRedownloadQueue = false;
-  }
-});
-
 // src/server/routes/modelDownloadsRoutes.ts
 import { Router as Router5 } from "express";
-import path31 from "path";
+import path32 from "path";
 var modelDownloadsRouter;
 var init_modelDownloadsRoutes = __esm({
   "src/server/routes/modelDownloadsRoutes.ts"() {
@@ -21818,7 +22206,7 @@ var init_modelDownloadsRoutes = __esm({
       const missingByKey = new Set(missingCandidates.map((c) => c.key));
       const enriched = jobs.map((job) => {
         const destPath = typeof job.destination_path === "string" ? job.destination_path : "";
-        const baseName = destPath ? path31.basename(destPath).toLowerCase() : "";
+        const baseName = destPath ? path32.basename(destPath).toLowerCase() : "";
         const matched = (destPath ? byFilePath.get(destPath.toLowerCase()) : void 0) || (baseName ? byFilename.get(baseName) : void 0);
         let firstPreviewUrl = null;
         if (job.provider === "civitai" && matched?.preview_images_json) {
@@ -22250,16 +22638,16 @@ var init_modelsAndWorkflowsRoutes = __esm({
 });
 
 // src/server/services/backupService.ts
-import fs31 from "fs";
-import path32 from "path";
+import fs32 from "fs";
+import path33 from "path";
 async function createDatabaseBackup(label = "manual") {
-  fs31.mkdirSync(appConfig.backupPath, { recursive: true });
+  fs32.mkdirSync(appConfig.backupPath, { recursive: true });
   const timestamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "");
   const filename = `gallery-backup-${safeLabel}-${timestamp}.db`;
-  const destPath = path32.join(appConfig.backupPath, filename);
+  const destPath = path33.join(appConfig.backupPath, filename);
   await db.backup(destPath);
-  const stat = fs31.statSync(destPath);
+  const stat = fs32.statSync(destPath);
   const integrityRow = db.pragma("integrity_check", { simple: true });
   return {
     filename,
@@ -22270,10 +22658,10 @@ async function createDatabaseBackup(label = "manual") {
   };
 }
 function listDatabaseBackups() {
-  if (!fs31.existsSync(appConfig.backupPath)) return [];
-  return fs31.readdirSync(appConfig.backupPath).filter((f) => f.endsWith(".db") || f.endsWith(".json")).map((f) => {
-    const full = path32.join(appConfig.backupPath, f);
-    const stat = fs31.statSync(full);
+  if (!fs32.existsSync(appConfig.backupPath)) return [];
+  return fs32.readdirSync(appConfig.backupPath).filter((f) => f.endsWith(".db") || f.endsWith(".json")).map((f) => {
+    const full = path33.join(appConfig.backupPath, f);
+    const stat = fs32.statSync(full);
     return {
       filename: f,
       sizeBytes: stat.size,
@@ -22377,14 +22765,16 @@ function restoreUserAnnotationsJson(payload) {
     }
     for (const ch of payload.characters || []) {
       db.prepare(
-        `INSERT INTO characters (id, name, description, physical_description, notes, portrait_content_hash, portrait_crop_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO characters (id, name, description, physical_description, notes, portrait_content_hash, portrait_crop_json, is_retired, retired_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(name) DO UPDATE SET
            description = excluded.description,
            physical_description = COALESCE(NULLIF(excluded.physical_description, ''), characters.physical_description),
            notes = excluded.notes,
            portrait_content_hash = COALESCE(excluded.portrait_content_hash, characters.portrait_content_hash),
-           portrait_crop_json = COALESCE(excluded.portrait_crop_json, characters.portrait_crop_json)`
+           portrait_crop_json = COALESCE(excluded.portrait_crop_json, characters.portrait_crop_json),
+           is_retired = excluded.is_retired,
+           retired_at = excluded.retired_at`
       ).run(
         ch.id,
         ch.name,
@@ -22393,6 +22783,8 @@ function restoreUserAnnotationsJson(payload) {
         ch.notes || "",
         ch.portrait_content_hash || null,
         ch.portrait_crop_json || null,
+        ch.is_retired ? 1 : 0,
+        ch.retired_at || null,
         ch.created_at || (/* @__PURE__ */ new Date()).toISOString(),
         ch.updated_at || (/* @__PURE__ */ new Date()).toISOString()
       );
@@ -22461,8 +22853,8 @@ var init_backupService = __esm({
 });
 
 // src/server/services/helpDocsService.ts
-import fs32 from "fs";
-import path33 from "path";
+import fs33 from "fs";
+import path34 from "path";
 function slugifyHeading(raw) {
   return raw.replace(/`([^`]*)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/&[a-z0-9#]+;/gi, " ").toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/ /g, "-");
 }
@@ -22484,8 +22876,8 @@ function shiftChapterHeadings(markdown) {
   }).join("\n").trim();
 }
 function listManualChapterFiles(docsDir) {
-  if (!fs32.existsSync(docsDir)) return [];
-  const entries = fs32.readdirSync(docsDir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.toLowerCase().endsWith(".md")).map((d) => d.name);
+  if (!fs33.existsSync(docsDir)) return [];
+  const entries = fs33.readdirSync(docsDir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.toLowerCase().endsWith(".md")).map((d) => d.name);
   if (entries.length === 0) return [];
   const available = new Set(entries);
   const ordered = [];
@@ -22561,9 +22953,9 @@ function loadStitchedManualFromDocs(docsDir) {
   const slugCounts = /* @__PURE__ */ new Map([["couchy-user-manual", 1]]);
   let latestMtimeMs = 0;
   for (const filename of chapterFiles) {
-    const fullPath = path33.join(docsDir, filename);
-    const raw = fs32.readFileSync(fullPath, "utf-8").trim();
-    const stat = fs32.statSync(fullPath);
+    const fullPath = path34.join(docsDir, filename);
+    const raw = fs33.readFileSync(fullPath, "utf-8").trim();
+    const stat = fs33.statSync(fullPath);
     if (stat.mtimeMs > latestMtimeMs) latestMtimeMs = stat.mtimeMs;
     const shifted = shiftChapterHeadings(raw);
     const slug = filename.replace(/\.md$/i, "");
@@ -22597,7 +22989,7 @@ function loadStitchedManualFromDocs(docsDir) {
   };
 }
 function getHelpDocsPayload(rootDir = process.cwd()) {
-  const docsDir = path33.join(rootDir, "docs");
+  const docsDir = path34.join(rootDir, "docs");
   const stitched = loadStitchedManualFromDocs(docsDir);
   if (stitched) {
     const parsed2 = parseReadmeSections(stitched.markdown, stitched.chapterByAnchor);
@@ -22616,12 +23008,12 @@ function getHelpDocsPayload(rootDir = process.cwd()) {
       updatedAt: stitched.updatedAt
     };
   }
-  const readmePath = path33.join(rootDir, "README.md");
-  if (!fs32.existsSync(readmePath)) {
+  const readmePath = path34.join(rootDir, "README.md");
+  if (!fs33.existsSync(readmePath)) {
     throw new Error("Help documentation was not found in docs/ or README.md.");
   }
-  const markdown = fs32.readFileSync(readmePath, "utf-8");
-  const stat = fs32.statSync(readmePath);
+  const markdown = fs33.readFileSync(readmePath, "utf-8");
+  const stat = fs33.statSync(readmePath);
   const parsed = parseReadmeSections(markdown);
   return {
     markdown,
@@ -24102,12 +24494,14 @@ function selectRolledCharacter(preferredCharacterId) {
            AND COALESCE(i.is_uploaded_reference, 0) = 0
          LEFT JOIN ratings r ON r.content_hash = i.content_hash
          WHERE (COALESCE(r.is_rejected, 0) = 0 OR i.id IS NULL)
+           AND COALESCE(c.is_retired, 0) = 0
            AND EXISTS (
              SELECT 1
              FROM character_loras cl
              JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
              WHERE cl.character_id = c.id
                AND COALESCE(m.is_installed, 0) = 1
+               AND COALESCE(m.is_hidden, 0) = 0
            )
          GROUP BY c.id`
     ).all();
@@ -24825,7 +25219,7 @@ var init_libraryUsageStatsService = __esm({
 });
 
 // src/server/services/readinessService.ts
-import fs33 from "fs";
+import fs34 from "fs";
 function matchesFilename(installedList, target) {
   const cleanTarget = target.trim().replace(/\\/g, "/").toLowerCase();
   if (!cleanTarget) return false;
@@ -24977,7 +25371,7 @@ async function getGenerationReadiness() {
   const imageCount = db.prepare(
     "SELECT COUNT(*) AS c FROM images WHERE is_missing = 0 AND COALESCE(is_uploaded_reference, 0) = 0"
   ).get().c;
-  const outputReadable = fs33.existsSync(appConfig.comfyuiOutputDir);
+  const outputReadable = fs34.existsSync(appConfig.comfyuiOutputDir);
   const scanCheck = {
     id: "library_scan",
     label: "Gallery Output Folder",
@@ -25076,7 +25470,8 @@ function readEligibleCharacterCivitaiStats() {
   const eligibleRows = db.prepare(
     `SELECT id
        FROM characters
-       WHERE COALESCE(allow_civitai_share, 0) = 1`
+       WHERE COALESCE(allow_civitai_share, 0) = 1
+         AND COALESCE(is_retired, 0) = 0`
   ).all();
   if (eligibleRows.length === 0) return [];
   const statsMap = /* @__PURE__ */ new Map();
@@ -25105,7 +25500,8 @@ function readEligibleCharacterCivitaiStats() {
        FROM characters c
        JOIN character_loras cl ON cl.character_id = c.id
        JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
-       WHERE COALESCE(c.allow_civitai_share, 0) = 1`
+       WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0`
   ).all();
   const lorasByChar = /* @__PURE__ */ new Map();
   for (const row of loraRows) {
@@ -25149,6 +25545,7 @@ function readEligibleCharacterCivitaiStats() {
          ON (ic.image_id IS NOT NULL AND d.image_id = ic.image_id)
          OR d.image_content_hash = ic.image_content_hash
        WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0
        ORDER BY d.id DESC`
   ).all();
   const seenPostsByChar = /* @__PURE__ */ new Map();
@@ -25368,7 +25765,8 @@ function readCouchyCivitaiSummary() {
     `SELECT
          COUNT(*) AS totalCount,
          SUM(CASE WHEN COALESCE(allow_civitai_share, 0) = 1 THEN 1 ELSE 0 END) AS eligibleCount
-       FROM characters`
+       FROM characters
+       WHERE COALESCE(is_retired, 0) = 0`
   ).get();
   const draftRow = db.prepare(
     `SELECT
@@ -25690,8 +26088,8 @@ __export(systemRoutes_exports, {
   systemRouter: () => systemRouter
 });
 import { Router as Router9 } from "express";
-import fs34 from "fs";
-import path34 from "path";
+import fs35 from "fs";
+import path35 from "path";
 function buildSafeConfigSnapshot() {
   const settingsMap = getSettingsMap([
     "quick_gen_box_enabled",
@@ -25769,10 +26167,10 @@ function validateAbsoluteDirectoryPath(rawPath, fieldName) {
   if (!trimmed || trimmed.includes("\0")) {
     throw new Error(`${fieldName} is invalid.`);
   }
-  if (!path34.isAbsolute(trimmed)) {
+  if (!path35.isAbsolute(trimmed)) {
     throw new Error(`${fieldName} must be an absolute path.`);
   }
-  return path34.resolve(trimmed);
+  return path35.resolve(trimmed);
 }
 var systemRouter;
 var init_systemRoutes = __esm({
@@ -25854,18 +26252,18 @@ var init_systemRoutes = __esm({
           );
         }
         if (nextOutputDir) {
-          fs34.mkdirSync(nextOutputDir, { recursive: true });
+          fs35.mkdirSync(nextOutputDir, { recursive: true });
           appConfig.comfyuiOutputDir = nextOutputDir;
           startFilesystemWatcher();
         }
         if (nextModelsDir) {
-          fs34.mkdirSync(nextModelsDir, { recursive: true });
+          fs35.mkdirSync(nextModelsDir, { recursive: true });
           appConfig.comfyuiModelsDir = nextModelsDir;
           startModelFilesystemWatcher();
           scheduleDebouncedModelSync("config-updated", 250);
         }
         if (nextDownloadsDir) {
-          fs34.mkdirSync(nextDownloadsDir, { recursive: true });
+          fs35.mkdirSync(nextDownloadsDir, { recursive: true });
           appConfig.downloadsDir = nextDownloadsDir;
         }
         if (nextBackupHours !== null) {
@@ -28101,7 +28499,7 @@ var init_presetsRoutes = __esm({
 });
 
 // src/server/services/civitai/civitaiMultipartUploader.ts
-import fs35 from "fs";
+import fs36 from "fs";
 import http from "http";
 import https from "https";
 function getSafeHostLabel(rawUrl) {
@@ -28294,7 +28692,7 @@ function putPartViaNodeStream(options) {
     }, connectTimeoutMs);
     const startFileStreaming = () => {
       if (settled || fileStream) return;
-      fileStream = fs35.createReadStream(filePath, {
+      fileStream = fs36.createReadStream(filePath, {
         start: offset,
         end: offset + length - 1,
         highWaterMark: STREAM_SLICE_BYTES
@@ -28396,7 +28794,7 @@ var init_civitaiMultipartUploader = __esm({
 });
 
 // src/server/services/civitai/civitaiTrpcClient.ts
-import fs36 from "fs";
+import fs37 from "fs";
 function assertSafePresignedUploadUrl(rawUrl) {
   let parsed;
   try {
@@ -28538,7 +28936,7 @@ var init_civitaiTrpcClient = __esm({
       /** Fallback part PUT using an injected mock fetchFn during unit tests. */
       async putPartViaMockFetch(params) {
         const { partUrl, filePath, offset, length, partNumber, totalParts } = params;
-        const fh = await fs36.promises.open(filePath, "r");
+        const fh = await fs37.promises.open(filePath, "r");
         try {
           const buffer = Buffer.allocUnsafe(length);
           const { bytesRead } = await fh.read(buffer, 0, length, offset);
@@ -29146,23 +29544,23 @@ var init_civitaiModelOptions = __esm({
 });
 
 // src/server/services/civitai/civitaiModelDraftsService.ts
-import fs37 from "fs";
-import path35 from "path";
+import fs38 from "fs";
+import path36 from "path";
 function resolveConfinedLocalModelPath(filePath, downloadFilePath, explicitRoots) {
   const rawRoots = explicitRoots ?? [
     appConfig.comfyuiModelsDir,
     appConfig.localModelsDir,
     appConfig.downloadsDir
   ];
-  const allowedRoots = rawRoots.map((r) => typeof r === "string" && r.trim() ? path35.resolve(r.trim()) : "").filter(Boolean);
-  const candidates = [filePath, downloadFilePath].map((p) => typeof p === "string" && p.trim() ? path35.resolve(p.trim()) : "").filter(Boolean);
+  const allowedRoots = rawRoots.map((r) => typeof r === "string" && r.trim() ? path36.resolve(r.trim()) : "").filter(Boolean);
+  const candidates = [filePath, downloadFilePath].map((p) => typeof p === "string" && p.trim() ? path36.resolve(p.trim()) : "").filter(Boolean);
   for (const candidate of candidates) {
     const insideAllowedRoot = allowedRoots.some(
-      (root) => candidate === root || candidate.startsWith(root + path35.sep)
+      (root) => candidate === root || candidate.startsWith(root + path36.sep)
     );
     if (!insideAllowedRoot) continue;
     try {
-      const stat = fs37.statSync(candidate);
+      const stat = fs38.statSync(candidate);
       if (stat.isFile() && stat.size > 0) {
         return { resolvedPath: candidate, fileSize: stat.size };
       }
@@ -29270,7 +29668,7 @@ async function getCivitaiModelUploadContext(deps) {
     if (link.model_id && !linkByModelId.has(link.model_id)) {
       linkByModelId.set(link.model_id, link);
     }
-    const baseKey = path35.basename(link.lora_name || "").toLowerCase();
+    const baseKey = path36.basename(link.lora_name || "").toLowerCase();
     if (baseKey && !linkByFilename.has(baseKey)) {
       linkByFilename.set(baseKey, link);
     }
@@ -29290,7 +29688,7 @@ async function getCivitaiModelUploadContext(deps) {
       row.download_file_path,
       deps?.allowedModelRoots
     );
-    const charLink = linkByModelId.get(row.id) ?? linkByFilename.get(path35.basename(row.filename || "").toLowerCase()) ?? null;
+    const charLink = linkByModelId.get(row.id) ?? linkByFilename.get(path36.basename(row.filename || "").toLowerCase()) ?? null;
     const triggerWords = Array.from(
       /* @__PURE__ */ new Set([
         ...splitTriggerWords(row.trigger_word),
@@ -29614,7 +30012,7 @@ var init_civitaiArticleHtmlPreservation = __esm({
 
 // src/server/services/civitai/civitaiModelUploadService.ts
 import crypto11 from "crypto";
-import path36 from "path";
+import path37 from "path";
 function buildInitialSteps(request) {
   const finalizeLabel = request.publishMode === "schedule" ? "Schedule release & link locally" : request.publishMode === "publish" ? "Publish release & link locally" : "Save draft & link locally";
   return [
@@ -29837,7 +30235,7 @@ function validateAndNormalizeRequest(raw, deps) {
     localModelName: modelRow.name,
     localFile: {
       resolvedPath: confined.resolvedPath,
-      filename: path36.basename(modelRow.filename || confined.resolvedPath),
+      filename: path37.basename(modelRow.filename || confined.resolvedPath),
       fileSize: confined.fileSize
     }
   };
@@ -31287,7 +31685,7 @@ init_config();
 init_logger();
 import express from "express";
 import compression from "compression";
-import path37 from "path";
+import path38 from "path";
 async function startServer() {
   const outerApp = express();
   const innerApp = express();
@@ -31366,10 +31764,10 @@ async function startServer() {
       viteServer = viteInstance;
       innerApp.use(viteInstance.middlewares);
     } else {
-      const distPath = path37.join(process.cwd(), "dist");
+      const distPath = path38.join(process.cwd(), "dist");
       innerApp.use(express.static(distPath));
       innerApp.get("*", (_req, res) => {
-        res.sendFile(path37.join(distPath, "index.html"));
+        res.sendFile(path38.join(distPath, "index.html"));
       });
     }
   })();

@@ -207,6 +207,8 @@ export interface CharacterProfile {
   portraitThumbnailUrl: string | null;
   portraitCrop?: PortraitCrop | null;
   allowCivitaiShare: boolean;
+  isRetired: boolean;
+  retiredAt: string | null;
   aliases: { id: number; alias: string }[];
   loras: {
     id: number;
@@ -240,6 +242,44 @@ export interface CharacterProfile {
   }[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CharacterRetireLoraCandidate {
+  modelId: number | null;
+  filename: string;
+  modelName: string;
+  isInstalledOnDisk: boolean;
+  fileSizeBytes: number;
+  canRedownload: boolean;
+  provider: 'civitai' | 'huggingface' | null;
+  isSharedWithOtherActiveCharacter: boolean;
+  sharedCharacterNames: string[];
+}
+
+export interface CharacterRetirePreview {
+  characterId: number;
+  characterName: string;
+  confirmedImageCount: number;
+  exclusiveLoras: CharacterRetireLoraCandidate[];
+  sharedOrSkippedLoras: CharacterRetireLoraCandidate[];
+  totalDeletableBytes: number;
+  allExclusiveCanRedownload: boolean;
+}
+
+export interface CharacterRetireResult {
+  character: CharacterProfile;
+  hiddenLoraFilenames: string[];
+  deletedLoraFiles: string[];
+  freedBytes: number;
+  skippedSharedLoras: string[];
+}
+
+export interface CharacterReactivateResult {
+  character: CharacterProfile;
+  unhiddenLoraFilenames: string[];
+  queuedRedownloadCount: number;
+  queuedRedownloadFilenames: string[];
+  unavailableRedownloadFilenames: string[];
 }
 
 export interface FaceMatchResponse {

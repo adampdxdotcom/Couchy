@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   Download,
   Layers,
   Loader2,
   Pencil,
   Plus,
+  RotateCcw,
   ScanFace,
   Share2,
   Trash2,
@@ -20,6 +22,7 @@ import type {
 import { getModelAvailabilityInfo } from '../../shared/utils.ts';
 import { CharacterPortraitImage } from './CharacterPortraitImage.tsx';
 import { PortraitCropModal } from './PortraitCropModal.tsx';
+import { RetireCharacterModal } from './RetireCharacterModal.tsx';
 
 interface CharacterProfileHeaderProps {
   character: CharacterProfile;
@@ -29,6 +32,8 @@ interface CharacterProfileHeaderProps {
   currentPortraitCrop?: PortraitCrop | null;
   onBack: () => void;
   onFilterGallery: () => void;
+  onRetireProfile: (deleteLoraFiles: boolean) => Promise<void>;
+  onReactivateProfile: () => Promise<void>;
   onDeleteProfile: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -42,6 +47,8 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
   currentPortraitCrop,
   onBack,
   onFilterGallery,
+  onRetireProfile,
+  onReactivateProfile,
   onDeleteProfile,
   onRefresh,
   onPushToast,
@@ -57,6 +64,8 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
   const [isAnalyzingPortrait, setIsAnalyzingPortrait] = useState(false);
   const [analyzeStatus, setAnalyzeStatus] = useState<string | null>(null);
   const [showCropModal, setShowCropModal] = useState(false);
+  const [showRetireModal, setShowRetireModal] = useState(false);
+  const [isReactivating, setIsReactivating] = useState(false);
   const [showLinkLoraForm, setShowLinkLoraForm] = useState(false);
   const [linkLoraName, setLinkLoraName] = useState('');
   const [linkLoraTriggerWord, setLinkLoraTriggerWord] = useState('');
@@ -223,6 +232,17 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
             )}
             <span>Share on CivitAI: {character.allowCivitaiShare ? 'On' : 'Off'}</span>
           </button>
+          {!character.isRetired && (
+            <button
+              type="button"
+              onClick={() => setShowRetireModal(true)}
+              title="Retire this character and hide/remove their LoRA while keeping photos"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-zinc-900 border border-zinc-800 hover:border-amber-500/50 text-amber-300 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" />
+              <span>Retire</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onDeleteProfile}
@@ -233,6 +253,50 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Retired Character Banner + Reactivate CTA */}
+      {character.isRetired && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Archive className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium text-amber-200">
+                Retired Character
+                {character.retiredAt ? (
+                  <span className="ml-2 font-mono text-[11px] font-normal text-amber-300/75">
+                    since {character.retiredAt.slice(0, 10)}
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-[11px] text-amber-100/80">
+                Hidden from active characters, generation pickers, and LoRA Explorer. Reactivating
+                restores the character and automatically re-downloads any missing character LoRA.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isReactivating}
+            onClick={async () => {
+              if (isReactivating) return;
+              setIsReactivating(true);
+              try {
+                await onReactivateProfile();
+              } finally {
+                setIsReactivating(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {isReactivating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="w-3.5 h-3.5" />
+            )}
+            <span>{isReactivating ? 'Reactivating…' : 'Reactivate'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Profile Overview Banner */}
       <div className="bg-zinc-900 border border-zinc-800/80 rounded-xl p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 overflow-hidden">
@@ -588,6 +652,13 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
           }}
         />
       )}
+      <RetireCharacterModal
+        isOpen={showRetireModal}
+        characterId={character.id}
+        characterName={character.name}
+        onClose={() => setShowRetireModal(false)}
+        onConfirm={onRetireProfile}
+      />
     </>
   );
 };

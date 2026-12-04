@@ -53,6 +53,8 @@ function makeCharProfile(id: number, name: string, loraName: string, triggerWord
     portraitThumbnailUrl: null,
     portraitCrop: null,
     allowCivitaiShare: false,
+    isRetired: false,
+    retiredAt: null,
     aliases: [],
     loras: [
       {

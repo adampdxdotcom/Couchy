@@ -114,7 +114,8 @@ function readCouchyCivitaiSummary(): CivitaiUserProfileResponse['couchySummary']
       `SELECT
          COUNT(*) AS totalCount,
          SUM(CASE WHEN COALESCE(allow_civitai_share, 0) = 1 THEN 1 ELSE 0 END) AS eligibleCount
-       FROM characters`
+       FROM characters
+       WHERE COALESCE(is_retired, 0) = 0`
     )
     .get() as { totalCount?: number; eligibleCount?: number } | undefined;
 

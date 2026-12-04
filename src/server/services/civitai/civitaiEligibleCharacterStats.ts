@@ -34,7 +34,8 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
     .prepare(
       `SELECT id
        FROM characters
-       WHERE COALESCE(allow_civitai_share, 0) = 1`
+       WHERE COALESCE(allow_civitai_share, 0) = 1
+         AND COALESCE(is_retired, 0) = 0`
     )
     .all() as Array<{ id: number }>;
 
@@ -69,7 +70,8 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
        FROM characters c
        JOIN character_loras cl ON cl.character_id = c.id
        JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
-       WHERE COALESCE(c.allow_civitai_share, 0) = 1`
+       WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0`
     )
     .all() as LinkedLoraStatsRow[];
 
@@ -130,6 +132,7 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
          ON (ic.image_id IS NOT NULL AND d.image_id = ic.image_id)
          OR d.image_content_hash = ic.image_content_hash
        WHERE COALESCE(c.allow_civitai_share, 0) = 1
+         AND COALESCE(c.is_retired, 0) = 0
        ORDER BY d.id DESC`
     )
     .all() as CharacterDraftRow[];

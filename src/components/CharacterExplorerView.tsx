@@ -226,6 +226,44 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
           currentPortraitCrop={currentPortraitCrop}
           onBack={() => setSelectedCharId(null)}
           onFilterGallery={() => onFilterGalleryByCharacter(selectedCharacter.id)}
+          onRetireProfile={async (deleteLoraFiles) => {
+            const res = await api.retireCharacter(selectedCharacter.id, { deleteLoraFiles });
+            setSelectedCharId(null);
+            await onRefresh();
+            const freedMb =
+              res.freedBytes > 0 ? ` (${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB freed)` : '';
+            const msg =
+              res.deletedLoraFiles.length > 0
+                ? `Retired ${selectedCharacter.name} and removed ${res.deletedLoraFiles.length} LoRA file(s)${freedMb}.`
+                : `Retired ${selectedCharacter.name}.`;
+            setStatusMessage(msg);
+            onPushToast?.(msg, 'success');
+            setTimeout(() => setStatusMessage(null), 4000);
+          }}
+          onReactivateProfile={async () => {
+            const res = await api.reactivateCharacter(selectedCharacter.id, {
+              redownloadMissingLoras: true,
+            });
+            await onRefresh();
+            const parts: string[] = [`Reactivated ${selectedCharacter.name}.`];
+            if (res.queuedRedownloadFilenames.length > 0) {
+              parts.push(
+                `Queued redownload for ${res.queuedRedownloadFilenames.length} LoRA(s).`
+              );
+            }
+            if (res.unavailableRedownloadFilenames.length > 0) {
+              parts.push(
+                `${res.unavailableRedownloadFilenames.length} LoRA(s) have no saved download source.`
+              );
+            }
+            const msg = parts.join(' ');
+            setStatusMessage(msg);
+            onPushToast?.(
+              msg,
+              res.unavailableRedownloadFilenames.length > 0 ? 'warning' : 'success'
+            );
+            setTimeout(() => setStatusMessage(null), 4500);
+          }}
           onDeleteProfile={async () => {
             await api.deleteCharacter(selectedCharacter.id);
             setSelectedCharId(null);
@@ -326,7 +364,7 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
 
       <MergeCharactersModal
         isOpen={showMergeModal}
-        characters={characters}
+        characters={characters.filter((c) => !c.isRetired)}
         onClose={() => setShowMergeModal(false)}
         onMerge={handleMergeCharacters}
       />

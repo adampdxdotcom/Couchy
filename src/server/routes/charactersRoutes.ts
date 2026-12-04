@@ -7,9 +7,12 @@ import { appConfig } from '../config.ts';
 import {
   ensureCharacterPortraitIfUnset,
   getCharacterProfileById,
+  getCharacterRetirePreview,
   listCharacterProfiles,
   mergeCharacters,
+  reactivateCharacter,
   resolveCharacterPortraitId,
+  retireCharacter,
   runAssistedCharacterIdentificationForAll,
 } from '../services/characterService.ts';
 import { analyzeCharacterPortraitPhysicalTraits } from '../services/llm/llmImageAnalysisService.ts';
@@ -416,6 +419,64 @@ charactersRouter.post('/:id/merge', (req, res) => {
     res.json({ character: merged });
   } catch (err: unknown) {
     res.status(400).json({ error: getErrorMessage(err, 'Character merge failed') });
+  }
+});
+
+/**
+ * GET /api/characters/:id/retire-preview
+ * Dry-run summary of exclusive character LoRAs, disk savings, and redownload availability before retiring.
+ */
+charactersRouter.get('/:id/retire-preview', (req, res) => {
+  try {
+    const charId = Number(req.params.id);
+    if (!Number.isInteger(charId) || charId <= 0) {
+      res.status(400).json({ error: 'Valid character ID is required' });
+      return;
+    }
+    res.json({ preview: getCharacterRetirePreview(charId) });
+  } catch (err: unknown) {
+    const msg = getErrorMessage(err, 'Failed to load retire preview');
+    res.status(msg === 'Character not found' ? 404 : 400).json({ error: msg });
+  }
+});
+
+/**
+ * POST /api/characters/:id/retire
+ * Retires a character, hides their exclusive character LoRA(s), and optionally deletes verified LoRA files from disk.
+ */
+charactersRouter.post('/:id/retire', (req, res) => {
+  try {
+    const charId = Number(req.params.id);
+    if (!Number.isInteger(charId) || charId <= 0) {
+      res.status(400).json({ error: 'Valid character ID is required' });
+      return;
+    }
+    const deleteLoraFiles = Boolean(req.body?.deleteLoraFiles);
+    const result = retireCharacter(charId, { deleteLoraFiles });
+    res.json(result);
+  } catch (err: unknown) {
+    const msg = getErrorMessage(err, 'Failed to retire character');
+    res.status(msg === 'Character not found' ? 404 : 400).json({ error: msg });
+  }
+});
+
+/**
+ * POST /api/characters/:id/reactivate
+ * Restores a retired character, unhides their LoRA(s), and queues background redownloads for missing files.
+ */
+charactersRouter.post('/:id/reactivate', (req, res) => {
+  try {
+    const charId = Number(req.params.id);
+    if (!Number.isInteger(charId) || charId <= 0) {
+      res.status(400).json({ error: 'Valid character ID is required' });
+      return;
+    }
+    const redownloadMissingLoras = req.body?.redownloadMissingLoras !== false;
+    const result = reactivateCharacter(charId, { redownloadMissingLoras });
+    res.json(result);
+  } catch (err: unknown) {
+    const msg = getErrorMessage(err, 'Failed to reactivate character');
+    res.status(msg === 'Character not found' ? 404 : 400).json({ error: msg });
   }
 });
 
