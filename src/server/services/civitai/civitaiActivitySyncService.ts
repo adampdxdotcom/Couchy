@@ -787,16 +787,25 @@ export async function syncAllCivitaiShareActivity(options?: {
   changedModels?: number;
   newlyLinkedModels?: number;
 }> {
-  if (isSyncRunning) return { checkedPosts: 0, changedPosts: 0 };
+  if (isSyncRunning) {
+    logger.warn('CivitaiSync', 'Poll skipped (previous sync still running)');
+    return { checkedPosts: 0, changedPosts: 0 };
+  }
   if (!options?.deps?.fetchFn && !appConfig.civitaiApiKey?.trim()) {
+    logger.info('CivitaiSync', 'Poll skipped (no Civitai API key configured)');
     return { checkedPosts: 0, changedPosts: 0 };
   }
 
+  const pollStartedAt = Date.now();
+  const notificationsEnabled = isCivitaiNotificationsEnabledInDb();
   isSyncRunning = true;
   let checkedPosts = 0;
   let changedPosts = 0;
+  let skippedDraftPosts = 0;
+  const draftChangeNotes: string[] = [];
   let checkedAccountPosts = 0;
   let changedAccountPosts = 0;
+  let accountLogSummary = notificationsEnabled ? 'account=skipped' : 'notifications=OFF';
 
   try {
     const rows = db
@@ -843,16 +852,31 @@ export async function syncAllCivitaiShareActivity(options?: {
         lastSyncMs > 0 &&
         nowMs - lastSyncMs < minIntervalMs
       ) {
+        skippedDraftPosts += 1;
         continue;
       }
 
+      const prevR = Number(row.reaction_count || 0);
+      const prevC = Number(row.comment_count || 0);
       const changed = await syncPostIdStats(postId, row, postDeps, {
         syncComments: true,
         forceCommentCheck: false,
         allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK,
       });
       checkedPosts += 1;
-      if (changed) changedPosts += 1;
+      if (changed) {
+        changedPosts += 1;
+        if (draftChangeNotes.length < 4) {
+          const updated = db
+            .prepare(
+              `SELECT reaction_count, comment_count FROM image_civitai_drafts WHERE civitai_post_id = ? LIMIT 1`
+            )
+            .get(postId) as { reaction_count?: number; comment_count?: number } | undefined;
+          draftChangeNotes.push(
+            `#${postId} R:${prevR}->${Number(updated?.reaction_count ?? prevR)} C:${prevC}->${Number(updated?.comment_count ?? prevC)}`
+          );
+        }
+      }
 
       if (!options?.deps?.fetchFn) {
         await new Promise((r) => setTimeout(r, 150));
@@ -862,7 +886,7 @@ export async function syncAllCivitaiShareActivity(options?: {
     // Sync all recent published Civitai posts for the creator's account (Model Upload showcases & direct uploads)
     const shouldSyncAccountPosts =
       (options?.includeAccountPosts ?? (!options?.deps?.fetchFn || Boolean(options?.deps?.whoAmIFn))) &&
-      isCivitaiNotificationsEnabledInDb();
+      notificationsEnabled;
     if (shouldSyncAccountPosts) {
       try {
         const acctRes = await syncAccountCivitaiPosts({
@@ -874,7 +898,22 @@ export async function syncAllCivitaiShareActivity(options?: {
         });
         checkedAccountPosts = acctRes.checkedPosts;
         changedAccountPosts = acctRes.changedPosts;
+        const userLabel = acctRes.username ? `@${acctRes.username}` : 'unresolved';
+        const parts = [
+          `account=${userLabel}`,
+          `com=${acctRes.comStatus}(${acctRes.comImages}img)`,
+          `red=${acctRes.redStatus}(${acctRes.redImages}img)`,
+          `posts=${acctRes.checkedPosts}`,
+          `changed=${acctRes.changedPosts}`,
+        ];
+        if (acctRes.seededBaseline) parts.push('baseline=seeded');
+        if (acctRes.topPostSummary) parts.push(`top=${acctRes.topPostSummary}`);
+        if (acctRes.changeNotes.length > 0) {
+          parts.push(`[${acctRes.changeNotes.join(', ')}]`);
+        }
+        accountLogSummary = parts.join(' ');
       } catch (acctErr) {
+        accountLogSummary = 'account=error';
         logger.warn('CivitaiSync', 'Failed to sync account-wide Civitai posts', acctErr);
       }
     }
@@ -887,20 +926,27 @@ export async function syncAllCivitaiShareActivity(options?: {
     let checkedModels = 0;
     let changedModels = 0;
     let newlyLinkedModels = 0;
+    let modelLogSummary = 'models=skip';
     const shouldSyncModels =
-      (options?.includeModels ?? !options?.deps?.fetchFn) && isCivitaiNotificationsEnabledInDb();
+      (options?.includeModels ?? !options?.deps?.fetchFn) && notificationsEnabled;
 
     if (shouldSyncModels) {
       // Refresh own uploaded models performance & record snapshots every minute (2 fast REST calls)
       try {
-        await getCivitaiUploadedModelsPerformance({
+        const perf = await getCivitaiUploadedModelsPerformance({
           forceRefresh: false,
           deps: {
             fetchFn: options?.deps?.fetchFn,
             listCommentsFn: sharedListCommentsFn,
           },
         });
+        const totalDownloads = perf.items.reduce(
+          (sum, m) => sum + Number(m.stats?.downloadCount || 0),
+          0
+        );
+        modelLogSummary = `models=${perf.items.length}(dl=${totalDownloads})`;
       } catch (snapErr) {
+        modelLogSummary = 'models=err';
         logger.warn('CivitaiSync', 'Failed to record uploaded model metric snapshots', snapErr);
       }
 
@@ -937,6 +983,24 @@ export async function syncAllCivitaiShareActivity(options?: {
       }
     }
 
+    const unseenItems = listUnseenCivitaiActivity();
+    const unseenLocal = unseenItems.filter((i) => i.imageId !== null).length;
+    const unseenAccount = unseenItems.length - unseenLocal;
+    const draftSummary = [
+      `drafts=${checkedPosts}/${seenPosts.size}`,
+      skippedDraftPosts > 0 ? `(cooldownSkip=${skippedDraftPosts})` : '',
+      `changed=${changedPosts}`,
+      draftChangeNotes.length > 0 ? `[${draftChangeNotes.join(', ')}]` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const durationMs = Date.now() - pollStartedAt;
+
+    logger.info(
+      'CivitaiSync',
+      `Poll (${durationMs}ms) | ${draftSummary} | ${accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelLogSummary}`
+    );
+
     return {
       checkedPosts,
       changedPosts,
@@ -961,6 +1025,11 @@ export async function syncAllCivitaiShareActivity(options?: {
  */
 export function startCivitaiActivityScheduler(): void {
   if (activitySyncTimer) return;
+
+  logger.info(
+    'CivitaiSync',
+    `Started ${Math.round(DEFAULT_BACKGROUND_INTERVAL_MS / 1000)}s Civitai poll scheduler (first poll in 10s)`
+  );
 
   activityStartupTimer = setTimeout(() => {
     syncAllCivitaiShareActivity().catch(() => {});

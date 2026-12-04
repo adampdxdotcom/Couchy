@@ -96,15 +96,29 @@ function safeParseJsonArray<T>(raw: unknown): T[] {
   }
 }
 
+export interface SyncAccountPostsResult {
+  username: string | null;
+  comStatus: string;
+  comImages: number;
+  redStatus: string;
+  redImages: number;
+  checkedPosts: number;
+  changedPosts: number;
+  seededBaseline: boolean;
+  topPostSummary: string | null;
+  changeNotes: string[];
+}
+
 /** Fetches up to `maxPages` of a creator's newest images on a given Civitai domain. */
 async function fetchCreatorImagesForDomain(
   username: string,
   domain: CivitaiDomain,
   fetchFn: typeof fetch,
   maxPages = MAX_FEED_PAGES
-): Promise<RawFeedImage[]> {
+): Promise<{ items: RawFeedImage[]; status: string }> {
   const headers = getCivitaiHeaders();
   const collected: RawFeedImage[] = [];
+  let status = 'ok';
   let nextUrl: string | null =
     `https://${domain}/api/v1/images?username=${encodeURIComponent(username)}&sort=Newest&nsfw=X&limit=${PAGE_LIMIT}`;
 
@@ -114,6 +128,7 @@ async function fetchCreatorImagesForDomain(
     try {
       const res = await fetchFn(nextUrl, { headers, signal: controller.signal });
       clearTimeout(timer);
+      status = String(res.status);
       if (!res.ok) break;
 
       const data = (await res.json()) as { items?: any[]; metadata?: { nextPage?: string } };
@@ -145,13 +160,14 @@ async function fetchCreatorImagesForDomain(
       const rawNext = data?.metadata?.nextPage;
       const safeNext = toSafeHttpUrl(rawNext);
       nextUrl = safeNext && safeNext.includes(domain) ? safeNext : null;
-    } catch {
+    } catch (err: any) {
       clearTimeout(timer);
+      status = err?.name === 'AbortError' ? 'timeout' : 'err';
       break;
     }
   }
 
-  return collected;
+  return { items: collected, status };
 }
 
 /** Merges `.com` and `.red` creator feeds by image ID and aggregates image stats by `postId`. */
@@ -271,10 +287,27 @@ function groupCreatorImagesByPost(
  */
 export async function syncAccountCivitaiPosts(options?: {
   deps?: SyncAccountPostsDeps;
-}): Promise<{ checkedPosts: number; changedPosts: number }> {
+}): Promise<SyncAccountPostsResult> {
+  const emptyResult = (
+    username: string | null,
+    comStatus = 'skip',
+    redStatus = 'skip'
+  ): SyncAccountPostsResult => ({
+    username,
+    comStatus,
+    comImages: 0,
+    redStatus,
+    redImages: 0,
+    checkedPosts: 0,
+    changedPosts: 0,
+    seededBaseline: false,
+    topPostSummary: null,
+    changeNotes: [],
+  });
+
   const fetchFn = options?.deps?.fetchFn || fetch;
   if (!options?.deps?.fetchFn && !appConfig.civitaiApiKey?.trim()) {
-    return { checkedPosts: 0, changedPosts: 0 };
+    return emptyResult(null);
   }
 
   const username = await resolveAuthenticatedCivitaiUsername({
@@ -284,18 +317,22 @@ export async function syncAccountCivitaiPosts(options?: {
     },
   });
   if (!username) {
-    return { checkedPosts: 0, changedPosts: 0 };
+    return emptyResult(null, 'no-user', 'no-user');
   }
 
   // Fetch page 1-2 on civitai.com and page 1 on civitai.red to catch both SFW and .red-only posts
-  const [comItems, redItems] = await Promise.all([
+  const [comRes, redRes] = await Promise.all([
     fetchCreatorImagesForDomain(username, 'civitai.com', fetchFn, MAX_FEED_PAGES),
     fetchCreatorImagesForDomain(username, 'civitai.red', fetchFn, 1),
   ]);
 
-  const groupedPosts = groupCreatorImagesByPost(comItems, redItems);
+  const groupedPosts = groupCreatorImagesByPost(comRes.items, redRes.items);
   if (groupedPosts.length === 0) {
-    return { checkedPosts: 0, changedPosts: 0 };
+    return {
+      ...emptyResult(username, comRes.status, redRes.status),
+      comImages: comRes.items.length,
+      redImages: redRes.items.length,
+    };
   }
 
   const baselineRow = db
@@ -322,6 +359,7 @@ export async function syncAccountCivitaiPosts(options?: {
   const canQueryComments = Boolean(options?.deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
   const nowMs = Date.now();
   let changedPosts = 0;
+  const changeNotes: string[] = [];
 
   const insertStmt = db.prepare(
     `INSERT INTO civitai_account_posts (
@@ -452,6 +490,9 @@ export async function syncAccountCivitaiPosts(options?: {
         (post.reactionCount > initialSeenReactions || nextCommentCount > initialSeenComments)
       ) {
         changedPosts += 1;
+        if (changeNotes.length < 4) {
+          changeNotes.push(`#${post.postId} new(R=${post.reactionCount},C=${nextCommentCount})`);
+        }
       }
       continue;
     }
@@ -486,10 +527,31 @@ export async function syncAccountCivitaiPosts(options?: {
 
     if (statsChanged) {
       changedPosts += 1;
+      if (changeNotes.length < 4) {
+        changeNotes.push(
+          `#${post.postId} R:${prevReaction}->${post.reactionCount} C:${prevComments}->${nextCommentCount}`
+        );
+      }
     }
   }
 
-  return { checkedPosts: groupedPosts.length, changedPosts };
+  const top = groupedPosts[0];
+  const topPostSummary = top
+    ? `#${top.postId}(R=${top.reactionCount},C=${top.restCommentCount})`
+    : null;
+
+  return {
+    username,
+    comStatus: comRes.status,
+    comImages: comRes.items.length,
+    redStatus: redRes.status,
+    redImages: redRes.items.length,
+    checkedPosts: groupedPosts.length,
+    changedPosts,
+    seededBaseline: !hadExistingBaseline,
+    topPostSummary,
+    changeNotes,
+  };
 }
 
 /**
