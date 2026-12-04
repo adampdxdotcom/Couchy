@@ -147,22 +147,28 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   const activeFeaturedLeaderboardPosition =
     featuredDomainRank?.position ?? profile?.stats.leaderboardPosition ?? null;
 
-  const statItems = profile
-    ? [
-        { label: 'Models', value: profile.stats.uploadCount },
-        { label: 'Followers', value: profile.stats.followerCount },
-        { label: 'Following', value: profile.stats.followingCount },
-        { label: 'Downloads', value: profile.stats.downloadCount },
-        { label: 'Reactions', value: profile.stats.thumbsUpCount },
-        { label: 'Generations', value: profile.stats.generationCount },
-        { label: 'Buzz Tipped', value: profile.stats.tippedAmountCount },
-        {
-          label: activeFeaturedLeaderboardId ? `Rank (${activeFeaturedLeaderboardId})` : 'Rank',
-          value: activeFeaturedLeaderboardPosition,
-          prefix: '#',
-        },
-      ].filter((item): item is { label: string; value: number; prefix?: string } => item.value !== null)
-    : [];
+  const rawStatItems: Array<{ label: string; value: number | null; prefix?: string; exact?: boolean }> =
+    profile
+      ? [
+          { label: 'Models', value: profile.stats.uploadCount },
+          { label: 'Followers', value: profile.stats.followerCount },
+          { label: 'Following', value: profile.stats.followingCount },
+          { label: 'Downloads', value: profile.stats.downloadCount, exact: true },
+          { label: 'Reactions', value: profile.stats.thumbsUpCount },
+          { label: 'Generations', value: profile.stats.generationCount },
+          { label: 'Buzz Tipped', value: profile.stats.tippedAmountCount },
+          {
+            label: activeFeaturedLeaderboardId ? `Rank (${activeFeaturedLeaderboardId})` : 'Rank',
+            value: activeFeaturedLeaderboardPosition,
+            prefix: '#',
+            exact: true,
+          },
+        ]
+      : [];
+  const statItems = rawStatItems.filter(
+    (item): item is { label: string; value: number; prefix?: string; exact?: boolean } =>
+      item.value !== null
+  );
 
   const joinedLabel = formatJoinDate(profile?.createdAt ?? null);
   const displayName = profile?.username || 'Civitai Account';
@@ -386,11 +392,12 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                 {statItems.map((stat) => (
                   <div key={stat.label} className="min-w-0">
                     <div className="text-[11px] text-zinc-400 truncate">{stat.label}</div>
-                    <div className="text-sm font-display font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
+                    <div
+                      title={`${stat.prefix || ''}${stat.value.toLocaleString()}`}
+                      className="text-sm font-display font-semibold font-mono tabular-nums text-zinc-100 mt-0.5"
+                    >
                       {stat.prefix || ''}
-                      {stat.prefix === '#'
-                        ? stat.value.toLocaleString()
-                        : formatCompactCount(stat.value)}
+                      {stat.exact ? stat.value.toLocaleString() : formatCompactCount(stat.value)}
                     </div>
                   </div>
                 ))}
