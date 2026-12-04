@@ -8,8 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json .npmrc ./
-RUN npm install --legacy-peer-deps
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci --legacy-peer-deps
 
 COPY . .
 RUN npm run build && \
