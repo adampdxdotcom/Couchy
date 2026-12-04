@@ -94,6 +94,7 @@ function buildSafeConfigSnapshot(): HealthConfigSnapshot {
     uploadedImagesDir: appConfig.uploadedImagesDir,
     hasCivitaiKey: Boolean(appConfig.civitaiApiKey),
     hasHfToken: Boolean(appConfig.hfApiToken),
+    authEnabled: Boolean(appConfig.authEnabled),
     scheduledBackupHours: appConfig.scheduledBackupHours,
     quickGenBoxEnabled: getBoolSetting('quick_gen_box_enabled', true, settingsMap),
     saveUploadedPromptImages: getBoolSetting('save_uploaded_prompt_images', false, settingsMap),
@@ -159,7 +160,13 @@ function validateAbsoluteDirectoryPath(rawPath: unknown, fieldName: string): str
  * GET /api/health
  * Health check and high-level system statistics.
  */
-systemRouter.get('/health', (_req, res) => {
+systemRouter.get('/health', (req, res) => {
+  // Keep Docker healthchecks green without leaking library stats or paths while signed out
+  if (appConfig.authEnabled && !req.authUser) {
+    res.json({ status: 'ok', authEnabled: true });
+    return;
+  }
+
   const imgCount = (
     db
       .prepare(
@@ -178,6 +185,7 @@ systemRouter.get('/health', (_req, res) => {
 
   res.json({
     status: 'ok',
+    authEnabled: Boolean(appConfig.authEnabled),
     counts: {
       images: imgCount,
       characters: charCount,

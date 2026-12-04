@@ -19,6 +19,9 @@ async function startServer() {
   const readyPromise = (async () => {
     const [
       { runMigrations },
+      { syncEnvAdminBootstrap },
+      { attachAuthSession, requireAuth },
+      { authRouter },
       { imagesRouter },
       { charactersRouter },
       { modelsAndWorkflowsRouter },
@@ -31,6 +34,9 @@ async function startServer() {
       viteInstance,
     ] = await Promise.all([
       import('./src/server/db.ts'),
+      import('./src/server/services/authService.ts'),
+      import('./src/server/middleware/authMiddleware.ts'),
+      import('./src/server/routes/authRoutes.ts'),
       import('./src/server/routes/imagesRoutes.ts'),
       import('./src/server/routes/charactersRoutes.ts'),
       import('./src/server/routes/modelsAndWorkflowsRoutes.ts'),
@@ -54,9 +60,15 @@ async function startServer() {
     ]);
 
     runMigrations();
+    syncEnvAdminBootstrap();
 
-    // Read-only POST endpoints that must not bump workspaceVersion (e.g. gallery queries)
+    // Read-only POST endpoints that must not bump workspaceVersion (e.g. gallery queries, auth)
     const readOnlyApiPostPaths = new Set([
+      '/auth/login',
+      '/auth/setup',
+      '/auth/logout',
+      '/auth/change-password',
+      '/auth/logout-all',
       '/images/query',
       '/images/export-zip',
       '/comfyui/test',
@@ -69,6 +81,10 @@ async function startServer() {
       '/generation/interrogate-image',
       '/generation/civitai-image',
     ]);
+
+    innerApp.use('/api', attachAuthSession);
+    innerApp.use('/api/auth', authRouter);
+    innerApp.use('/api', requireAuth);
 
     innerApp.use('/api', (req, res, next) => {
       if (

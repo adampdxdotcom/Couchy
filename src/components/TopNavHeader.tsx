@@ -8,18 +8,21 @@ import {
   Heart,
   Images,
   Info,
+  KeyRound,
   Layers,
   Loader2,
+  LogOut,
   Menu,
   MessageSquare,
   Settings,
   Share2,
   Trash2,
+  User,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
-import type { CivitaiActivityAlertSummary } from '../shared/apiTypes.ts';
+import type { AuthUser, CivitaiActivityAlertSummary } from '../shared/apiTypes.ts';
 import type { AppToastMessage, ComfyUiLiveStatus } from '../shared/types.ts';
 
 export type WorkspaceTab =
@@ -49,6 +52,9 @@ interface TopNavHeaderProps {
   onMarkCivitaiAccountPostSeen?: (postId: number) => void;
   onDismissCivitaiAlert?: () => void;
   hasCivitaiKey?: boolean;
+  authUser?: AuthUser | null;
+  onLogout?: () => void;
+  onOpenAccountSettings?: () => void;
 }
 
 /** Rewrites civitai.com/civitai.red URLs to match the user's persisted Red switch preference. */
@@ -88,6 +94,9 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   onMarkCivitaiAccountPostSeen,
   onDismissCivitaiAlert,
   hasCivitaiKey = false,
+  authUser = null,
+  onLogout,
+  onOpenAccountSettings,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
@@ -323,13 +332,18 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                     comfyStatus.online ? 'bg-emerald-400' : 'bg-zinc-500'
                   }`}
                 />
-                <span className="truncate text-zinc-300">
-                  {messages.length > 0
-                    ? messages[0].text
-                    : comfyStatus.online
-                    ? 'ComfyUI Ready'
-                    : 'ComfyUI Offline'}
-                </span>
+                {messages.length > 0 ? (
+                  <span className="truncate text-zinc-300">{messages[0].text}</span>
+                ) : authUser ? (
+                  <span className="inline-flex items-center gap-1.5 min-w-0 text-zinc-200">
+                    <User className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                    <span className="truncate">{authUser.username}</span>
+                  </span>
+                ) : (
+                  <span className="truncate text-zinc-300">
+                    {comfyStatus.online ? 'ComfyUI Ready' : 'ComfyUI Offline'}
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -361,6 +375,51 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
         {/* Dropdown Panel: Live ComfyUI Summary + Last 10 Messages */}
         {dropdownOpen && (
           <div className="absolute right-0 mt-2 w-[calc(100vw-1.75rem)] sm:w-96 max-w-sm bg-zinc-950/98 backdrop-blur-2xl border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden z-50 text-xs">
+            {/* Signed-in Account Bar (shown only when AUTH_ENABLED=true) */}
+            {authUser && (
+              <div className="px-4 py-2.5 bg-zinc-900/95 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-lg bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center shrink-0">
+                    <User className="w-3.5 h-3.5 text-indigo-300" />
+                  </div>
+                  <span className="font-semibold text-zinc-100 truncate">{authUser.username}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-800 border border-zinc-700/80 text-[10px] font-mono uppercase text-zinc-300 shrink-0">
+                    {authUser.role}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenAccountSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        onOpenAccountSettings();
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-[11px] text-zinc-300 hover:text-zinc-100 cursor-pointer transition-colors"
+                      title="Manage password and active sessions"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>Account</span>
+                    </button>
+                  )}
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        onLogout();
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-[11px] text-rose-200 cursor-pointer transition-colors"
+                      title="Sign out of Couchy"
+                    >
+                      <LogOut className="w-3 h-3" />
+                      <span>Sign Out</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Live ComfyUI Queue Status Header */}
             <div className="px-4 py-3 bg-zinc-900/70 border-b border-zinc-800/80 space-y-2">
               <div className="flex items-center justify-between">

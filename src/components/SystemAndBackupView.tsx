@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Server,
   Share2,
+  ShieldCheck,
   Sparkles,
   Tags,
 } from 'lucide-react';
@@ -18,7 +19,7 @@ import type {
   ModelInventoryItem,
   WorkflowLibraryItem,
 } from '../shared/types.ts';
-import type { GenerationReadinessResponse } from '../shared/apiTypes.ts';
+import type { AuthUser, GenerationReadinessResponse } from '../shared/apiTypes.ts';
 import { WorkspacePreferencesSection } from './system/WorkspacePreferencesSection.tsx';
 import { QuickGenAndPillsSection } from './system/QuickGenAndPillsSection.tsx';
 import { VisualTaggerSection } from './system/VisualTaggerSection.tsx';
@@ -31,6 +32,7 @@ import { CollectionsAndScannerSection } from './system/CollectionsAndScannerSect
 import { SystemHelpSection } from './system/SystemHelpSection.tsx';
 import { StatsSection } from './system/StatsSection.tsx';
 import { CivitaiSettingsSection } from './system/CivitaiSettingsSection.tsx';
+import { AccountSecuritySection } from './system/AccountSecuritySection.tsx';
 import { useLmStudioSettings } from './system/useLmStudioSettings.ts';
 import { useSystemConfigAndTools } from './system/useSystemConfigAndTools.ts';
 import { WorkflowLibraryView } from './WorkflowLibraryView.tsx';
@@ -45,6 +47,7 @@ export type SystemSubTab =
   | 'civitai'
   | 'backup'
   | 'scanner'
+  | 'account'
   | 'help';
 
 const SYSTEM_SUB_TABS: {
@@ -52,6 +55,7 @@ const SYSTEM_SUB_TABS: {
   label: string;
   icon: React.FC<{ className?: string }>;
   requiresCivitaiKey?: boolean;
+  requiresAuth?: boolean;
 }[] = [
   { id: 'tagger', label: 'Search', icon: Tags },
   { id: 'quick_gen', label: 'Quick Gen & Pills', icon: Sparkles },
@@ -62,6 +66,7 @@ const SYSTEM_SUB_TABS: {
   { id: 'civitai', label: 'Civitai', icon: Share2, requiresCivitaiKey: true },
   { id: 'backup', label: 'Database', icon: Database },
   { id: 'scanner', label: 'Metadata', icon: RefreshCw },
+  { id: 'account', label: 'Account', icon: ShieldCheck, requiresAuth: true },
   { id: 'help', label: 'Help', icon: BookOpen },
 ];
 
@@ -77,6 +82,9 @@ interface SystemAndBackupViewProps {
   checkpoints: string[];
   onOpenImage: (img: ImageRecord) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  authUser?: AuthUser | null;
+  envAdminManaged?: boolean;
+  onLogout?: () => Promise<void>;
 }
 
 /**
@@ -95,6 +103,9 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
   checkpoints,
   onOpenImage,
   onPushToast,
+  authUser = null,
+  envAdminManaged = false,
+  onLogout,
 }) => {
   const hasCivitaiKey = Boolean(healthData?.config?.hasCivitaiKey);
   const [activeSubTab, setActiveSubTab] = useState<SystemSubTab>(initialSubTab);
@@ -103,12 +114,12 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
     setActiveSubTab(initialSubTab);
   }, [initialSubTab]);
 
-  // Gracefully fall back if Civitai API key is inactive while on the Civitai sub-tab
+  // Gracefully fall back if a conditional sub-tab becomes unavailable
   useEffect(() => {
-    if (!hasCivitaiKey && activeSubTab === 'civitai') {
+    if ((!hasCivitaiKey && activeSubTab === 'civitai') || (!authUser && activeSubTab === 'account')) {
       setActiveSubTab('tagger');
     }
-  }, [hasCivitaiKey, activeSubTab]);
+  }, [hasCivitaiKey, authUser, activeSubTab]);
 
   const lm = useLmStudioSettings();
   const sys = useSystemConfigAndTools({
@@ -118,7 +129,7 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
   });
 
   const visibleSubTabs = SYSTEM_SUB_TABS.filter(
-    (tab) => !tab.requiresCivitaiKey || hasCivitaiKey
+    (tab) => (!tab.requiresCivitaiKey || hasCivitaiKey) && (!tab.requiresAuth || Boolean(authUser))
   );
 
   return (
@@ -297,6 +308,15 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
       )}
 
       {activeSubTab === 'stats' && <StatsSection />}
+
+      {activeSubTab === 'account' && authUser && onLogout && (
+        <AccountSecuritySection
+          authUser={authUser}
+          envAdminManaged={envAdminManaged}
+          onLogout={onLogout}
+          onPushToast={onPushToast}
+        />
+      )}
 
       {activeSubTab === 'help' && <SystemHelpSection lmStatus={lm.lmStatus} />}
     </div>

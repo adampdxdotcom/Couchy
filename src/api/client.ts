@@ -40,6 +40,8 @@ import type {
   WorkflowLibraryItem,
 } from '../shared/types.ts';
 import type {
+  AuthStatusResponse,
+  AuthUser,
   CivitaiArticleDetail,
   CivitaiArticlesListResponse,
   CivitaiArticleUploadImageResponse,
@@ -80,9 +82,15 @@ import type {
  * Typed API client for ComfyUI Gallery backend endpoints.
  */
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const { headers: customHeaders, ...restOptions } = options || {};
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
+    credentials: 'same-origin',
+    ...restOptions,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Couchy',
+      ...(customHeaders as Record<string, string> | undefined),
+    },
   });
   if (!res.ok) {
     let errMsg = `HTTP ${res.status}`;
@@ -94,6 +102,9 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       // ignore parse error
     }
+    if (res.status === 401 && errCode === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('couchy:auth-required'));
+    }
     const err = new Error(errMsg) as Error & { code?: string; status?: number };
     err.code = errCode;
     err.status = res.status;
@@ -103,6 +114,37 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Authentication (opt-in via AUTH_ENABLED=true)
+  getAuthStatus: () => requestJson<AuthStatusResponse>('/api/auth/me'),
+
+  setupInitialAdmin: (payload: { username: string; password: string }) =>
+    requestJson<{ user: AuthUser }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { username: string; password: string }) =>
+    requestJson<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  changePassword: (payload: { currentPassword: string; newPassword: string }) =>
+    requestJson<{ ok: boolean; revokedOtherSessions: number }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logoutOtherSessions: () =>
+    requestJson<{ ok: boolean; revokedCount: number }>('/api/auth/logout-all', {
+      method: 'POST',
+    }),
+
   getHealth: () => requestJson<HealthResponse>('/api/health'),
 
   updateConfig: (payload: UpdateConfigPayload) =>
@@ -270,11 +312,18 @@ export const api = {
   }) => {
     const res = await fetch('/api/images/export-zip', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'Couchy',
+      },
       body: JSON.stringify(params),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'ZIP export failed' }));
+      if (res.status === 401 && err?.code === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('couchy:auth-required'));
+      }
       throw new Error(err.error || 'ZIP export failed');
     }
     const blob = await res.blob();

@@ -39,6 +39,7 @@ export interface HealthConfigSnapshot {
   uploadedImagesDir: string;
   hasCivitaiKey: boolean;
   hasHfToken: boolean;
+  authEnabled?: boolean;
   scheduledBackupHours: number;
   quickGenBoxEnabled: boolean;
   saveUploadedPromptImages: boolean;
@@ -53,8 +54,25 @@ export interface HealthConfigSnapshot {
   autoCleanCopiedModelsHours: number;
 }
 
+export type AuthUserRole = 'admin' | 'editor' | 'viewer';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  role: AuthUserRole;
+  createdAt: string;
+}
+
+export interface AuthStatusResponse {
+  authEnabled: boolean;
+  needsSetup: boolean;
+  envAdminManaged: boolean;
+  user: AuthUser | null;
+}
+
 export interface HealthResponse {
   status: 'ok';
+  authEnabled?: boolean;
   counts: {
     images: number;
     characters: number;

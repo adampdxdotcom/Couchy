@@ -47,7 +47,7 @@ services:
 
 > **Port Mapping**: Host port `9980` maps to container port `8080`; change `"9980:8080"` as needed.
 >
-> **Security & Network Exposure**: Couchy is designed for local or trusted-network use and does not include built-in user login. Do not expose port `9980` directly to the public internet—keep it on `localhost`, a trusted LAN, Tailscale/VPN, or behind an authenticating reverse proxy.
+> **Security & Network Exposure**: Couchy runs with login disabled by default (`AUTH_ENABLED=false`) for frictionless local and trusted-LAN setups. Set `AUTH_ENABLED=true` in `.env` to require an admin login backed by 30-day `HttpOnly` session cookies—create the admin account on first visit, or pre-seed/reset it with `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`. Toggling `AUTH_ENABLED` off never deletes accounts or library data. Do not expose unencrypted HTTP directly to the public internet; use HTTPS via a reverse proxy or Tailscale/VPN.
 
 ## ComfyUI `extra_model_paths.yaml` (For Downloaded Models)
 
@@ -108,6 +108,9 @@ couchy_downloads:
 | `DOWNLOADS_DIR` | `/downloads` | Target directory for downloaded models |
 | `CIVITAI_API_KEY` | *(Optional)* | Civitai API token for search, metadata, authenticated downloads, draft sharing, model uploading/editing, and performance/activity sync |
 | `HF_API_TOKEN` | *(Optional)* | Hugging Face token for gated downloads |
+| `AUTH_ENABLED` | `false` | Set to `true` to require built-in login across all API routes and media endpoints |
+| `AUTH_ADMIN_USERNAME` | *(Optional)* | Admin username used with `AUTH_ADMIN_PASSWORD` bootstrap (defaults to `admin` when password is set) |
+| `AUTH_ADMIN_PASSWORD` | *(Optional)* | Optional startup bootstrap/reset password (min 8 chars); leave blank for one-time browser setup |
 
 ## Customizing Agent Prompts
 
@@ -128,11 +131,12 @@ Couchy runs as a single Node.js service (React + TypeScript + Tailwind CSS front
 - **Local LLM Proxy**: Server-side `/v1/models` and `/v1/chat/completions` client (plus LM Studio `/api/v0/models` vision detection) with `90s` interrogation/expansion timeouts and ranked cross-chapter User Manual retrieval for **Ask the Docs**.
 - **Civitai Integration (Downloader, URL Import, Model Uploader/Editor, Performance & Activity Sync)**: Queries `civitai.com` and `civitai.red` REST APIs for model search, hash/URL lookup, link healing, creator upload discovery, and Krea 2 image/post prompt+LoRA import; posts deterministic private drafts (`publish: false`) via Civitai MCP with in-memory multi-LoRA metadata injection; uploads/schedules new LoRA models and versions or edits existing Draft/Scheduled/Published models, versions, rich-text posts, and appended sample images via server-side Civitai tRPC + presigned multipart uploads; and runs a **15-minute background sync** (gated by `civitai_activity_notifications_enabled`) that updates shared post reactions/comments in `image_civitai_drafts`, auto-matches creator LoRAs by hash, caches model/version stats and MCP `model` comments on `models`, and records deduplicated model metric snapshots in `civitai_model_metric_snapshots` for D/W/M/Y performance charts.
 - **In-Memory Export Metadata Injection**: Single downloads (`GET /api/images/:id/file?download=1`) and ZIP exports (`POST /api/images/export-zip`) stream original read-only files directly when both `insert_couchy_metadata_on_export` and `insert_civitai_metadata_on_export` are `0` (default). When enabled, Couchy injects metadata in-memory—performing lossless PNG `tEXt`/`iTXt` chunk insertion (`XML:com.adobe.xmp`, `couchy`, and/or `parameters`) without re-encoding pixels or stripping ComfyUI chunks, and merging XMP + EXIF (`Software`, `ImageDescription`, `UserComment`) via `sharp` for JPEG/WebP.
+- **Optional Authentication (`AUTH_ENABLED=true`)**: Uses SQLite `users` (with a `role` column ready for future multi-user permissions) and `user_sessions` tables. Passwords are stored as salted `scrypt` hashes, and browsers receive a 30-day `HttpOnly` `couchy_session` cookie whose SHA-256 hash is verified per request. When enabled and signed out, all `/api/*` routes return `401 AUTH_REQUIRED` except `/api/auth/*` and `GET /api/health` (which returns a minimal `{ status: "ok", authEnabled: true }` payload so Docker healthchecks keep passing without exposing library counts or paths). Users can change their password or revoke other active sessions under **System &rarr; Account** or from the top-right status dropdown.
 - **Core SQLite Domain Groups**:
   - *Images & Metadata*: `images`, `image_metadata`, `image_loras`, `image_models`, `image_visual_tags`, `image_workflows`, `image_civitai_drafts`
   - *Series & Generations*: `image_series`, `image_series_items`, `generation_batches`, `generation_items`, `reproduction_jobs`
   - *Curation & Characters*: `ratings`, `tags`, `image_tags`, `collections`, `collection_images`, `saved_searches`, `characters`, `character_aliases`, `character_loras`, `character_workflows`, `character_face_embeddings`, `image_characters`
-  - *Models & System*: `models`, `civitai_model_metric_snapshots`, `lora_presets`, `lora_preset_items`, `download_jobs`, `downloaded_model_copies`, `pending_lora_character_tasks`, `workflows`, `workflow_mappings`, `prompt_templates`, `lm_studio_settings`, `lm_studio_prompt_templates`, `app_settings`, `scan_jobs`, `schema_migrations`
+  - *Models, Auth & System*: `models`, `civitai_model_metric_snapshots`, `lora_presets`, `lora_preset_items`, `download_jobs`, `downloaded_model_copies`, `pending_lora_character_tasks`, `workflows`, `workflow_mappings`, `prompt_templates`, `lm_studio_settings`, `lm_studio_prompt_templates`, `app_settings`, `scan_jobs`, `users`, `user_sessions`, `schema_migrations`
 
 ## Backup, Restore & Maintenance
 

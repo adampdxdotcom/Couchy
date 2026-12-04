@@ -4,9 +4,13 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { api } from './api/client.ts';
-import type { GenerationReadinessResponse } from './shared/apiTypes.ts';
+import type {
+  AuthStatusResponse,
+  AuthUser,
+  GenerationReadinessResponse,
+} from './shared/apiTypes.ts';
 import type { ImageRecord } from './shared/types.ts';
 import { TopNavHeader, type WorkspaceTab } from './components/TopNavHeader.tsx';
 import { GalleryFilterBar, type GalleryViewLayout } from './components/GalleryFilterBar.tsx';
@@ -18,13 +22,20 @@ import { LoraAndModelManagerView } from './components/LoraAndModelManagerView.ts
 import { CivitaiWorkspaceView } from './components/CivitaiWorkspaceView.tsx';
 import { SystemAndBackupView, type SystemSubTab } from './components/SystemAndBackupView.tsx';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
+import { AuthGateScreen } from './components/auth/AuthGateScreen.tsx';
 import { useAppToasts } from './hooks/useAppToasts.ts';
 import { INITIAL_FILTERS, useWorkspaceData } from './hooks/useWorkspaceData.ts';
 import { useLiveStatusPolling } from './hooks/useLiveStatusPolling.ts';
 import { useGalleryImageActions } from './hooks/useGalleryImageActions.ts';
 import { useCivitaiNotifications } from './hooks/useCivitaiNotifications.ts';
 
-export default function App() {
+interface AuthenticatedAppProps {
+  authUser: AuthUser | null;
+  envAdminManaged: boolean;
+  onLogout: () => Promise<void>;
+}
+
+function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: AuthenticatedAppProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('gallery');
   const [systemSubTab, setSystemSubTab] = useState<SystemSubTab>('tagger');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -267,6 +278,14 @@ export default function App() {
           onMarkCivitaiAccountPostSeen={civitaiNotifications.handleMarkCivitaiAccountPostSeen}
           onDismissCivitaiAlert={civitaiNotifications.handleDismissCivitaiAlert}
           hasCivitaiKey={hasCivitaiKey}
+          authUser={authUser}
+          onLogout={() => {
+            void onLogout();
+          }}
+          onOpenAccountSettings={() => {
+            setSystemSubTab('account');
+            setActiveTab('system');
+          }}
         />
 
         {activeTab === 'gallery' && (
@@ -565,6 +584,9 @@ export default function App() {
             checkpoints={workspace.checkpoints}
             onOpenImage={(img) => openInspectedImage(img.id, null, img)}
             onPushToast={toasts.pushToast}
+            authUser={authUser}
+            envAdminManaged={envAdminManaged}
+            onLogout={onLogout}
           />
         )}
       </main>
@@ -682,5 +704,97 @@ export default function App() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Top-level entry point that checks opt-in auth status before mounting the workspace,
+ * preventing unauthorized polling or data loading while signed out.
+ */
+export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authLoadError, setAuthLoadError] = useState<string | null>(null);
+
+  const loadAuthStatus = useCallback(async () => {
+    try {
+      setAuthLoadError(null);
+      const status = await api.getAuthStatus();
+      setAuthStatus(status);
+    } catch (err: any) {
+      setAuthLoadError(err?.message || 'Unable to reach Couchy server.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
+
+  useEffect(() => {
+    const handleAuthRequired = () => {
+      setAuthStatus((prev) =>
+        prev
+          ? { ...prev, authEnabled: true, user: null }
+          : { authEnabled: true, needsSetup: false, envAdminManaged: false, user: null }
+      );
+      void loadAuthStatus();
+    };
+    window.addEventListener('couchy:auth-required', handleAuthRequired);
+    return () => {
+      window.removeEventListener('couchy:auth-required', handleAuthRequired);
+    };
+  }, [loadAuthStatus]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session state even if network request fails
+    }
+    setAuthStatus((prev) => (prev ? { ...prev, user: null } : prev));
+  }, []);
+
+  if (!authStatus) {
+    return (
+      <div className="min-h-screen w-full bg-zinc-950 text-zinc-200 flex items-center justify-center p-6">
+        {authLoadError ? (
+          <div className="max-w-sm w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-5 text-center space-y-3">
+            <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
+            <p className="text-sm text-zinc-200">{authLoadError}</p>
+            <button
+              type="button"
+              onClick={() => void loadAuthStatus()}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <Loader2 className="w-5 h-5 text-indigo-400 animate-spin" />
+        )}
+      </div>
+    );
+  }
+
+  if (authStatus.authEnabled && !authStatus.user) {
+    return (
+      <AuthGateScreen
+        needsSetup={authStatus.needsSetup}
+        onAuthenticated={(user) =>
+          setAuthStatus((prev) =>
+            prev
+              ? { ...prev, needsSetup: false, user }
+              : { authEnabled: true, needsSetup: false, envAdminManaged: false, user }
+          )
+        }
+      />
+    );
+  }
+
+  return (
+    <AuthenticatedApp
+      authUser={authStatus.user}
+      envAdminManaged={authStatus.envAdminManaged}
+      onLogout={handleLogout}
+    />
   );
 }

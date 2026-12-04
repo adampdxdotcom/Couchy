@@ -72,7 +72,7 @@ cp docker-compose.yml.example docker-compose.yml
 
 Edit `.env` to match your ComfyUI/LLM URLs and optional API keys, and update the left-hand host paths in `docker-compose.yml` for your ComfyUI `output` and `models` directories. *(See [Configuration & Technical Reference](./docs/technical-reference.md) for the complete `docker-compose.yml` and ComfyUI `extra_model_paths.yaml` snippets.)*
 
-> **Security & Network Exposure**: Couchy is designed for local or trusted-network use and does not include built-in user login. Keep port `9980` on `localhost`, a trusted LAN, Tailscale/VPN, or behind an authenticating reverse proxy.
+> **Security & Network Exposure**: Couchy is designed for local or trusted-network use and runs with login disabled by default (`AUTH_ENABLED=false`). To require a password, set `AUTH_ENABLED=true` in `.env`—on first visit you will create an admin account (or pre-seed one via `AUTH_ADMIN_USERNAME` / `AUTH_ADMIN_PASSWORD`), and sessions stay signed in for 30 days using an `HttpOnly` cookie. Toggling `AUTH_ENABLED` back to `false` restores open access without deleting any data or accounts. If exposing beyond a trusted LAN, always pair login with HTTPS (reverse proxy or Tailscale/VPN).
 
 ### 3. Build & Start
 
@@ -101,6 +101,9 @@ Open `http://localhost:9980` in your browser (or inspect logs with `docker compo
 | `DOWNLOADS_DIR` | `/downloads` | Target directory for downloaded models |
 | `CIVITAI_API_KEY` | *(Optional)* | Civitai API token for search, metadata, downloads, draft sharing, model uploading/editing, and performance/activity sync |
 | `HF_API_TOKEN` | *(Optional)* | Hugging Face token for gated downloads |
+| `AUTH_ENABLED` | `false` | Set to `true` to enable built-in admin login with 30-day `HttpOnly` session cookies |
+| `AUTH_ADMIN_USERNAME` | *(Optional)* | Pre-seed or override the admin username when `AUTH_ENABLED=true` (defaults to `admin` if `AUTH_ADMIN_PASSWORD` is set) |
+| `AUTH_ADMIN_PASSWORD` | *(Optional)* | Pre-seed or reset the admin password on startup (min 8 chars; leave blank to create the account in the browser on first visit) |
 
 ---
 

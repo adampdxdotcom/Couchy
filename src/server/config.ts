@@ -48,7 +48,15 @@ export interface AppConfig {
   logsDir: string;
   civitaiApiKey: string;
   hfApiToken: string;
+  authEnabled: boolean;
+  authAdminUsername: string;
+  authAdminPassword: string;
   scheduledBackupHours: number;
+}
+
+function parseBoolEnv(raw: string | undefined): boolean {
+  const normalized = String(raw || '').trim().toLowerCase();
+  return normalized === 'true' || normalized === '1' || normalized === 'yes';
 }
 
 function resolveListenPort(): number {
@@ -102,5 +110,8 @@ export const appConfig: AppConfig = {
   logsDir: resolveStoragePath(process.env.LOGS_DIR, '/app/data/logs', 'data/logs'),
   civitaiApiKey: process.env.CIVITAI_API_KEY || '',
   hfApiToken: process.env.HF_API_TOKEN || '',
+  authEnabled: parseBoolEnv(process.env.AUTH_ENABLED),
+  authAdminUsername: (process.env.AUTH_ADMIN_USERNAME || '').trim(),
+  authAdminPassword: process.env.AUTH_ADMIN_PASSWORD || '',
   scheduledBackupHours: 0,
 };
