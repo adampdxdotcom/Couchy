@@ -1407,8 +1407,366 @@ var init_workflowPaths = __esm({
   }
 });
 
-// src/server/db/seedWorkflowsAndInstances.ts
+// src/server/workflows/builtInWorkflowRegistry.ts
 import fs4 from "fs";
+function getBuiltInWorkflowByHash(workflowHash) {
+  if (!workflowHash) return null;
+  return BUILT_IN_WORKFLOWS.find((w) => w.workflowHash === workflowHash) ?? null;
+}
+function findNodeEntryByTag(graph, tag) {
+  if (!graph || typeof graph !== "object") return null;
+  const upperTag = tag.toUpperCase();
+  for (const [nodeId, node] of Object.entries(graph)) {
+    if (!node || typeof node !== "object") continue;
+    const rawTitle = String(node._meta?.title || "").trim().toUpperCase();
+    if (!rawTitle) continue;
+    if (rawTitle === upperTag || rawTitle.startsWith(`${upperTag} `) || rawTitle.startsWith(`${upperTag}(`) || rawTitle.startsWith(`${upperTag}-`) || rawTitle.startsWith(`${upperTag}:`)) {
+      return [nodeId, node];
+    }
+  }
+  return null;
+}
+function resolveWorkflowNodeEntry(graph, tag, fallbackPredicate) {
+  const byTag = findNodeEntryByTag(graph, tag);
+  if (byTag) return byTag;
+  if (!graph || !fallbackPredicate) return null;
+  for (const [nodeId, node] of Object.entries(graph)) {
+    if (!node || typeof node !== "object") continue;
+    if (fallbackPredicate(node, nodeId)) {
+      return [nodeId, node];
+    }
+  }
+  return null;
+}
+function loadBuiltInWorkflowDiskGraph(def) {
+  const diskPath = resolveServerWorkflowPath(def.fileName);
+  if (!fs4.existsSync(diskPath)) return null;
+  try {
+    const parsed = JSON.parse(fs4.readFileSync(diskPath, "utf-8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function getBuiltInWorkflowPreferences(workflowHash, targetDb = db) {
+  try {
+    const row = targetDb.prepare("SELECT value FROM app_settings WHERE key = ?").get(`${PREFS_KEY_PREFIX}${workflowHash}`);
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function saveBuiltInWorkflowPreferences(workflowHash, patch, targetDb = db) {
+  const current = getBuiltInWorkflowPreferences(workflowHash, targetDb);
+  const next = { ...current, ...patch };
+  targetDb.prepare(
+    `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).run(`${PREFS_KEY_PREFIX}${workflowHash}`, JSON.stringify(next));
+  return next;
+}
+function extractPreferencesFromGraph(graph) {
+  const prefs = {};
+  const modelEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+  );
+  if (modelEntry?.[1]?.inputs) {
+    const raw = modelEntry[1].inputs.unet_name ?? modelEntry[1].inputs.ckpt_name;
+    if (typeof raw === "string" && raw.trim()) prefs.modelName = raw.trim();
+  }
+  const clipEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.CLIP,
+    (n) => String(n.class_type || "").includes("CLIPLoader")
+  );
+  if (typeof clipEntry?.[1]?.inputs?.clip_name === "string" && clipEntry[1].inputs.clip_name.trim()) {
+    prefs.clipName = clipEntry[1].inputs.clip_name.trim();
+  }
+  const vaeEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.VAE,
+    (n) => String(n.class_type || "").includes("VAELoader")
+  );
+  if (typeof vaeEntry?.[1]?.inputs?.vae_name === "string" && vaeEntry[1].inputs.vae_name.trim()) {
+    prefs.vaeName = vaeEntry[1].inputs.vae_name.trim();
+  }
+  const upscalerEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.UPSCALE_MODEL,
+    (n) => n.class_type === "UpscaleModelLoader"
+  );
+  if (typeof upscalerEntry?.[1]?.inputs?.model_name === "string" && upscalerEntry[1].inputs.model_name.trim()) {
+    prefs.upscaleModelName = upscalerEntry[1].inputs.model_name.trim();
+  }
+  const resEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.RESOLUTION,
+    (n) => n.class_type === "ResolutionSelector"
+  );
+  if (resEntry?.[1]?.inputs) {
+    if (typeof resEntry[1].inputs.aspect_ratio === "string" && resEntry[1].inputs.aspect_ratio.trim()) {
+      prefs.aspectRatio = resEntry[1].inputs.aspect_ratio.trim();
+    }
+    const mp = Number(resEntry[1].inputs.megapixels);
+    if (Number.isFinite(mp) && mp > 0) prefs.megapixels = mp;
+  }
+  const samplerEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.SAMPLER,
+    (n) => String(n.class_type || "").includes("KSampler")
+  );
+  if (samplerEntry?.[1]?.inputs) {
+    const s = samplerEntry[1].inputs;
+    if (Number.isFinite(Number(s.steps)) && Number(s.steps) > 0) prefs.steps = Math.round(Number(s.steps));
+    if (Number.isFinite(Number(s.cfg)) && Number(s.cfg) >= 0) prefs.cfg = Number(s.cfg);
+    if (typeof s.sampler_name === "string" && s.sampler_name.trim()) prefs.samplerName = s.sampler_name.trim();
+    if (typeof s.scheduler === "string" && s.scheduler.trim()) prefs.scheduler = s.scheduler.trim();
+  }
+  const saveEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.SAVE_IMAGE,
+    (n) => n.class_type === "SaveImage"
+  );
+  if (typeof saveEntry?.[1]?.inputs?.filename_prefix === "string" && saveEntry[1].inputs.filename_prefix.trim()) {
+    prefs.filenamePrefix = saveEntry[1].inputs.filename_prefix.trim();
+  }
+  const refineEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.REFINE_PROMPT);
+  if (typeof refineEntry?.[1]?.inputs?.value === "boolean") {
+    prefs.refinePrompt = refineEntry[1].inputs.value;
+  }
+  const enableLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.ENABLE_LORA);
+  if (typeof enableLoraEntry?.[1]?.inputs?.value === "boolean") {
+    prefs.enableLora = enableLoraEntry[1].inputs.value;
+  }
+  const loraEntry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.LORAS,
+    (n) => String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget)
+  );
+  if (loraEntry?.[1]?.inputs) {
+    const loraEntries = Object.entries(loraEntry[1].inputs).filter(([k, v]) => /^lora_\d+$/i.test(k) && v && typeof v === "object" && v.lora).sort(([a], [b]) => Number(a.replace(/\D+/g, "")) - Number(b.replace(/\D+/g, ""))).map(([, v]) => ({
+      on: Boolean(v.on),
+      lora: String(v.lora),
+      strength: Number.isFinite(Number(v.strength)) ? Number(v.strength) : 1
+    }));
+    if (loraEntries.length > 0) {
+      prefs.powerLoras = loraEntries;
+    }
+  }
+  return prefs;
+}
+function applyPreferencesToGraph(graph, prefs) {
+  if (prefs.modelName !== void 0) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.MODEL,
+      (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+    );
+    if (entry?.[1]?.inputs) {
+      const field = "unet_name" in entry[1].inputs ? "unet_name" : "ckpt_name";
+      entry[1].inputs[field] = prefs.modelName;
+    }
+  }
+  if (prefs.clipName) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.CLIP,
+      (n) => String(n.class_type || "").includes("CLIPLoader")
+    );
+    if (entry?.[1]?.inputs && "clip_name" in entry[1].inputs) {
+      entry[1].inputs.clip_name = prefs.clipName;
+    }
+  }
+  if (prefs.vaeName) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.VAE,
+      (n) => String(n.class_type || "").includes("VAELoader")
+    );
+    if (entry?.[1]?.inputs && "vae_name" in entry[1].inputs) {
+      entry[1].inputs.vae_name = prefs.vaeName;
+    }
+  }
+  if (prefs.upscaleModelName) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.UPSCALE_MODEL,
+      (n) => n.class_type === "UpscaleModelLoader"
+    );
+    if (entry?.[1]?.inputs && "model_name" in entry[1].inputs) {
+      entry[1].inputs.model_name = prefs.upscaleModelName;
+    }
+  }
+  if (prefs.aspectRatio !== void 0 || prefs.megapixels !== void 0) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.RESOLUTION,
+      (n) => n.class_type === "ResolutionSelector"
+    );
+    if (entry?.[1]?.inputs) {
+      if (prefs.aspectRatio && "aspect_ratio" in entry[1].inputs) {
+        entry[1].inputs.aspect_ratio = prefs.aspectRatio;
+      }
+      if (typeof prefs.megapixels === "number" && "megapixels" in entry[1].inputs) {
+        entry[1].inputs.megapixels = prefs.megapixels;
+      }
+    }
+  }
+  if (prefs.steps !== void 0 || prefs.cfg !== void 0 || prefs.samplerName !== void 0 || prefs.scheduler !== void 0) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.SAMPLER,
+      (n) => String(n.class_type || "").includes("KSampler")
+    );
+    if (entry?.[1]?.inputs) {
+      if (typeof prefs.steps === "number" && "steps" in entry[1].inputs) {
+        entry[1].inputs.steps = prefs.steps;
+      }
+      if (typeof prefs.cfg === "number" && "cfg" in entry[1].inputs) {
+        entry[1].inputs.cfg = prefs.cfg;
+      }
+      if (prefs.samplerName && "sampler_name" in entry[1].inputs) {
+        entry[1].inputs.sampler_name = prefs.samplerName;
+      }
+      if (prefs.scheduler && "scheduler" in entry[1].inputs) {
+        entry[1].inputs.scheduler = prefs.scheduler;
+      }
+    }
+  }
+  if (prefs.filenamePrefix) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.SAVE_IMAGE,
+      (n) => n.class_type === "SaveImage"
+    );
+    if (entry?.[1]?.inputs && "filename_prefix" in entry[1].inputs) {
+      entry[1].inputs.filename_prefix = prefs.filenamePrefix;
+    }
+  }
+  if (typeof prefs.refinePrompt === "boolean") {
+    const entry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.REFINE_PROMPT);
+    if (entry?.[1]?.inputs && "value" in entry[1].inputs) {
+      entry[1].inputs.value = prefs.refinePrompt;
+    }
+  }
+  if (typeof prefs.enableLora === "boolean") {
+    const entry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.ENABLE_LORA);
+    if (entry?.[1]?.inputs && "value" in entry[1].inputs) {
+      entry[1].inputs.value = prefs.enableLora;
+    }
+  }
+  if (Array.isArray(prefs.powerLoras)) {
+    const entry = resolveWorkflowNodeEntry(
+      graph,
+      COUCHY_NODE_TAGS.LORAS,
+      (n) => String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget)
+    );
+    if (entry?.[1]?.inputs) {
+      for (const key of Object.keys(entry[1].inputs)) {
+        if (/^lora_\d+$/i.test(key)) delete entry[1].inputs[key];
+      }
+      prefs.powerLoras.forEach((item, idx) => {
+        entry[1].inputs[`lora_${idx + 1}`] = item;
+      });
+    }
+  }
+  return graph;
+}
+function validateBuiltInWorkflows(definitions = BUILT_IN_WORKFLOWS) {
+  const issues = [];
+  for (const def of definitions) {
+    const errors = [];
+    const graph = loadBuiltInWorkflowDiskGraph(def);
+    if (!graph) {
+      errors.push(`Missing or invalid API workflow JSON file: ${def.fileName}`);
+    } else {
+      for (const requiredTag of def.requiredTags) {
+        const match = findNodeEntryByTag(graph, requiredTag);
+        if (!match) {
+          errors.push(`Missing required hook tag "${requiredTag}" in ${def.fileName}`);
+        } else if (!match[1].inputs || typeof match[1].inputs !== "object") {
+          errors.push(`Hook node "${requiredTag}" (#${match[0]}) has no valid inputs object`);
+        }
+      }
+    }
+    if (errors.length > 0) {
+      issues.push({ workflowId: def.id, fileName: def.fileName, errors });
+      logger.error("Workflows", `Built-in workflow "${def.id}" failed validation: ${errors.join("; ")}`);
+    }
+  }
+  if (issues.length === 0) {
+    logger.info(
+      "Workflows",
+      `Verified ${definitions.length} built-in workflow template(s) from disk (${definitions.map((d) => d.id).join(", ")})`
+    );
+  }
+  return issues;
+}
+var COUCHY_NODE_TAGS, BUILT_IN_WORKFLOWS, PREFS_KEY_PREFIX;
+var init_builtInWorkflowRegistry = __esm({
+  "src/server/workflows/builtInWorkflowRegistry.ts"() {
+    init_db();
+    init_logger();
+    init_workflowPaths();
+    COUCHY_NODE_TAGS = {
+      PROMPT: "COUCHY:PROMPT",
+      NEGATIVE_PROMPT: "COUCHY:NEGATIVE_PROMPT",
+      TRIGGER: "COUCHY:TRIGGER",
+      MODEL: "COUCHY:MODEL",
+      CLIP: "COUCHY:CLIP",
+      VAE: "COUCHY:VAE",
+      LORAS: "COUCHY:LORAS",
+      ENABLE_LORA: "COUCHY:ENABLE_LORA",
+      REFINE_PROMPT: "COUCHY:REFINE_PROMPT",
+      SAMPLER: "COUCHY:SAMPLER",
+      SEED: "COUCHY:SEED",
+      STEPS: "COUCHY:STEPS",
+      RESOLUTION: "COUCHY:RESOLUTION",
+      UPSCALE_SWITCH: "COUCHY:UPSCALE_SWITCH",
+      UPSCALE_SCALE: "COUCHY:UPSCALE_SCALE",
+      UPSCALE_MODEL: "COUCHY:UPSCALE_MODEL",
+      SAVE_IMAGE: "COUCHY:SAVE_IMAGE"
+    };
+    BUILT_IN_WORKFLOWS = [
+      {
+        id: "krea2_turbo",
+        workflowHash: "default-krea2-turbo-workflow",
+        name: "Krea2_turbo Studio Workflow (Default)",
+        description: "Built-in Krea2_turbo workflow using COUCHY:* node hooks with conditional inline 4x-ESRGAN upscaling (>3.0 MP), multi-LoRA stacking, and ResolutionSelector.",
+        fileName: "primary_workflow.json",
+        baseModelFamily: "Krea 2",
+        requiredComfyNodes: [
+          "Power Lora Loader (rgthree)",
+          "ResolutionSelector",
+          "ComfySwitchNode",
+          "TextGenerate"
+        ],
+        requiredTags: [
+          COUCHY_NODE_TAGS.PROMPT,
+          COUCHY_NODE_TAGS.MODEL,
+          COUCHY_NODE_TAGS.SAMPLER,
+          COUCHY_NODE_TAGS.RESOLUTION
+        ],
+        capabilities: {
+          supportsNegativePrompt: false,
+          supportsInlineUpscale: true,
+          baseMpCap: 3,
+          defaultSteps: 10
+        }
+      }
+    ];
+    PREFS_KEY_PREFIX = "workflow_prefs:";
+  }
+});
+
+// src/server/db/seedWorkflowsAndInstances.ts
 function seedWorkflowsAndInstances(db2) {
   const existingInstance = db2.prepare("SELECT id FROM comfyui_instances WHERE is_default = 1").get();
   if (!existingInstance) {
@@ -1417,83 +1775,50 @@ function seedWorkflowsAndInstances(db2) {
       appConfig.comfyuiUrl
     );
   }
-  const krea2TurboApiWorkflow = JSON.parse(
-    fs4.readFileSync(PRIMARY_WORKFLOW_PATH, "utf-8")
-  );
-  const legacyDefault = db2.prepare("SELECT id FROM workflows WHERE workflow_hash = 'default-couchy-character-lora-workflow'").get();
-  const kreaDefault = db2.prepare("SELECT id, api_workflow_json FROM workflows WHERE workflow_hash = 'default-krea2-turbo-workflow'").get();
-  let kreaWorkflowId = kreaDefault?.id ?? null;
-  if (legacyDefault && !kreaDefault) {
-    db2.prepare(`
-      UPDATE workflows
-      SET name = ?, description = ?, api_workflow_json = ?, workflow_hash = 'default-krea2-turbo-workflow', updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      "Krea2_turbo Studio Workflow (Default)",
-      "Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).",
-      JSON.stringify(krea2TurboApiWorkflow, null, 2),
-      legacyDefault.id
+  validateBuiltInWorkflows();
+  let primaryWorkflowId = null;
+  for (const def of BUILT_IN_WORKFLOWS) {
+    const diskGraph = loadBuiltInWorkflowDiskGraph(def);
+    if (!diskGraph) continue;
+    const legacyPlaceholder = def.workflowHash === "default-krea2-turbo-workflow" ? db2.prepare("SELECT id FROM workflows WHERE workflow_hash = 'default-couchy-character-lora-workflow'").get() : void 0;
+    const existingRow = db2.prepare("SELECT id, api_workflow_json FROM workflows WHERE workflow_hash = ?").get(def.workflowHash);
+    const hasSavedPrefs = Boolean(
+      db2.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(`workflow_prefs:${def.workflowHash}`)
     );
-    kreaWorkflowId = legacyDefault.id;
-  } else if (!kreaDefault) {
-    const info = db2.prepare(`
-      INSERT INTO workflows (name, description, is_saved_library, api_workflow_json, workflow_hash)
-      VALUES (?, ?, 1, ?, 'default-krea2-turbo-workflow')
-    `).run(
-      "Krea2_turbo Studio Workflow (Default)",
-      "Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).",
-      JSON.stringify(krea2TurboApiWorkflow, null, 2)
-    );
-    kreaWorkflowId = Number(info.lastInsertRowid);
-  } else if (kreaDefault.api_workflow_json) {
-    try {
-      const currentGraph = JSON.parse(kreaDefault.api_workflow_json);
-      if (!currentGraph["51"] || currentGraph["51"]?.class_type !== "ComfySwitchNode") {
-        const upgradedGraph = JSON.parse(JSON.stringify(krea2TurboApiWorkflow));
-        if (currentGraph["49"]?.inputs && upgradedGraph["49"]?.inputs) {
-          if (currentGraph["49"].inputs.aspect_ratio) {
-            upgradedGraph["49"].inputs.aspect_ratio = currentGraph["49"].inputs.aspect_ratio;
-          }
-          if (typeof currentGraph["49"].inputs.megapixels === "number") {
-            upgradedGraph["49"].inputs.megapixels = currentGraph["49"].inputs.megapixels;
+    if (existingRow?.api_workflow_json && !hasSavedPrefs) {
+      try {
+        const legacyGraph = JSON.parse(existingRow.api_workflow_json);
+        if (legacyGraph && typeof legacyGraph === "object" && !Array.isArray(legacyGraph.nodes)) {
+          const extracted = extractPreferencesFromGraph(legacyGraph);
+          if (Object.keys(extracted).length > 0) {
+            saveBuiltInWorkflowPreferences(def.workflowHash, extracted, db2);
           }
         }
-        if (currentGraph["30_10"]?.inputs?.unet_name && upgradedGraph["30_10"]?.inputs) {
-          upgradedGraph["30_10"].inputs.unet_name = currentGraph["30_10"].inputs.unet_name;
-        }
-        if (currentGraph["29"]?.inputs?.filename_prefix && upgradedGraph["29"]?.inputs) {
-          upgradedGraph["29"].inputs.filename_prefix = currentGraph["29"].inputs.filename_prefix;
-        }
-        db2.prepare(`
-          UPDATE workflows
-          SET description = ?, api_workflow_json = ?, updated_at = datetime('now')
-          WHERE id = ?
-        `).run(
-          "Primary Krea2_turbo workflow with conditional inline 4x-ESRGAN upscaling (>3.0 MP via Switch #51 & Scale #52), Power Lora Loader (#50), ResolutionSelector (#49), and KSampler (#30_3).",
-          JSON.stringify(upgradedGraph, null, 2),
-          kreaDefault.id
-        );
+      } catch {
       }
-    } catch {
     }
-  }
-  if (kreaWorkflowId) {
-    const existingMap = db2.prepare("SELECT workflow_id FROM workflow_mappings WHERE workflow_id = ?").get(kreaWorkflowId);
-    if (!existingMap) {
+    const prefs = getBuiltInWorkflowPreferences(def.workflowHash, db2);
+    const hydratedJson = JSON.stringify(applyPreferencesToGraph(diskGraph, prefs), null, 2);
+    if (legacyPlaceholder && !existingRow) {
       db2.prepare(`
-        INSERT INTO workflow_mappings (
-          workflow_id,
-          positive_prompt_node_id, positive_prompt_field,
-          negative_prompt_node_id, negative_prompt_field,
-          trigger_word_node_id, trigger_word_field,
-          seed_node_id, seed_field,
-          steps_node_id, cfg_node_id, sampler_node_id,
-          latent_node_id, aspect_ratio_field, megapixels_field,
-          checkpoint_node_id, checkpoint_field,
-          enable_lora_node_id, enable_lora_field,
-          lora_node_ids_json
-        ) VALUES (?, '30_19', 'value', NULL, 'text', '30_27', 'string_b', '30_3', 'seed', '30_3', '30_3', '30_3', '49', 'aspect_ratio', 'megapixels', '30_10', 'unet_name', '30_23', 'value', '["50"]')
-      `).run(kreaWorkflowId);
+        UPDATE workflows
+        SET name = ?, description = ?, api_workflow_json = ?, workflow_hash = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(def.name, def.description, hydratedJson, def.workflowHash, legacyPlaceholder.id);
+      if (primaryWorkflowId === null) primaryWorkflowId = legacyPlaceholder.id;
+    } else if (!existingRow) {
+      const info = db2.prepare(`
+        INSERT INTO workflows (name, description, is_saved_library, api_workflow_json, workflow_hash)
+        VALUES (?, ?, 1, ?, ?)
+      `).run(def.name, def.description, hydratedJson, def.workflowHash);
+      if (primaryWorkflowId === null) primaryWorkflowId = Number(info.lastInsertRowid);
+    } else {
+      db2.prepare(`
+        UPDATE workflows
+        SET description = ?, api_workflow_json = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(def.description, hydratedJson, existingRow.id);
+      if (primaryWorkflowId === null) primaryWorkflowId = existingRow.id;
     }
   }
   const anyDefaultWf = db2.prepare("SELECT id FROM workflows WHERE is_default = 1 LIMIT 1").get();
@@ -1501,16 +1826,14 @@ function seedWorkflowsAndInstances(db2) {
     const defaultWf = db2.prepare(
       "SELECT id FROM workflows WHERE workflow_hash = 'default-krea2-turbo-workflow' OR id = 1 LIMIT 1"
     ).get();
-    const targetDefaultId = defaultWf?.id ?? kreaWorkflowId ?? 1;
+    const targetDefaultId = defaultWf?.id ?? primaryWorkflowId ?? 1;
     db2.prepare("UPDATE workflows SET is_default = 1 WHERE id = ?").run(targetDefaultId);
   }
 }
-var PRIMARY_WORKFLOW_PATH;
 var init_seedWorkflowsAndInstances = __esm({
   "src/server/db/seedWorkflowsAndInstances.ts"() {
     init_config();
-    init_workflowPaths();
-    PRIMARY_WORKFLOW_PATH = resolveServerWorkflowPath("primary_workflow.json");
+    init_builtInWorkflowRegistry();
   }
 });
 
@@ -1797,7 +2120,7 @@ function resolvePromptTextFromNode(graph, nodeId, visited = /* @__PURE__ */ new 
     };
     const partA = resolveSide(inputs.string_a);
     const partB = resolveSide(inputs.string_b);
-    if (title.includes("trigger word") || title.includes("lora")) {
+    if (title.includes("couchy:trigger") || title.includes("trigger word") || title.includes("lora")) {
       return partA || partB || null;
     }
     const nonEmpty = [partA, partB].filter((p) => Boolean(p && p.trim()));
@@ -2020,7 +2343,7 @@ function extractFromApiGraph(graph, result) {
       if (!node || typeof node !== "object") continue;
       const title = String(node._meta?.title || "").toLowerCase();
       const val = node.inputs?.value ?? node.inputs?.text ?? node.inputs?.string;
-      if (title.includes("user prompt") && typeof val === "string" && val.trim().length > 0) {
+      if ((title.includes("couchy:prompt") || title.includes("user prompt")) && typeof val === "string" && val.trim().length > 0) {
         result.positivePrompt = val.trim();
         result.provenance.positivePrompt = "embedded_api";
         break;
@@ -2211,152 +2534,6 @@ function extractFromParametersText(rawText, result) {
 }
 var init_pngMetadataParser = __esm({
   "src/server/services/pngMetadataParser.ts"() {
-  }
-});
-
-// src/shared/utils.ts
-function normalizeResolutionSelectorRatio(raw) {
-  const str = String(raw || "").trim();
-  if (!str) return "2:3 (Portrait Photo)";
-  const exact = ASPECT_RATIO_PRESETS.find(
-    (o) => o.value.toLowerCase() === str.toLowerCase()
-  );
-  if (exact) return exact.value;
-  const match = str.match(/(\d+(?:\.\d+)?)\s*[:\/x]\s*(\d+(?:\.\d+)?)/i);
-  if (match) {
-    const num = `${match[1]}:${match[2]}`;
-    const byShort = ASPECT_RATIO_PRESETS.find((o) => o.shortRatio === num);
-    if (byShort) return byShort.value;
-  }
-  const lower = str.toLowerCase();
-  if (lower.includes("square")) return "1:1 (Square)";
-  if (lower.includes("ultrawide") || lower.includes("21:9")) return "21:9 (Ultrawide)";
-  if (lower.includes("vertical") || lower.includes("9:16")) return "9:16 (Portrait Widescreen)";
-  if (lower.includes("widescreen") || lower.includes("16:9")) return "16:9 (Widescreen)";
-  if (lower.includes("golden") || lower.includes("portrait") && lower.includes("3:4")) return "3:4 (Portrait Standard)";
-  if (lower.includes("portrait")) return "2:3 (Portrait Photo)";
-  if (lower.includes("landscape") && lower.includes("3:2")) return "3:2 (Photo)";
-  if (lower.includes("classic") || lower.includes("tv") || lower.includes("4:3")) return "4:3 (Standard)";
-  return str;
-}
-function resolveClosestAspectRatio(width, height) {
-  if (!width || !height || width <= 0 || height <= 0) {
-    return "2:3 (Portrait Photo)";
-  }
-  const ratio = width / height;
-  const presets = [
-    { value: "1:1 (Square)", ratio: 1 },
-    { value: "2:3 (Portrait Photo)", ratio: 2 / 3 },
-    { value: "3:2 (Photo)", ratio: 3 / 2 },
-    { value: "3:4 (Portrait Standard)", ratio: 3 / 4 },
-    { value: "4:3 (Standard)", ratio: 4 / 3 },
-    { value: "9:16 (Portrait Widescreen)", ratio: 9 / 16 },
-    { value: "16:9 (Widescreen)", ratio: 16 / 9 },
-    { value: "21:9 (Ultrawide)", ratio: 21 / 9 }
-  ];
-  let bestMatch = "2:3 (Portrait Photo)";
-  let minDiff = Infinity;
-  for (const item of presets) {
-    const diff = Math.abs(Math.log(ratio / item.ratio));
-    if (diff < minDiff) {
-      minDiff = diff;
-      bestMatch = item.value;
-    }
-  }
-  return bestMatch;
-}
-function formatImageAspectRatio(width, height) {
-  if (!width || !height || width <= 0 || height <= 0) return "";
-  const ratio = width / height;
-  const presets = [
-    { short: "1:1", ratio: 1 },
-    { short: "2:3", ratio: 2 / 3 },
-    { short: "3:2", ratio: 3 / 2 },
-    { short: "3:4", ratio: 3 / 4 },
-    { short: "4:3", ratio: 4 / 3 },
-    { short: "9:16", ratio: 9 / 16 },
-    { short: "16:9", ratio: 16 / 9 },
-    { short: "21:9", ratio: 21 / 9 }
-  ];
-  let bestShort = "";
-  let minDiff = Infinity;
-  for (const p of presets) {
-    const diff = Math.abs(Math.log(ratio / p.ratio));
-    if (diff < minDiff) {
-      minDiff = diff;
-      bestShort = p.short;
-    }
-  }
-  if (minDiff < 0.06 && bestShort) {
-    return bestShort;
-  }
-  const gcd = (a, b) => b === 0 ? a : gcd(b, a % b);
-  const divisor = gcd(Math.round(width), Math.round(height));
-  return `${Math.round(width / divisor)}:${Math.round(height / divisor)}`;
-}
-function interpolatePrompt(template, vars) {
-  let result = template;
-  result = result.replace(/\{character\}/gi, vars.characterName || "subject");
-  result = result.replace(/\{lora\}/gi, vars.loraSummary || "");
-  result = result.replace(/\{theme\}/gi, vars.theme || "");
-  if (vars.count !== void 0) {
-    result = result.replace(/\{count\}/gi, String(vars.count));
-  }
-  if (vars.basePrompt !== void 0) {
-    result = result.replace(/\{base_prompt\}/gi, vars.basePrompt);
-  }
-  return result.replace(/,\s*,/g, ",").replace(/\s{2,}/g, " ").replace(/^,\s*|\s*,\s*$/g, "").trim();
-}
-function normalizePortraitCrop(raw) {
-  if (!raw) return null;
-  let parsed = raw;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      return null;
-    }
-  }
-  if (!parsed || typeof parsed !== "object") return null;
-  const rawX = Number(parsed.x);
-  const rawY = Number(parsed.y);
-  const rawZoom = Number(parsed.zoom);
-  if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawZoom)) {
-    return null;
-  }
-  return {
-    x: Math.round(Math.min(100, Math.max(0, rawX)) * 10) / 10,
-    y: Math.round(Math.min(100, Math.max(0, rawY)) * 10) / 10,
-    zoom: Math.round(Math.min(3, Math.max(1, rawZoom)) * 100) / 100
-  };
-}
-function normalizeHttpUrl(raw) {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-var ASPECT_RATIO_PRESETS;
-var init_utils = __esm({
-  "src/shared/utils.ts"() {
-    ASPECT_RATIO_PRESETS = [
-      { value: "1:1 (Square)", shortRatio: "1:1", short: "1:1", label: "Square", boxW: 18, boxH: 18 },
-      { value: "2:3 (Portrait Photo)", shortRatio: "2:3", short: "2:3", label: "Portrait Photo", boxW: 14, boxH: 21 },
-      { value: "3:2 (Photo)", shortRatio: "3:2", short: "3:2", label: "Photo", boxW: 21, boxH: 14 },
-      { value: "3:4 (Portrait Standard)", shortRatio: "3:4", short: "3:4", label: "Portrait Std", boxW: 15, boxH: 20 },
-      { value: "4:3 (Standard)", shortRatio: "4:3", short: "4:3", label: "Standard", boxW: 20, boxH: 15 },
-      { value: "9:16 (Portrait Widescreen)", shortRatio: "9:16", short: "9:16", label: "Vertical Wide", boxW: 12, boxH: 22 },
-      { value: "16:9 (Widescreen)", shortRatio: "16:9", short: "16:9", label: "Widescreen", boxW: 22, boxH: 12 },
-      { value: "21:9 (Ultrawide)", shortRatio: "21:9", short: "21:9", label: "Ultrawide", boxW: 24, boxH: 10 }
-    ];
   }
 });
 
@@ -5115,6 +5292,285 @@ var init_civitaiModelEnrichmentService = __esm({
   }
 });
 
+// src/shared/utils.ts
+function normalizeResolutionSelectorRatio(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return "2:3 (Portrait Photo)";
+  const exact = ASPECT_RATIO_PRESETS.find(
+    (o) => o.value.toLowerCase() === str.toLowerCase()
+  );
+  if (exact) return exact.value;
+  const match = str.match(/(\d+(?:\.\d+)?)\s*[:\/x]\s*(\d+(?:\.\d+)?)/i);
+  if (match) {
+    const num = `${match[1]}:${match[2]}`;
+    const byShort = ASPECT_RATIO_PRESETS.find((o) => o.shortRatio === num);
+    if (byShort) return byShort.value;
+  }
+  const lower = str.toLowerCase();
+  if (lower.includes("square")) return "1:1 (Square)";
+  if (lower.includes("ultrawide") || lower.includes("21:9")) return "21:9 (Ultrawide)";
+  if (lower.includes("vertical") || lower.includes("9:16")) return "9:16 (Portrait Widescreen)";
+  if (lower.includes("widescreen") || lower.includes("16:9")) return "16:9 (Widescreen)";
+  if (lower.includes("golden") || lower.includes("portrait") && lower.includes("3:4")) return "3:4 (Portrait Standard)";
+  if (lower.includes("portrait")) return "2:3 (Portrait Photo)";
+  if (lower.includes("landscape") && lower.includes("3:2")) return "3:2 (Photo)";
+  if (lower.includes("classic") || lower.includes("tv") || lower.includes("4:3")) return "4:3 (Standard)";
+  return str;
+}
+function resolveClosestAspectRatio(width, height) {
+  if (!width || !height || width <= 0 || height <= 0) {
+    return "2:3 (Portrait Photo)";
+  }
+  const ratio = width / height;
+  const presets = [
+    { value: "1:1 (Square)", ratio: 1 },
+    { value: "2:3 (Portrait Photo)", ratio: 2 / 3 },
+    { value: "3:2 (Photo)", ratio: 3 / 2 },
+    { value: "3:4 (Portrait Standard)", ratio: 3 / 4 },
+    { value: "4:3 (Standard)", ratio: 4 / 3 },
+    { value: "9:16 (Portrait Widescreen)", ratio: 9 / 16 },
+    { value: "16:9 (Widescreen)", ratio: 16 / 9 },
+    { value: "21:9 (Ultrawide)", ratio: 21 / 9 }
+  ];
+  let bestMatch = "2:3 (Portrait Photo)";
+  let minDiff = Infinity;
+  for (const item of presets) {
+    const diff = Math.abs(Math.log(ratio / item.ratio));
+    if (diff < minDiff) {
+      minDiff = diff;
+      bestMatch = item.value;
+    }
+  }
+  return bestMatch;
+}
+function formatImageAspectRatio(width, height) {
+  if (!width || !height || width <= 0 || height <= 0) return "";
+  const ratio = width / height;
+  const presets = [
+    { short: "1:1", ratio: 1 },
+    { short: "2:3", ratio: 2 / 3 },
+    { short: "3:2", ratio: 3 / 2 },
+    { short: "3:4", ratio: 3 / 4 },
+    { short: "4:3", ratio: 4 / 3 },
+    { short: "9:16", ratio: 9 / 16 },
+    { short: "16:9", ratio: 16 / 9 },
+    { short: "21:9", ratio: 21 / 9 }
+  ];
+  let bestShort = "";
+  let minDiff = Infinity;
+  for (const p of presets) {
+    const diff = Math.abs(Math.log(ratio / p.ratio));
+    if (diff < minDiff) {
+      minDiff = diff;
+      bestShort = p.short;
+    }
+  }
+  if (minDiff < 0.06 && bestShort) {
+    return bestShort;
+  }
+  const gcd = (a, b) => b === 0 ? a : gcd(b, a % b);
+  const divisor = gcd(Math.round(width), Math.round(height));
+  return `${Math.round(width / divisor)}:${Math.round(height / divisor)}`;
+}
+function interpolatePrompt(template, vars) {
+  let result = template;
+  result = result.replace(/\{character\}/gi, vars.characterName || "subject");
+  result = result.replace(/\{lora\}/gi, vars.loraSummary || "");
+  result = result.replace(/\{theme\}/gi, vars.theme || "");
+  if (vars.count !== void 0) {
+    result = result.replace(/\{count\}/gi, String(vars.count));
+  }
+  if (vars.basePrompt !== void 0) {
+    result = result.replace(/\{base_prompt\}/gi, vars.basePrompt);
+  }
+  return result.replace(/,\s*,/g, ",").replace(/\s{2,}/g, " ").replace(/^,\s*|\s*,\s*$/g, "").trim();
+}
+function normalizePortraitCrop(raw) {
+  if (!raw) return null;
+  let parsed = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const rawX = Number(parsed.x);
+  const rawY = Number(parsed.y);
+  const rawZoom = Number(parsed.zoom);
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawZoom)) {
+    return null;
+  }
+  return {
+    x: Math.round(Math.min(100, Math.max(0, rawX)) * 10) / 10,
+    y: Math.round(Math.min(100, Math.max(0, rawY)) * 10) / 10,
+    zoom: Math.round(Math.min(3, Math.max(1, rawZoom)) * 100) / 100
+  };
+}
+function normalizeHttpUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+var ASPECT_RATIO_PRESETS;
+var init_utils = __esm({
+  "src/shared/utils.ts"() {
+    ASPECT_RATIO_PRESETS = [
+      { value: "1:1 (Square)", shortRatio: "1:1", short: "1:1", label: "Square", boxW: 18, boxH: 18 },
+      { value: "2:3 (Portrait Photo)", shortRatio: "2:3", short: "2:3", label: "Portrait Photo", boxW: 14, boxH: 21 },
+      { value: "3:2 (Photo)", shortRatio: "3:2", short: "3:2", label: "Photo", boxW: 21, boxH: 14 },
+      { value: "3:4 (Portrait Standard)", shortRatio: "3:4", short: "3:4", label: "Portrait Std", boxW: 15, boxH: 20 },
+      { value: "4:3 (Standard)", shortRatio: "4:3", short: "4:3", label: "Standard", boxW: 20, boxH: 15 },
+      { value: "9:16 (Portrait Widescreen)", shortRatio: "9:16", short: "9:16", label: "Vertical Wide", boxW: 12, boxH: 22 },
+      { value: "16:9 (Widescreen)", shortRatio: "16:9", short: "16:9", label: "Widescreen", boxW: 22, boxH: 12 },
+      { value: "21:9 (Ultrawide)", shortRatio: "21:9", short: "21:9", label: "Ultrawide", boxW: 24, boxH: 10 }
+    ];
+  }
+});
+
+// src/server/services/characters/characterPortraitService.ts
+function resolveCharacterPortraitId(row) {
+  let portraitId = row.resolved_portrait_id || null;
+  const hasExplicitPortrait = Boolean(row.portrait_image_id || row.portrait_content_hash);
+  if (hasExplicitPortrait && !portraitId) {
+    if (row.portrait_content_hash) {
+      const imgByHash = db.prepare("SELECT id FROM images WHERE content_hash = ? AND is_missing = 0 LIMIT 1").get(row.portrait_content_hash);
+      if (imgByHash) portraitId = imgByHash.id;
+    }
+    if (!portraitId && row.portrait_image_id) {
+      const imgById = db.prepare("SELECT id FROM images WHERE id = ? LIMIT 1").get(row.portrait_image_id);
+      if (imgById) portraitId = imgById.id;
+    }
+  }
+  if (!portraitId && !hasExplicitPortrait) {
+    const fallbackImg = db.prepare(
+      `
+        SELECT i.id
+        FROM image_characters ic
+        JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+        LEFT JOIN ratings r ON r.content_hash = i.content_hash
+        WHERE ic.character_id = ?
+          AND ic.status = 'confirmed'
+          AND COALESCE(i.is_uploaded_reference, 0) = 0
+        ORDER BY COALESCE(r.rating, 0) DESC, i.file_mtime ASC, i.id ASC
+        LIMIT 1
+      `
+    ).get(row.id);
+    if (fallbackImg) portraitId = fallbackImg.id;
+  }
+  return portraitId;
+}
+function resolveCharacterPortraitIdsBatch(rows) {
+  const result = /* @__PURE__ */ new Map();
+  if (rows.length === 0) return result;
+  const missingExplicitHashRows = [];
+  const needsFallbackIds = [];
+  for (const row of rows) {
+    const resolved = row.resolved_portrait_id || null;
+    const hasExplicit = Boolean(row.portrait_image_id || row.portrait_content_hash);
+    if (resolved) {
+      result.set(row.id, resolved);
+    } else if (hasExplicit) {
+      missingExplicitHashRows.push(row);
+      result.set(row.id, null);
+    } else {
+      needsFallbackIds.push(row.id);
+      result.set(row.id, null);
+    }
+  }
+  for (const row of missingExplicitHashRows) {
+    result.set(row.id, resolveCharacterPortraitId(row));
+  }
+  if (needsFallbackIds.length > 0) {
+    const placeholders = needsFallbackIds.map(() => "?").join(", ");
+    const fallbackRows = db.prepare(
+      `
+        WITH ranked AS (
+          SELECT
+            ic.character_id AS characterId,
+            i.id AS imageId,
+            ROW_NUMBER() OVER (
+              PARTITION BY ic.character_id
+              ORDER BY COALESCE(r.rating, 0) DESC, i.file_mtime ASC, i.id ASC
+            ) AS rn
+          FROM image_characters ic
+          JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+          LEFT JOIN ratings r ON r.content_hash = i.content_hash
+          WHERE ic.character_id IN (${placeholders})
+            AND ic.status = 'confirmed'
+            AND COALESCE(i.is_uploaded_reference, 0) = 0
+        )
+        SELECT characterId, imageId
+        FROM ranked
+        WHERE rn = 1
+      `
+    ).all(...needsFallbackIds);
+    for (const fb of fallbackRows) {
+      result.set(fb.characterId, fb.imageId);
+    }
+  }
+  return result;
+}
+function ensureCharacterPortraitIfUnset(characterId, imageId, contentHash) {
+  if (!characterId || !imageId) return false;
+  const img = db.prepare(
+    "SELECT content_hash, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference FROM images WHERE id = ?"
+  ).get(imageId);
+  if (!img || img.is_uploaded_reference) return false;
+  const resolvedHash = contentHash || img.content_hash;
+  const info = db.prepare(
+    `UPDATE characters
+       SET portrait_image_id = ?,
+           portrait_content_hash = ?,
+           updated_at = datetime('now')
+       WHERE id = ?
+         AND portrait_image_id IS NULL
+         AND portrait_content_hash IS NULL`
+  ).run(imageId, resolvedHash, characterId);
+  return info.changes > 0;
+}
+function getCharacterPortraitMetadataMap() {
+  const rows = db.prepare(
+    `
+      SELECT
+        c.id,
+        c.portrait_image_id,
+        c.portrait_content_hash,
+        c.portrait_crop_json,
+        img.id AS resolved_portrait_id
+      FROM characters c
+      LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
+        OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
+    `
+  ).all();
+  const portraitIds = resolveCharacterPortraitIdsBatch(rows);
+  const map = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const portraitId = portraitIds.get(row.id) ?? null;
+    map.set(row.id, {
+      url: portraitId ? `/api/images/${portraitId}/thumbnail` : null,
+      crop: normalizePortraitCrop(row.portrait_crop_json)
+    });
+  }
+  return map;
+}
+var init_characterPortraitService = __esm({
+  "src/server/services/characters/characterPortraitService.ts"() {
+    init_db();
+    init_utils();
+  }
+});
+
 // src/server/services/stampedCatalogCache.ts
 function getDbChangeStamp() {
   const tcRow = db.prepare("SELECT total_changes() AS tc").get();
@@ -5148,6 +5604,322 @@ var init_stampedCatalogCache = __esm({
     init_db();
     MAX_CATALOG_ENTRIES = 16;
     catalogCache = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/server/services/characters/characterProfileService.ts
+function enrichCharacterLora(raw) {
+  const isInstalled = Boolean(raw.isInstalled);
+  return {
+    ...raw,
+    isInstalled,
+    isDownloadedPendingImport: Boolean(!isInstalled && raw.downloadFilePath)
+  };
+}
+function formatRecentSample(s) {
+  const hashParam = s.contentHash ? `?h=${String(s.contentHash).slice(0, 12)}` : "";
+  return {
+    id: Number(s.id),
+    filename: s.filename,
+    thumbnailUrl: `/api/images/${s.id}/thumbnail${hashParam}`,
+    positivePrompt: s.positivePrompt ?? null
+  };
+}
+function assembleCharacterProfile(row, deps) {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description || "",
+    physicalDescription: row.physical_description || "",
+    notes: row.notes || "",
+    portraitImageId: deps.portraitId,
+    portraitContentHash: row.portrait_content_hash || null,
+    portraitThumbnailUrl: deps.portraitId ? `/api/images/${deps.portraitId}/thumbnail` : null,
+    portraitCrop: normalizePortraitCrop(row.portrait_crop_json),
+    allowCivitaiShare: Boolean(row.allow_civitai_share),
+    aliases: deps.aliases,
+    loras: deps.loras,
+    workflows: deps.workflows,
+    tags: deps.tags,
+    collections: deps.collections,
+    confirmedImageCount: Number(deps.stats?.confirmedCount || 0),
+    suggestedImageCount: Number(deps.stats?.suggestedCount || 0),
+    averageRating: Number(deps.stats?.avgRating ? Number(deps.stats.avgRating).toFixed(2) : 0),
+    firstGenerationDate: deps.stats?.firstGen || null,
+    latestGenerationDate: deps.stats?.latestGen || null,
+    recentSamples: deps.recentSamples,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+function listCharacterProfiles() {
+  return getOrBuildStampedCatalog("characters:list", () => {
+    const rows = db.prepare(
+      `
+        SELECT
+          c.*,
+          img.id AS resolved_portrait_id
+        FROM characters c
+        LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
+          OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
+        ORDER BY c.name COLLATE NOCASE ASC
+      `
+    ).all();
+    if (rows.length === 0) return [];
+    const portraitIdsByChar = resolveCharacterPortraitIdsBatch(rows);
+    const aliasesByChar = /* @__PURE__ */ new Map();
+    for (const a of db.prepare("SELECT character_id AS characterId, id, alias FROM character_aliases ORDER BY alias ASC").all()) {
+      const arr = aliasesByChar.get(a.characterId);
+      const item = { id: a.id, alias: a.alias };
+      if (arr) arr.push(item);
+      else aliasesByChar.set(a.characterId, [item]);
+    }
+    const lorasByChar = /* @__PURE__ */ new Map();
+    for (const l of db.prepare(
+      `
+        SELECT
+          cl.character_id AS characterId,
+          cl.id,
+          cl.model_id AS modelId,
+          cl.lora_name AS loraName,
+          cl.lora_hash AS loraHash,
+          cl.lora_category AS loraCategory,
+          cl.appearance_label AS appearanceLabel,
+          COALESCE(cl.trigger_word, '') AS triggerWord,
+          cl.notes,
+          COALESCE(m.is_installed, 0) AS isInstalled,
+          m.download_file_path AS downloadFilePath
+        FROM character_loras cl
+        LEFT JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
+        GROUP BY cl.id
+        ORDER BY cl.lora_name ASC
+      `
+    ).all()) {
+      const { characterId, ...rest } = l;
+      const enriched = enrichCharacterLora(rest);
+      const arr = lorasByChar.get(characterId);
+      if (arr) arr.push(enriched);
+      else lorasByChar.set(characterId, [enriched]);
+    }
+    const workflowsByChar = /* @__PURE__ */ new Map();
+    for (const wf of db.prepare(
+      `
+        SELECT
+          cw.character_id AS characterId,
+          cw.workflow_id AS workflowId,
+          w.name AS workflowName,
+          cw.role_label AS roleLabel
+        FROM character_workflows cw
+        JOIN workflows w ON w.id = cw.workflow_id
+      `
+    ).all()) {
+      const { characterId, ...rest } = wf;
+      const arr = workflowsByChar.get(characterId);
+      if (arr) arr.push(rest);
+      else workflowsByChar.set(characterId, [rest]);
+    }
+    const tagsByChar = /* @__PURE__ */ new Map();
+    for (const t of db.prepare(
+      `
+        SELECT ct.character_id AS characterId, t.id, t.name, t.color
+        FROM character_tags ct
+        JOIN tags t ON t.id = ct.tag_id
+      `
+    ).all()) {
+      const { characterId, ...rest } = t;
+      const arr = tagsByChar.get(characterId);
+      if (arr) arr.push(rest);
+      else tagsByChar.set(characterId, [rest]);
+    }
+    const colsByChar = /* @__PURE__ */ new Map();
+    for (const col of db.prepare(
+      `
+        SELECT cc.character_id AS characterId, col.id, col.name
+        FROM character_collections cc
+        JOIN collections col ON col.id = cc.collection_id
+      `
+    ).all()) {
+      const { characterId, ...rest } = col;
+      const arr = colsByChar.get(characterId);
+      if (arr) arr.push(rest);
+      else colsByChar.set(characterId, [rest]);
+    }
+    const statsByChar = /* @__PURE__ */ new Map();
+    for (const st of db.prepare(
+      `
+        SELECT
+          ic.character_id AS characterId,
+          SUM(CASE WHEN ic.status = 'confirmed' THEN 1 ELSE 0 END) AS confirmedCount,
+          SUM(CASE WHEN ic.status = 'suggested' THEN 1 ELSE 0 END) AS suggestedCount,
+          AVG(CASE WHEN ic.status = 'confirmed' AND r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
+          MIN(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS firstGen,
+          MAX(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS latestGen
+        FROM image_characters ic
+        LEFT JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+        LEFT JOIN ratings r ON r.content_hash = ic.image_content_hash
+        GROUP BY ic.character_id
+      `
+    ).all()) {
+      statsByChar.set(st.characterId, st);
+    }
+    const samplesByChar = /* @__PURE__ */ new Map();
+    for (const s of db.prepare(
+      `
+        WITH ranked AS (
+          SELECT
+            ic.character_id AS characterId,
+            i.id,
+            i.filename,
+            i.content_hash AS contentHash,
+            m.positive_prompt AS positivePrompt,
+            ROW_NUMBER() OVER (
+              PARTITION BY ic.character_id
+              ORDER BY i.file_mtime DESC, i.id DESC
+            ) AS rn
+          FROM image_characters ic
+          JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+          LEFT JOIN ratings r ON r.content_hash = i.content_hash
+          LEFT JOIN image_metadata m ON m.image_id = i.id
+          WHERE ic.status = 'confirmed'
+            AND COALESCE(i.is_uploaded_reference, 0) = 0
+            AND COALESCE(r.is_rejected, 0) = 0
+        )
+        SELECT characterId, id, filename, contentHash, positivePrompt
+        FROM ranked
+        WHERE rn <= 4
+        ORDER BY characterId ASC, rn ASC
+      `
+    ).all()) {
+      const entry = formatRecentSample(s);
+      const arr = samplesByChar.get(s.characterId);
+      if (arr) arr.push(entry);
+      else samplesByChar.set(s.characterId, [entry]);
+    }
+    return rows.map(
+      (row) => assembleCharacterProfile(row, {
+        portraitId: portraitIdsByChar.get(row.id) ?? null,
+        aliases: aliasesByChar.get(row.id) || [],
+        loras: lorasByChar.get(row.id) || [],
+        workflows: workflowsByChar.get(row.id) || [],
+        tags: tagsByChar.get(row.id) || [],
+        collections: colsByChar.get(row.id) || [],
+        stats: statsByChar.get(row.id),
+        recentSamples: samplesByChar.get(row.id) || []
+      })
+    );
+  });
+}
+function getCharacterProfileById(characterId) {
+  const row = db.prepare(
+    `
+      SELECT
+        c.*,
+        img.id AS resolved_portrait_id
+      FROM characters c
+      LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
+        OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
+      WHERE c.id = ?
+    `
+  ).get(characterId);
+  if (!row) return null;
+  const aliases = db.prepare("SELECT id, alias FROM character_aliases WHERE character_id = ? ORDER BY alias ASC").all(row.id);
+  const loras = db.prepare(
+    `
+        SELECT
+          cl.id,
+          cl.model_id AS modelId,
+          cl.lora_name AS loraName,
+          cl.lora_hash AS loraHash,
+          cl.lora_category AS loraCategory,
+          cl.appearance_label AS appearanceLabel,
+          COALESCE(cl.trigger_word, '') AS triggerWord,
+          cl.notes,
+          COALESCE(m.is_installed, 0) AS isInstalled,
+          m.download_file_path AS downloadFilePath
+        FROM character_loras cl
+        LEFT JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
+        WHERE cl.character_id = ?
+        GROUP BY cl.id
+        ORDER BY cl.lora_name ASC
+      `
+  ).all(row.id).map(enrichCharacterLora);
+  const workflows = db.prepare(
+    `
+      SELECT
+        cw.workflow_id AS workflowId,
+        w.name AS workflowName,
+        cw.role_label AS roleLabel
+      FROM character_workflows cw
+      JOIN workflows w ON w.id = cw.workflow_id
+      WHERE cw.character_id = ?
+    `
+  ).all(row.id);
+  const tags = db.prepare(
+    `
+      SELECT t.id, t.name, t.color
+      FROM character_tags ct
+      JOIN tags t ON t.id = ct.tag_id
+      WHERE ct.character_id = ?
+    `
+  ).all(row.id);
+  const collections = db.prepare(
+    `
+      SELECT col.id, col.name
+      FROM character_collections cc
+      JOIN collections col ON col.id = cc.collection_id
+      WHERE cc.character_id = ?
+    `
+  ).all(row.id);
+  const stats = db.prepare(
+    `
+      SELECT
+        SUM(CASE WHEN ic.status = 'confirmed' THEN 1 ELSE 0 END) AS confirmedCount,
+        SUM(CASE WHEN ic.status = 'suggested' THEN 1 ELSE 0 END) AS suggestedCount,
+        AVG(CASE WHEN ic.status = 'confirmed' AND r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
+        MIN(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS firstGen,
+        MAX(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS latestGen
+      FROM image_characters ic
+      LEFT JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+      LEFT JOIN ratings r ON r.content_hash = ic.image_content_hash
+      WHERE ic.character_id = ?
+    `
+  ).get(row.id);
+  const recentSamples = db.prepare(
+    `
+        SELECT
+          i.id,
+          i.filename,
+          i.content_hash AS contentHash,
+          m.positive_prompt AS positivePrompt
+        FROM image_characters ic
+        JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
+        LEFT JOIN ratings r ON r.content_hash = i.content_hash
+        LEFT JOIN image_metadata m ON m.image_id = i.id
+        WHERE ic.character_id = ?
+          AND ic.status = 'confirmed'
+          AND COALESCE(i.is_uploaded_reference, 0) = 0
+          AND COALESCE(r.is_rejected, 0) = 0
+        ORDER BY i.file_mtime DESC, i.id DESC
+        LIMIT 4
+      `
+  ).all(row.id).map(formatRecentSample);
+  return assembleCharacterProfile(row, {
+    portraitId: resolveCharacterPortraitId(row),
+    aliases,
+    loras,
+    workflows,
+    tags,
+    collections,
+    stats,
+    recentSamples
+  });
+}
+var init_characterProfileService = __esm({
+  "src/server/services/characters/characterProfileService.ts"() {
+    init_db();
+    init_utils();
+    init_stampedCatalogCache();
+    init_characterPortraitService();
   }
 });
 
@@ -5198,400 +5970,266 @@ var init_characterBatchUtils = __esm({
   }
 });
 
-// src/server/services/characterService.ts
-function listCharacterProfiles() {
-  return getOrBuildStampedCatalog("characters:list", () => {
-    const rows = db.prepare(
-      `
-      SELECT
-        c.*,
-        img.id AS resolved_portrait_id
-      FROM characters c
-      LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
-        OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
-      ORDER BY c.name COLLATE NOCASE ASC
-    `
-    ).all();
-    if (rows.length === 0) return [];
-    const aliasesByChar = /* @__PURE__ */ new Map();
-    for (const a of db.prepare("SELECT character_id AS characterId, id, alias FROM character_aliases ORDER BY alias ASC").all()) {
-      const arr = aliasesByChar.get(a.characterId);
-      const item = { id: a.id, alias: a.alias };
-      if (arr) arr.push(item);
-      else aliasesByChar.set(a.characterId, [item]);
-    }
-    const lorasByChar = /* @__PURE__ */ new Map();
-    for (const l of db.prepare(
-      `
-      SELECT
-        cl.character_id AS characterId,
-        cl.id,
-        cl.model_id AS modelId,
-        cl.lora_name AS loraName,
-        cl.lora_hash AS loraHash,
-        cl.lora_category AS loraCategory,
-        cl.appearance_label AS appearanceLabel,
-        COALESCE(cl.trigger_word, '') AS triggerWord,
-        cl.notes,
-        COALESCE(m.is_installed, 0) AS isInstalled,
-        m.download_file_path AS downloadFilePath
-      FROM character_loras cl
-      LEFT JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
-      GROUP BY cl.id
-      ORDER BY cl.lora_name ASC
-    `
-    ).all()) {
-      const { characterId, ...rest } = l;
-      const isInstalled = Boolean(rest.isInstalled);
-      const enriched = {
-        ...rest,
-        isInstalled,
-        isDownloadedPendingImport: Boolean(!isInstalled && rest.downloadFilePath)
-      };
-      const arr = lorasByChar.get(characterId);
-      if (arr) arr.push(enriched);
-      else lorasByChar.set(characterId, [enriched]);
-    }
-    const workflowsByChar = /* @__PURE__ */ new Map();
-    for (const wf of db.prepare(
-      `
-      SELECT
-        cw.character_id AS characterId,
-        cw.workflow_id AS workflowId,
-        w.name AS workflowName,
-        cw.role_label AS roleLabel
-      FROM character_workflows cw
-      JOIN workflows w ON w.id = cw.workflow_id
-    `
-    ).all()) {
-      const { characterId, ...rest } = wf;
-      const arr = workflowsByChar.get(characterId);
-      if (arr) arr.push(rest);
-      else workflowsByChar.set(characterId, [rest]);
-    }
-    const tagsByChar = /* @__PURE__ */ new Map();
-    for (const t of db.prepare(
-      `
-      SELECT ct.character_id AS characterId, t.id, t.name, t.color
-      FROM character_tags ct
-      JOIN tags t ON t.id = ct.tag_id
-    `
-    ).all()) {
-      const { characterId, ...rest } = t;
-      const arr = tagsByChar.get(characterId);
-      if (arr) arr.push(rest);
-      else tagsByChar.set(characterId, [rest]);
-    }
-    const colsByChar = /* @__PURE__ */ new Map();
-    for (const col of db.prepare(
-      `
-      SELECT cc.character_id AS characterId, col.id, col.name
-      FROM character_collections cc
-      JOIN collections col ON col.id = cc.collection_id
-    `
-    ).all()) {
-      const { characterId, ...rest } = col;
-      const arr = colsByChar.get(characterId);
-      if (arr) arr.push(rest);
-      else colsByChar.set(characterId, [rest]);
-    }
-    const statsByChar = /* @__PURE__ */ new Map();
-    for (const st of db.prepare(
-      `
-      SELECT
-        ic.character_id AS characterId,
-        SUM(CASE WHEN ic.status = 'confirmed' THEN 1 ELSE 0 END) AS confirmedCount,
-        SUM(CASE WHEN ic.status = 'suggested' THEN 1 ELSE 0 END) AS suggestedCount,
-        AVG(CASE WHEN ic.status = 'confirmed' AND r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
-        MIN(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS firstGen,
-        MAX(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS latestGen
-      FROM image_characters ic
-      LEFT JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
-      LEFT JOIN ratings r ON r.content_hash = ic.image_content_hash
-      GROUP BY ic.character_id
-    `
-    ).all()) {
-      statsByChar.set(st.characterId, st);
-    }
-    const samplesByChar = /* @__PURE__ */ new Map();
-    for (const s of db.prepare(
-      `
-      WITH ranked AS (
-        SELECT
-          ic.character_id AS characterId,
-          i.id,
-          i.filename,
-          i.content_hash AS contentHash,
-          m.positive_prompt AS positivePrompt,
-          ROW_NUMBER() OVER (
-            PARTITION BY ic.character_id
-            ORDER BY i.file_mtime DESC, i.id DESC
-          ) AS rn
-        FROM image_characters ic
-        JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
-        LEFT JOIN ratings r ON r.content_hash = i.content_hash
-        LEFT JOIN image_metadata m ON m.image_id = i.id
-        WHERE ic.status = 'confirmed'
-          AND COALESCE(i.is_uploaded_reference, 0) = 0
-          AND COALESCE(r.is_rejected, 0) = 0
-      )
-      SELECT characterId, id, filename, contentHash, positivePrompt
-      FROM ranked
-      WHERE rn <= 4
-      ORDER BY characterId ASC, rn ASC
-    `
-    ).all()) {
-      const hashParam = s.contentHash ? `?h=${String(s.contentHash).slice(0, 12)}` : "";
-      const entry = {
-        id: Number(s.id),
-        filename: s.filename,
-        thumbnailUrl: `/api/images/${s.id}/thumbnail${hashParam}`,
-        positivePrompt: s.positivePrompt ?? null
-      };
-      const arr = samplesByChar.get(s.characterId);
-      if (arr) arr.push(entry);
-      else samplesByChar.set(s.characterId, [entry]);
-    }
-    return rows.map((row) => {
-      const stats = statsByChar.get(row.id);
-      const portraitId = resolveCharacterPortraitId(row);
-      return {
-        id: row.id,
-        name: row.name,
-        description: row.description || "",
-        physicalDescription: row.physical_description || "",
-        notes: row.notes || "",
-        portraitImageId: portraitId,
-        portraitContentHash: row.portrait_content_hash || null,
-        portraitThumbnailUrl: portraitId ? `/api/images/${portraitId}/thumbnail` : null,
-        portraitCrop: normalizePortraitCrop(row.portrait_crop_json),
-        allowCivitaiShare: Boolean(row.allow_civitai_share),
-        aliases: aliasesByChar.get(row.id) || [],
-        loras: lorasByChar.get(row.id) || [],
-        workflows: workflowsByChar.get(row.id) || [],
-        tags: tagsByChar.get(row.id) || [],
-        collections: colsByChar.get(row.id) || [],
-        confirmedImageCount: Number(stats?.confirmedCount || 0),
-        suggestedImageCount: Number(stats?.suggestedCount || 0),
-        averageRating: Number(stats?.avgRating ? Number(stats.avgRating).toFixed(2) : 0),
-        firstGenerationDate: stats?.firstGen || null,
-        latestGenerationDate: stats?.latestGen || null,
-        recentSamples: samplesByChar.get(row.id) || [],
-        createdAt: row.created_at,
-        updatedAt: row.updated_at
-      };
-    });
+// src/server/services/characters/characterIdentificationService.ts
+function buildCharacterTermRegexes(name, aliases) {
+  const terms = [name, ...aliases].filter((t) => t.trim().length >= 3);
+  return terms.map((term) => {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return {
+      term,
+      regex: new RegExp(`(^|[^a-zA-Z0-9_])${escaped}([^a-zA-Z0-9_]|$)`, "i")
+    };
   });
 }
-function getCharacterProfileById(characterId) {
-  const row = db.prepare(
-    `
-      SELECT
-        c.*,
-        img.id AS resolved_portrait_id
-      FROM characters c
-      LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
-        OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
-      WHERE c.id = ?
-    `
-  ).get(characterId);
-  if (!row) return null;
-  return buildCharacterProfile(row);
-}
-function resolveCharacterPortraitId(row) {
-  let portraitId = row.resolved_portrait_id || null;
-  const hasExplicitPortrait = Boolean(row.portrait_image_id || row.portrait_content_hash);
-  if (hasExplicitPortrait && !portraitId) {
-    if (row.portrait_content_hash) {
-      const imgByHash = db.prepare("SELECT id FROM images WHERE content_hash = ? AND is_missing = 0 LIMIT 1").get(row.portrait_content_hash);
-      if (imgByHash) portraitId = imgByHash.id;
-    }
-    if (!portraitId && row.portrait_image_id) {
-      const imgById = db.prepare("SELECT id FROM images WHERE id = ? LIMIT 1").get(row.portrait_image_id);
-      if (imgById) portraitId = imgById.id;
-    }
-  }
-  if (!portraitId && !hasExplicitPortrait) {
-    const fallbackImg = db.prepare(
-      `
-        SELECT i.id
-        FROM image_characters ic
-        JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
-        LEFT JOIN ratings r ON r.content_hash = i.content_hash
-        WHERE ic.character_id = ?
-          AND ic.status = 'confirmed'
-          AND COALESCE(i.is_uploaded_reference, 0) = 0
-        ORDER BY COALESCE(r.rating, 0) DESC, i.file_mtime ASC, i.id ASC
-        LIMIT 1
-      `
-    ).get(row.id);
-    if (fallbackImg) portraitId = fallbackImg.id;
-  }
-  return portraitId;
-}
-function ensureCharacterPortraitIfUnset(characterId, imageId, contentHash) {
-  if (!characterId || !imageId) return false;
-  const img = db.prepare(
-    "SELECT content_hash, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference FROM images WHERE id = ?"
-  ).get(imageId);
-  if (!img || img.is_uploaded_reference) return false;
-  const resolvedHash = contentHash || img.content_hash;
-  const info = db.prepare(
-    `UPDATE characters
-       SET portrait_image_id = ?,
-           portrait_content_hash = ?,
-           updated_at = datetime('now')
-       WHERE id = ?
-         AND portrait_image_id IS NULL
-         AND portrait_content_hash IS NULL`
-  ).run(imageId, resolvedHash, characterId);
-  return info.changes > 0;
-}
-function getCharacterPortraitMetadataMap() {
-  const rows = db.prepare(
-    `
-      SELECT
-        c.id,
-        c.portrait_image_id,
-        c.portrait_content_hash,
-        c.portrait_crop_json,
-        img.id AS resolved_portrait_id
-      FROM characters c
-      LEFT JOIN images img ON (c.portrait_content_hash IS NOT NULL AND img.content_hash = c.portrait_content_hash)
-        OR (c.portrait_image_id IS NOT NULL AND img.id = c.portrait_image_id)
-    `
-  ).all();
-  const map = /* @__PURE__ */ new Map();
-  for (const row of rows) {
-    const portraitId = resolveCharacterPortraitId(row);
-    map.set(row.id, {
-      url: portraitId ? `/api/images/${portraitId}/thumbnail` : null,
-      crop: normalizePortraitCrop(row.portrait_crop_json)
-    });
-  }
-  return map;
-}
-function buildCharacterProfile(row) {
-  const aliases = db.prepare("SELECT id, alias FROM character_aliases WHERE character_id = ? ORDER BY alias ASC").all(row.id);
-  const loras = db.prepare(
-    `
-      SELECT
-        cl.id,
-        cl.model_id AS modelId,
-        cl.lora_name AS loraName,
-        cl.lora_hash AS loraHash,
-        cl.lora_category AS loraCategory,
-        cl.appearance_label AS appearanceLabel,
-        COALESCE(cl.trigger_word, '') AS triggerWord,
-        cl.notes,
-        COALESCE(m.is_installed, 0) AS isInstalled,
-        m.download_file_path AS downloadFilePath
-      FROM character_loras cl
-      LEFT JOIN models m ON m.id = cl.model_id OR LOWER(m.filename) = LOWER(cl.lora_name)
-      WHERE cl.character_id = ?
-      GROUP BY cl.id
-      ORDER BY cl.lora_name ASC
-    `
-  ).all(row.id);
-  const workflows = db.prepare(
-    `
-      SELECT
-        cw.workflow_id AS workflowId,
-        w.name AS workflowName,
-        cw.role_label AS roleLabel
-      FROM character_workflows cw
-      JOIN workflows w ON w.id = cw.workflow_id
-      WHERE cw.character_id = ?
-    `
-  ).all(row.id);
-  const tags = db.prepare(
-    `
-      SELECT t.id, t.name, t.color
-      FROM character_tags ct
-      JOIN tags t ON t.id = ct.tag_id
-      WHERE ct.character_id = ?
-    `
-  ).all(row.id);
-  const collections = db.prepare(
-    `
-      SELECT col.id, col.name
-      FROM character_collections cc
-      JOIN collections col ON col.id = cc.collection_id
-      WHERE cc.character_id = ?
-    `
-  ).all(row.id);
-  const stats = db.prepare(
-    `
-      SELECT
-        SUM(CASE WHEN ic.status = 'confirmed' THEN 1 ELSE 0 END) AS confirmedCount,
-        SUM(CASE WHEN ic.status = 'suggested' THEN 1 ELSE 0 END) AS suggestedCount,
-        AVG(CASE WHEN ic.status = 'confirmed' AND r.rating > 0 THEN r.rating ELSE NULL END) AS avgRating,
-        MIN(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS firstGen,
-        MAX(CASE WHEN ic.status = 'confirmed' THEN i.file_mtime ELSE NULL END) AS latestGen
-      FROM image_characters ic
-      LEFT JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
-      LEFT JOIN ratings r ON r.content_hash = ic.image_content_hash
-      WHERE ic.character_id = ?
-    `
-  ).get(row.id);
-  const portraitId = resolveCharacterPortraitId(row);
-  const recentSamples = db.prepare(
-    `
-        SELECT
-          i.id,
-          i.filename,
-          i.content_hash AS contentHash,
-          m.positive_prompt AS positivePrompt
-        FROM image_characters ic
-        JOIN images i ON i.content_hash = ic.image_content_hash AND i.is_missing = 0
-        LEFT JOIN ratings r ON r.content_hash = i.content_hash
-        LEFT JOIN image_metadata m ON m.image_id = i.id
-        WHERE ic.character_id = ?
-          AND ic.status = 'confirmed'
-          AND COALESCE(i.is_uploaded_reference, 0) = 0
-          AND COALESCE(r.is_rejected, 0) = 0
-        ORDER BY i.file_mtime DESC, i.id DESC
-        LIMIT 4
-      `
-  ).all(row.id).map((s) => ({
-    id: Number(s.id),
-    filename: s.filename,
-    thumbnailUrl: `/api/images/${s.id}/thumbnail${s.contentHash ? `?h=${String(s.contentHash).slice(0, 12)}` : ""}`,
-    positivePrompt: s.positivePrompt ?? null
-  }));
+function prepareIdentificationStatements() {
   return {
-    id: row.id,
-    name: row.name,
-    description: row.description || "",
-    physicalDescription: row.physical_description || "",
-    notes: row.notes || "",
-    portraitImageId: portraitId,
-    portraitContentHash: row.portrait_content_hash || null,
-    portraitThumbnailUrl: portraitId ? `/api/images/${portraitId}/thumbnail` : null,
-    portraitCrop: normalizePortraitCrop(row.portrait_crop_json),
-    allowCivitaiShare: Boolean(row.allow_civitai_share),
-    aliases,
-    loras: loras.map((l) => {
-      const isInstalled = Boolean(l.isInstalled);
-      return {
-        ...l,
-        isInstalled,
-        isDownloadedPendingImport: Boolean(!isInstalled && l.downloadFilePath)
-      };
-    }),
-    workflows,
-    tags,
-    collections,
-    confirmedImageCount: Number(stats?.confirmedCount || 0),
-    suggestedImageCount: Number(stats?.suggestedCount || 0),
-    averageRating: Number(stats?.avgRating ? Number(stats.avgRating).toFixed(2) : 0),
-    firstGenerationDate: stats?.firstGen || null,
-    latestGenerationDate: stats?.latestGen || null,
-    recentSamples,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
+    insertSuggestion: db.prepare(`
+      INSERT OR IGNORE INTO image_characters
+        (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+      VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
+    `),
+    insertConfirmedLora: db.prepare(`
+      INSERT OR IGNORE INTO image_characters
+        (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
+      VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
+    `),
+    upgradeSuggestedToConfirmedLora: db.prepare(`
+      UPDATE image_characters
+      SET image_id = ?,
+          status = 'confirmed',
+          source = 'lora_match',
+          confidence = 1.0,
+          match_reason = ?,
+          appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
+          updated_at = datetime('now')
+      WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+    `)
   };
 }
+function matchImageAgainstCharacter(params) {
+  const {
+    img,
+    characterId,
+    existingStatus,
+    imageLoras,
+    imageWorkflows,
+    charLoras,
+    termRegexes,
+    charWfIds,
+    stmts
+  } = params;
+  if (existingStatus && existingStatus !== "suggested") {
+    return { changed: false, promotedToConfirmed: false };
+  }
+  for (const cl of charLoras) {
+    const hit = imageLoras.find(
+      (il) => il.lname === cl.lname || cl.baseName && il.baseName === cl.baseName || cl.hashLower && il.hashLower && cl.hashLower === il.hashLower
+    );
+    if (hit) {
+      const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
+      const info = existingStatus ? stmts.upgradeSuggestedToConfirmedLora.run(
+        img.id,
+        reason,
+        cl.appearanceLabel,
+        img.content_hash,
+        characterId
+      ) : stmts.insertConfirmedLora.run(
+        img.id,
+        img.content_hash,
+        characterId,
+        reason,
+        cl.appearanceLabel
+      );
+      ensureCharacterPortraitIfUnset(characterId, img.id, img.content_hash);
+      return { changed: info.changes > 0, promotedToConfirmed: true };
+    }
+  }
+  if (existingStatus) {
+    return { changed: false, promotedToConfirmed: false };
+  }
+  if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
+    for (const { term, regex } of termRegexes) {
+      if (regex.test(img.positive_prompt)) {
+        const info = stmts.insertSuggestion.run(
+          img.id,
+          img.content_hash,
+          characterId,
+          "prompt_alias",
+          0.75,
+          `Prompt text matched character name/alias: "${term}"`,
+          null
+        );
+        return { changed: info.changes > 0, promotedToConfirmed: false };
+      }
+    }
+  }
+  if (imageWorkflows.length > 0 && charWfIds) {
+    for (const wfId of imageWorkflows) {
+      if (charWfIds.has(wfId)) {
+        const info = stmts.insertSuggestion.run(
+          img.id,
+          img.content_hash,
+          characterId,
+          "workflow_match",
+          0.65,
+          "Generated using a workflow linked to this character",
+          null
+        );
+        return { changed: info.changes > 0, promotedToConfirmed: false };
+      }
+    }
+  }
+  return { changed: false, promotedToConfirmed: false };
+}
+function runAssistedCharacterIdentificationForImage(imageId) {
+  const img = db.prepare(
+    `SELECT i.id, i.content_hash, m.positive_prompt
+       FROM images i
+       LEFT JOIN image_metadata m ON m.image_id = i.id
+       WHERE i.id = ?`
+  ).get(imageId);
+  if (!img) return 0;
+  const characters = db.prepare("SELECT id, name FROM characters").all();
+  if (characters.length === 0) return 0;
+  const imageLoras = db.prepare("SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?").all(img.id).map((il) => ({
+    lname: il.lname,
+    baseName: normalizeLoraBasenameKey(il.lname),
+    hashLower: il.lora_hash ? il.lora_hash.trim().toLowerCase() : null
+  }));
+  const imageWorkflows = db.prepare("SELECT workflow_id FROM image_workflows WHERE image_id = ?").all(img.id).map((w) => w.workflow_id);
+  const stmts = prepareIdentificationStatements();
+  let createdCount = 0;
+  for (const char of characters) {
+    const existing = db.prepare("SELECT status FROM image_characters WHERE image_content_hash = ? AND character_id = ?").get(img.content_hash, char.id);
+    if (existing && existing.status !== "suggested") continue;
+    const charLoras = db.prepare(
+      "SELECT LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras WHERE character_id = ?"
+    ).all(char.id).map((cl) => ({
+      lname: cl.lname,
+      baseName: normalizeLoraBasenameKey(cl.lname),
+      hashLower: cl.lora_hash ? cl.lora_hash.trim().toLowerCase() : null,
+      appearanceLabel: cl.appearance_label || "Default"
+    }));
+    const aliases = db.prepare("SELECT alias FROM character_aliases WHERE character_id = ?").all(char.id).map((a) => a.alias);
+    const charWfIds = imageWorkflows.length > 0 ? new Set(
+      db.prepare("SELECT workflow_id FROM character_workflows WHERE character_id = ?").all(char.id).map((w) => w.workflow_id)
+    ) : void 0;
+    const outcome = matchImageAgainstCharacter({
+      img,
+      characterId: char.id,
+      existingStatus: existing?.status,
+      imageLoras,
+      imageWorkflows,
+      charLoras,
+      termRegexes: buildCharacterTermRegexes(char.name, aliases),
+      charWfIds,
+      stmts
+    });
+    if (outcome.changed) createdCount++;
+  }
+  return createdCount;
+}
+function runAssistedCharacterIdentificationForAll() {
+  const characters = db.prepare("SELECT id, name FROM characters").all();
+  if (characters.length === 0) return 0;
+  const allImages = db.prepare(
+    `SELECT i.id, i.content_hash, m.positive_prompt
+       FROM images i
+       LEFT JOIN image_metadata m ON m.image_id = i.id
+       WHERE i.is_missing = 0`
+  ).all();
+  if (allImages.length === 0) return 0;
+  const charLorasByChar = /* @__PURE__ */ new Map();
+  for (const cl of db.prepare(
+    "SELECT character_id, LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras"
+  ).all()) {
+    const arr = charLorasByChar.get(cl.character_id) || [];
+    arr.push({
+      lname: cl.lname,
+      baseName: normalizeLoraBasenameKey(cl.lname),
+      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
+      appearanceLabel: cl.appearance_label || "Default"
+    });
+    charLorasByChar.set(cl.character_id, arr);
+  }
+  const aliasesByChar = /* @__PURE__ */ new Map();
+  for (const al of db.prepare("SELECT character_id, alias FROM character_aliases").all()) {
+    const arr = aliasesByChar.get(al.character_id) || [];
+    arr.push(al.alias);
+    aliasesByChar.set(al.character_id, arr);
+  }
+  const charRegexesByChar = /* @__PURE__ */ new Map();
+  for (const char of characters) {
+    charRegexesByChar.set(
+      char.id,
+      buildCharacterTermRegexes(char.name, aliasesByChar.get(char.id) || [])
+    );
+  }
+  const charWfsByChar = /* @__PURE__ */ new Map();
+  for (const cw of db.prepare("SELECT character_id, workflow_id FROM character_workflows").all()) {
+    let set = charWfsByChar.get(cw.character_id);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      charWfsByChar.set(cw.character_id, set);
+    }
+    set.add(cw.workflow_id);
+  }
+  const existingAssocStatus = /* @__PURE__ */ new Map();
+  for (const r of db.prepare("SELECT image_content_hash, character_id, status FROM image_characters").all()) {
+    existingAssocStatus.set(`${r.image_content_hash}:${r.character_id}`, r.status);
+  }
+  const lorasByImageId = /* @__PURE__ */ new Map();
+  for (const il of db.prepare("SELECT image_id, LOWER(lora_name) AS lname, lora_hash FROM image_loras").all()) {
+    const arr = lorasByImageId.get(il.image_id) || [];
+    arr.push({
+      lname: il.lname,
+      baseName: normalizeLoraBasenameKey(il.lname),
+      hashLower: il.lora_hash ? String(il.lora_hash).trim().toLowerCase() : null
+    });
+    lorasByImageId.set(il.image_id, arr);
+  }
+  const wfsByImageId = /* @__PURE__ */ new Map();
+  for (const iw of db.prepare("SELECT image_id, workflow_id FROM image_workflows").all()) {
+    const arr = wfsByImageId.get(iw.image_id) || [];
+    arr.push(iw.workflow_id);
+    wfsByImageId.set(iw.image_id, arr);
+  }
+  const stmts = prepareIdentificationStatements();
+  let totalSuggested = 0;
+  const tx = db.transaction(() => {
+    for (const img of allImages) {
+      const imageLoras = lorasByImageId.get(img.id) || [];
+      const imageWorkflows = wfsByImageId.get(img.id) || [];
+      for (const char of characters) {
+        const assocKey = `${img.content_hash}:${char.id}`;
+        const outcome = matchImageAgainstCharacter({
+          img,
+          characterId: char.id,
+          existingStatus: existingAssocStatus.get(assocKey),
+          imageLoras,
+          imageWorkflows,
+          charLoras: charLorasByChar.get(char.id) || [],
+          termRegexes: charRegexesByChar.get(char.id) || [],
+          charWfIds: charWfsByChar.get(char.id),
+          stmts
+        });
+        if (outcome.changed) totalSuggested++;
+        if (outcome.promotedToConfirmed) existingAssocStatus.set(assocKey, "confirmed");
+      }
+    }
+  });
+  tx();
+  return totalSuggested;
+}
+var init_characterIdentificationService = __esm({
+  "src/server/services/characters/characterIdentificationService.ts"() {
+    init_db();
+    init_characterBatchUtils();
+    init_characterPortraitService();
+  }
+});
+
+// src/server/services/characters/characterMergeService.ts
 function mergeCharacters(targetCharacterId, sourceCharacterId) {
   if (targetCharacterId === sourceCharacterId) {
     throw new Error("Cannot merge a character into itself.");
@@ -5697,299 +6335,15 @@ function mergeCharacters(targetCharacterId, sourceCharacterId) {
   runAssistedCharacterIdentificationForAll();
   return getCharacterProfileById(targetCharacterId);
 }
-function runAssistedCharacterIdentificationForImage(imageId) {
-  const img = db.prepare(
-    `SELECT i.id, i.content_hash, m.positive_prompt
-       FROM images i
-       LEFT JOIN image_metadata m ON m.image_id = i.id
-       WHERE i.id = ?`
-  ).get(imageId);
-  if (!img) return 0;
-  const characters = db.prepare("SELECT id, name FROM characters").all();
-  if (characters.length === 0) return 0;
-  const imageLoras = db.prepare("SELECT LOWER(lora_name) AS lname, lora_hash FROM image_loras WHERE image_id = ?").all(img.id).map((il) => ({
-    lname: il.lname,
-    baseKey: normalizeLoraBasenameKey(il.lname),
-    hashLower: il.lora_hash ? il.lora_hash.trim().toLowerCase() : null
-  }));
-  const imageWorkflows = db.prepare("SELECT workflow_id FROM image_workflows WHERE image_id = ?").all(img.id);
-  const insertSuggestion = db.prepare(`
-    INSERT OR IGNORE INTO image_characters
-      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
-    VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
-  `);
-  const insertConfirmedLora = db.prepare(`
-    INSERT OR IGNORE INTO image_characters
-      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
-    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
-  `);
-  const upgradeSuggestedToConfirmedLora = db.prepare(`
-    UPDATE image_characters
-    SET image_id = ?,
-        status = 'confirmed',
-        source = 'lora_match',
-        confidence = 1.0,
-        match_reason = ?,
-        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
-        updated_at = datetime('now')
-    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
-  `);
-  let createdCount = 0;
-  for (const char of characters) {
-    const existing = db.prepare("SELECT status FROM image_characters WHERE image_content_hash = ? AND character_id = ?").get(img.content_hash, char.id);
-    if (existing && existing.status !== "suggested") continue;
-    const charLoras = db.prepare(
-      "SELECT LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras WHERE character_id = ?"
-    ).all(char.id);
-    let matched = false;
-    for (const cl of charLoras) {
-      const clBaseKey = normalizeLoraBasenameKey(cl.lname);
-      const clHashLower = cl.lora_hash ? cl.lora_hash.trim().toLowerCase() : null;
-      const hit = imageLoras.find(
-        (il) => il.lname === cl.lname || clBaseKey && il.baseKey === clBaseKey || clHashLower && il.hashLower && clHashLower === il.hashLower
-      );
-      if (hit) {
-        const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
-        const appearance = cl.appearance_label || "Default";
-        const info = existing ? upgradeSuggestedToConfirmedLora.run(
-          img.id,
-          reason,
-          appearance,
-          img.content_hash,
-          char.id
-        ) : insertConfirmedLora.run(img.id, img.content_hash, char.id, reason, appearance);
-        if (info.changes > 0) createdCount++;
-        ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
-        matched = true;
-        break;
-      }
-    }
-    if (matched || existing) continue;
-    if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
-      const aliases = db.prepare("SELECT alias FROM character_aliases WHERE character_id = ?").all(char.id);
-      const terms = [char.name, ...aliases.map((a) => a.alias)].filter((t) => t.trim().length >= 3);
-      for (const term of terms) {
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const regex = new RegExp(`(^|[^a-zA-Z0-9_])${escaped}([^a-zA-Z0-9_]|$)`, "i");
-        if (regex.test(img.positive_prompt)) {
-          const info = insertSuggestion.run(
-            img.id,
-            img.content_hash,
-            char.id,
-            "prompt_alias",
-            0.75,
-            `Prompt text matched character name/alias: "${term}"`,
-            null
-          );
-          if (info.changes > 0) createdCount++;
-          matched = true;
-          break;
-        }
-      }
-    }
-    if (matched) continue;
-    if (imageWorkflows.length > 0) {
-      const charWfIds = new Set(
-        db.prepare("SELECT workflow_id FROM character_workflows WHERE character_id = ?").all(char.id).map((w) => w.workflow_id)
-      );
-      for (const iw of imageWorkflows) {
-        if (charWfIds.has(iw.workflow_id)) {
-          const info = insertSuggestion.run(
-            img.id,
-            img.content_hash,
-            char.id,
-            "workflow_match",
-            0.65,
-            "Generated using a workflow linked to this character",
-            null
-          );
-          if (info.changes > 0) createdCount++;
-          break;
-        }
-      }
-    }
+var init_characterMergeService = __esm({
+  "src/server/services/characters/characterMergeService.ts"() {
+    init_db();
+    init_characterProfileService();
+    init_characterIdentificationService();
   }
-  return createdCount;
-}
-function runAssistedCharacterIdentificationForAll() {
-  const characters = db.prepare("SELECT id, name FROM characters").all();
-  if (characters.length === 0) return 0;
-  const allImages = db.prepare(
-    `SELECT i.id, i.content_hash, m.positive_prompt
-       FROM images i
-       LEFT JOIN image_metadata m ON m.image_id = i.id
-       WHERE i.is_missing = 0`
-  ).all();
-  if (allImages.length === 0) return 0;
-  const charLorasByChar = /* @__PURE__ */ new Map();
-  for (const cl of db.prepare(
-    "SELECT character_id, LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras"
-  ).all()) {
-    const arr = charLorasByChar.get(cl.character_id) || [];
-    arr.push({
-      lname: cl.lname,
-      baseName: normalizeLoraBasenameKey(cl.lname),
-      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
-      appearance_label: cl.appearance_label || "Default"
-    });
-    charLorasByChar.set(cl.character_id, arr);
-  }
-  const charRegexesByChar = /* @__PURE__ */ new Map();
-  const aliasesByChar = /* @__PURE__ */ new Map();
-  for (const al of db.prepare("SELECT character_id, alias FROM character_aliases").all()) {
-    const arr = aliasesByChar.get(al.character_id) || [];
-    arr.push(al.alias);
-    aliasesByChar.set(al.character_id, arr);
-  }
-  for (const char of characters) {
-    const terms = [char.name, ...aliasesByChar.get(char.id) || []].filter(
-      (t) => t.trim().length >= 3
-    );
-    charRegexesByChar.set(
-      char.id,
-      terms.map((term) => {
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        return {
-          term,
-          regex: new RegExp(`(^|[^a-zA-Z0-9_])${escaped}([^a-zA-Z0-9_]|$)`, "i")
-        };
-      })
-    );
-  }
-  const charWfsByChar = /* @__PURE__ */ new Map();
-  for (const cw of db.prepare("SELECT character_id, workflow_id FROM character_workflows").all()) {
-    let set = charWfsByChar.get(cw.character_id);
-    if (!set) {
-      set = /* @__PURE__ */ new Set();
-      charWfsByChar.set(cw.character_id, set);
-    }
-    set.add(cw.workflow_id);
-  }
-  const existingAssocStatus = /* @__PURE__ */ new Map();
-  for (const r of db.prepare("SELECT image_content_hash, character_id, status FROM image_characters").all()) {
-    existingAssocStatus.set(`${r.image_content_hash}:${r.character_id}`, r.status);
-  }
-  const lorasByImageId = /* @__PURE__ */ new Map();
-  for (const il of db.prepare("SELECT image_id, LOWER(lora_name) AS lname, lora_hash FROM image_loras").all()) {
-    const arr = lorasByImageId.get(il.image_id) || [];
-    arr.push({
-      lname: il.lname,
-      baseName: normalizeLoraBasenameKey(il.lname),
-      hashLower: il.lora_hash ? String(il.lora_hash).trim().toLowerCase() : null
-    });
-    lorasByImageId.set(il.image_id, arr);
-  }
-  const wfsByImageId = /* @__PURE__ */ new Map();
-  for (const iw of db.prepare("SELECT image_id, workflow_id FROM image_workflows").all()) {
-    const arr = wfsByImageId.get(iw.image_id) || [];
-    arr.push(iw.workflow_id);
-    wfsByImageId.set(iw.image_id, arr);
-  }
-  const insertSuggestion = db.prepare(`
-    INSERT OR IGNORE INTO image_characters
-      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
-    VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
-  `);
-  const insertConfirmedLora = db.prepare(`
-    INSERT OR IGNORE INTO image_characters
-      (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
-    VALUES (?, ?, ?, 'confirmed', 'lora_match', 1.0, ?, ?)
-  `);
-  const upgradeSuggestedToConfirmedLora = db.prepare(`
-    UPDATE image_characters
-    SET image_id = ?,
-        status = 'confirmed',
-        source = 'lora_match',
-        confidence = 1.0,
-        match_reason = ?,
-        appearance_label = COALESCE(NULLIF(appearance_label, ''), ?),
-        updated_at = datetime('now')
-    WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
-  `);
-  let totalSuggested = 0;
-  const tx = db.transaction(() => {
-    for (const img of allImages) {
-      const imageLoras = lorasByImageId.get(img.id) || [];
-      const imageWorkflows = wfsByImageId.get(img.id) || [];
-      for (const char of characters) {
-        const assocKey = `${img.content_hash}:${char.id}`;
-        const existingStatus = existingAssocStatus.get(assocKey);
-        if (existingStatus && existingStatus !== "suggested") continue;
-        const charLoras = charLorasByChar.get(char.id) || [];
-        let matched = false;
-        for (const cl of charLoras) {
-          const hit = imageLoras.find(
-            (il) => il.lname === cl.lname || cl.baseName && il.baseName === cl.baseName || cl.hashLower && il.hashLower && cl.hashLower === il.hashLower
-          );
-          if (hit) {
-            const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
-            const info = existingStatus ? upgradeSuggestedToConfirmedLora.run(
-              img.id,
-              reason,
-              cl.appearance_label,
-              img.content_hash,
-              char.id
-            ) : insertConfirmedLora.run(
-              img.id,
-              img.content_hash,
-              char.id,
-              reason,
-              cl.appearance_label
-            );
-            if (info.changes > 0) totalSuggested++;
-            existingAssocStatus.set(assocKey, "confirmed");
-            ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
-            matched = true;
-            break;
-          }
-        }
-        if (matched || existingStatus) continue;
-        if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
-          const regexes = charRegexesByChar.get(char.id) || [];
-          for (const { term, regex } of regexes) {
-            if (regex.test(img.positive_prompt)) {
-              const info = insertSuggestion.run(
-                img.id,
-                img.content_hash,
-                char.id,
-                "prompt_alias",
-                0.75,
-                `Prompt text matched character name/alias: "${term}"`,
-                null
-              );
-              if (info.changes > 0) totalSuggested++;
-              matched = true;
-              break;
-            }
-          }
-        }
-        if (matched) continue;
-        if (imageWorkflows.length > 0) {
-          const charWfIds = charWfsByChar.get(char.id);
-          if (charWfIds) {
-            for (const wfId of imageWorkflows) {
-              if (charWfIds.has(wfId)) {
-                const info = insertSuggestion.run(
-                  img.id,
-                  img.content_hash,
-                  char.id,
-                  "workflow_match",
-                  0.65,
-                  "Generated using a workflow linked to this character",
-                  null
-                );
-                if (info.changes > 0) totalSuggested++;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-  });
-  tx();
-  return totalSuggested;
-}
+});
+
+// src/server/services/characterService.ts
 function updateLoraCategory(loraName, category, notes) {
   db.prepare(
     `INSERT INTO models (name, filename, model_type, lora_category, user_notes)
@@ -6003,10 +6357,11 @@ function updateLoraCategory(loraName, category, notes) {
 var init_characterService = __esm({
   "src/server/services/characterService.ts"() {
     init_db();
-    init_utils();
     init_civitaiModelEnrichmentService();
-    init_stampedCatalogCache();
-    init_characterBatchUtils();
+    init_characterPortraitService();
+    init_characterProfileService();
+    init_characterMergeService();
+    init_characterIdentificationService();
   }
 });
 
@@ -13592,6 +13947,58 @@ var init_types = __esm({
 
 // src/server/services/workflowCompilerService.ts
 import fs18 from "fs";
+function writeFirstStringField(inputs, fields, value) {
+  for (const field of fields) {
+    if (field in inputs && typeof inputs[field] === "string") {
+      inputs[field] = value;
+      return true;
+    }
+  }
+  return false;
+}
+function findModelNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+  );
+  return entry?.[1] ?? null;
+}
+function findVaeNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.VAE,
+    (n) => String(n.class_type || "").includes("VAELoader") || Boolean(n.inputs && "vae_name" in n.inputs)
+  );
+  return entry?.[1] ?? null;
+}
+function findSamplerNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.SAMPLER,
+    (n) => String(n.class_type || "").includes("KSampler") || String(n.class_type || "").includes("SamplerCustom")
+  );
+  return entry?.[1] ?? null;
+}
+function findResolutionNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.RESOLUTION,
+    (n) => n.class_type === "ResolutionSelector" || Boolean(n.inputs && "aspect_ratio" in n.inputs) || /Empty.*Latent/i.test(String(n.class_type || ""))
+  );
+  return entry?.[1] ?? null;
+}
+function findPowerLoraNode(graph) {
+  const entry = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.LORAS,
+    (n) => String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget)
+  );
+  const node = entry?.[1];
+  if (!node?.inputs) return null;
+  const isPowerLoader = String(node.class_type || "").toLowerCase().includes("power lora loader") || Boolean(node.inputs.PowerLoraLoaderHeaderWidget) || Object.keys(node.inputs).some((k) => /^lora_\d+$/i.test(k));
+  return isPowerLoader ? node : null;
+}
 function computeDimensionsFromMegapixels(aspectRatio, megapixels) {
   const mp = Math.max(0.1, Math.min(10, Number(megapixels) || 1));
   const totalPixels = mp * 1e6;
@@ -13610,6 +14017,22 @@ function computeDimensionsFromMegapixels(aspectRatio, megapixels) {
 }
 function getExecutableApiGraph(workflowRow) {
   if (!workflowRow) return null;
+  let workflowHash = typeof workflowRow.workflow_hash === "string" ? workflowRow.workflow_hash : null;
+  if (!workflowHash && Number.isFinite(Number(workflowRow.id))) {
+    try {
+      const row = db.prepare("SELECT workflow_hash FROM workflows WHERE id = ?").get(Number(workflowRow.id));
+      workflowHash = row?.workflow_hash ?? null;
+    } catch {
+    }
+  }
+  const builtInDef = getBuiltInWorkflowByHash(workflowHash);
+  if (builtInDef) {
+    const diskGraph = loadBuiltInWorkflowDiskGraph(builtInDef);
+    if (diskGraph) {
+      const prefs = getBuiltInWorkflowPreferences(builtInDef.workflowHash);
+      return applyPreferencesToGraph(diskGraph, prefs);
+    }
+  }
   if (workflowRow.api_workflow_json) {
     try {
       const parsed = JSON.parse(workflowRow.api_workflow_json);
@@ -13622,15 +14045,6 @@ function getExecutableApiGraph(workflowRow) {
   if (workflowRow.visual_workflow_json) {
     try {
       const parsed = JSON.parse(workflowRow.visual_workflow_json);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
-        return parsed;
-      }
-    } catch {
-    }
-  }
-  if (workflowRow.workflow_hash === "default-krea2-turbo-workflow" && fs18.existsSync(PRIMARY_WORKFLOW_PATH2)) {
-    try {
-      const parsed = JSON.parse(fs18.readFileSync(PRIMARY_WORKFLOW_PATH2, "utf-8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed.nodes)) {
         return parsed;
       }
@@ -13651,9 +14065,7 @@ function getWorkflowDefaults(workflowId) {
     };
   }
   let defaultCheckpoint = null;
-  const ckptNode = apiGraph["30_10"] || Object.values(apiGraph).find(
-    (n) => n && typeof n === "object" && (String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader"))
-  );
+  const ckptNode = findModelNode(apiGraph);
   if (ckptNode?.inputs) {
     const rawCkpt = ckptNode.inputs.unet_name ?? ckptNode.inputs.ckpt_name;
     if (typeof rawCkpt === "string" && rawCkpt.trim()) {
@@ -13662,9 +14074,7 @@ function getWorkflowDefaults(workflowId) {
   }
   let defaultMegapixels = null;
   let defaultAspectRatio = null;
-  const resNode = apiGraph["49"]?.class_type === "ResolutionSelector" ? apiGraph["49"] : Object.values(apiGraph).find(
-    (n) => n && typeof n === "object" && n.class_type === "ResolutionSelector"
-  );
+  const resNode = findResolutionNode(apiGraph);
   if (resNode?.inputs) {
     const rawMp = Number(resNode.inputs.megapixels);
     if (Number.isFinite(rawMp) && rawMp > 0) {
@@ -13675,20 +14085,19 @@ function getWorkflowDefaults(workflowId) {
     }
   }
   let defaultSteps = null;
-  const samplerNode = apiGraph["30_3"]?.inputs ? apiGraph["30_3"] : Object.values(apiGraph).find(
-    (n) => n && typeof n === "object" && String(n.class_type || "").includes("KSampler")
-  );
-  if (samplerNode?.inputs) {
-    const rawSteps = Number(samplerNode.inputs.steps);
-    if (Number.isFinite(rawSteps) && rawSteps > 0) {
-      defaultSteps = Math.round(rawSteps);
-    }
+  const stepsNode = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.STEPS)?.[1];
+  const samplerNode = findSamplerNode(apiGraph);
+  const rawSteps = Number(stepsNode?.inputs?.steps ?? stepsNode?.inputs?.value ?? samplerNode?.inputs?.steps);
+  if (Number.isFinite(rawSteps) && rawSteps > 0) {
+    defaultSteps = Math.round(rawSteps);
   }
   return { defaultCheckpoint, defaultMegapixels, defaultAspectRatio, defaultSteps };
 }
 function findInlineUpscaleNodes(apiGraph) {
-  if (apiGraph["51"]?.class_type === "ComfySwitchNode" && apiGraph["52"]?.class_type === "ImageScaleToTotalPixels" && Array.isArray(apiGraph["51"]?.inputs?.on_true) && String(apiGraph["51"].inputs.on_true[0]) === "52") {
-    return { switchNodeId: "51", scaleNodeId: "52" };
+  const taggedSwitch = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SWITCH);
+  const taggedScale = findNodeEntryByTag(apiGraph, COUCHY_NODE_TAGS.UPSCALE_SCALE);
+  if (taggedSwitch?.[1]?.inputs && taggedScale?.[1]?.inputs) {
+    return { switchNodeId: taggedSwitch[0], scaleNodeId: taggedScale[0] };
   }
   for (const [nodeId, node] of Object.entries(apiGraph)) {
     if (!node || typeof node !== "object" || node.class_type !== "ComfySwitchNode") continue;
@@ -13706,8 +14115,12 @@ function findInlineUpscaleNodes(apiGraph) {
 }
 function injectPositivePromptIntoGraph(graph, nextPrompt, originalPrompt) {
   const cleanNext = nextPrompt.trim();
-  if (graph["30_19"]?.inputs && typeof graph["30_19"].inputs.value === "string") {
-    graph["30_19"].inputs.value = cleanNext;
+  const taggedPrompt = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.PROMPT);
+  if (taggedPrompt?.[1]?.inputs && writeFirstStringField(
+    taggedPrompt[1].inputs,
+    ["value", "text", "text_g", "prompt", "string"],
+    cleanNext
+  )) {
     return true;
   }
   const origTrimmed = (originalPrompt || "").trim();
@@ -13727,16 +14140,24 @@ function injectPositivePromptIntoGraph(graph, nextPrompt, originalPrompt) {
     const classType = String(node.class_type || "");
     const title = String(node._meta?.title || "").toLowerCase();
     if (classType.includes("CLIPTextEncode") && !title.includes("negative")) {
-      const field = typeof node.inputs.text === "string" ? "text" : "text_g";
-      if (typeof node.inputs[field] === "string") {
-        node.inputs[field] = cleanNext;
+      if (writeFirstStringField(node.inputs, ["text", "text_g"], cleanNext)) {
         return true;
       }
     }
   }
   return false;
 }
-function injectLorasIntoGraph(graph, loras) {
+function injectNegativePromptIntoGraph(graph, negativePrompt) {
+  if (typeof negativePrompt !== "string") return false;
+  const taggedNeg = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.NEGATIVE_PROMPT);
+  if (!taggedNeg?.[1]?.inputs) return false;
+  return writeFirstStringField(
+    taggedNeg[1].inputs,
+    ["text", "text_g", "value", "prompt", "string"],
+    negativePrompt.trim()
+  );
+}
+function injectLorasIntoGraph(graph, loras, options) {
   const activeLoras = (loras || []).filter((l) => Boolean(l.loraName?.trim()));
   let modified = false;
   const loraRowLookup = db.prepare(
@@ -13762,9 +14183,7 @@ function injectLorasIntoGraph(graph, loras) {
       triggerWord: (row?.trigger_word || "").trim()
     });
   }
-  const powerLoraNode = graph["50"]?.inputs ? graph["50"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && (String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget))
-  );
+  const powerLoraNode = findPowerLoraNode(graph);
   if (powerLoraNode?.inputs) {
     const powerInputs = powerLoraNode.inputs;
     for (const key of Object.keys(powerInputs)) {
@@ -13779,40 +14198,87 @@ function injectLorasIntoGraph(graph, loras) {
         strength: entry.modelStrength
       };
     });
-    if (graph["30_23"]?.inputs && "value" in graph["30_23"].inputs) {
-      graph["30_23"].inputs.value = resolvedLoras.length > 0;
+    const enableLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.ENABLE_LORA);
+    if (enableLoraEntry?.[1]?.inputs && "value" in enableLoraEntry[1].inputs) {
+      enableLoraEntry[1].inputs.value = resolvedLoras.length > 0;
     }
-    if (graph["30_27"]?.inputs && "string_b" in graph["30_27"].inputs) {
-      const triggers = resolvedLoras.map((l) => l.triggerWord).filter(Boolean);
-      if (triggers.length > 0 || resolvedLoras.length === 0) {
-        graph["30_27"].inputs.string_b = triggers.join(", ");
+    if (options?.updateTriggerNode !== false) {
+      const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
+      if (triggerEntry?.[1]?.inputs) {
+        const triggers = resolvedLoras.map((l) => l.triggerWord).filter(Boolean);
+        if (triggers.length > 0 || resolvedLoras.length === 0) {
+          writeFirstStringField(
+            triggerEntry[1].inputs,
+            ["string_b", "text", "value", "string"],
+            triggers.join(", ")
+          );
+        }
       }
     }
     modified = true;
   }
-  for (const node of Object.values(graph)) {
-    if (!node || typeof node !== "object" || !node.inputs) continue;
-    const classType = String(node.class_type || "");
-    if (classType === "LoraLoader" || classType === "LoraLoaderModelOnly") {
-      const nodeLoraName = String(node.inputs.lora_name || "");
-      const nodeStem = normalizeStem(nodeLoraName);
-      const match = resolvedLoras.find((l) => l.stem === nodeStem);
-      if (match) {
-        node.inputs.lora_name = match.comfyPath;
-        if ("strength_model" in node.inputs) {
-          node.inputs.strength_model = match.modelStrength;
-        }
-        if ("strength_clip" in node.inputs) {
-          node.inputs.strength_clip = match.clipStrength;
-        }
-      } else {
-        if ("strength_model" in node.inputs) {
-          node.inputs.strength_model = 0;
-        }
-        if ("strength_clip" in node.inputs) {
-          node.inputs.strength_clip = 0;
-        }
+  const taggedLoraEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.LORAS);
+  const standardLoraNodes = Object.values(graph).filter(
+    (n) => n && typeof n === "object" && n.inputs && (n.class_type === "LoraLoader" || n.class_type === "LoraLoaderModelOnly")
+  );
+  for (const node of standardLoraNodes) {
+    const nodeLoraName = String(node.inputs.lora_name || "");
+    const nodeStem = normalizeStem(nodeLoraName);
+    const match = resolvedLoras.find((l) => l.stem === nodeStem) || (taggedLoraEntry?.[1] === node ? resolvedLoras[0] : void 0);
+    if (match) {
+      node.inputs.lora_name = match.comfyPath;
+      if ("strength_model" in node.inputs) node.inputs.strength_model = match.modelStrength;
+      if ("strength_clip" in node.inputs) node.inputs.strength_clip = match.clipStrength;
+    } else {
+      if ("strength_model" in node.inputs) node.inputs.strength_model = 0;
+      if ("strength_clip" in node.inputs) node.inputs.strength_clip = 0;
+    }
+    modified = true;
+  }
+  return modified;
+}
+function applySeedAndStepsToGraph(graph, seed, steps) {
+  let modified = false;
+  let wroteSeed = false;
+  let wroteSteps = false;
+  if (seed !== null) {
+    const seedEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.SEED);
+    if (seedEntry?.[1]?.inputs) {
+      const inputs = seedEntry[1].inputs;
+      const field = "noise_seed" in inputs ? "noise_seed" : "seed" in inputs ? "seed" : "value";
+      if (field in inputs) {
+        inputs[field] = seed;
+        wroteSeed = true;
+        modified = true;
       }
+    }
+  }
+  if (steps !== null) {
+    const stepsEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.STEPS);
+    if (stepsEntry?.[1]?.inputs) {
+      const inputs = stepsEntry[1].inputs;
+      const field = "steps" in inputs ? "steps" : "value";
+      if (field in inputs) {
+        inputs[field] = steps;
+        wroteSteps = true;
+        modified = true;
+      }
+    }
+  }
+  const samplerNode = findSamplerNode(graph);
+  if (samplerNode?.inputs) {
+    const sInputs = samplerNode.inputs;
+    if (seed !== null && !wroteSeed) {
+      if ("noise_seed" in sInputs) {
+        sInputs.noise_seed = seed;
+        modified = true;
+      } else if ("seed" in sInputs) {
+        sInputs.seed = seed;
+        modified = true;
+      }
+    }
+    if (steps !== null && !wroteSteps && "steps" in sInputs) {
+      sInputs.steps = steps;
       modified = true;
     }
   }
@@ -13829,9 +14295,7 @@ function injectGenerationParamsIntoGraph(graph, params) {
     const rawCkpt = params.checkpointName.trim();
     const row = modelPathLookup.get(rawCkpt, rawCkpt);
     const resolvedCkpt = row?.comfyui_path || row?.filename || rawCkpt;
-    const ckptNode = graph["30_10"]?.inputs ? graph["30_10"] : Object.values(graph).find(
-      (n) => n && typeof n === "object" && (String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader"))
-    );
+    const ckptNode = findModelNode(graph);
     if (ckptNode?.inputs) {
       const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
       ckptNode.inputs[ckptField] = resolvedCkpt;
@@ -13843,35 +14307,31 @@ function injectGenerationParamsIntoGraph(graph, params) {
     if (rawVae.toLowerCase() !== "baked / default") {
       const row = modelPathLookup.get(rawVae, rawVae);
       const resolvedVae = row?.comfyui_path || row?.filename || rawVae;
-      const vaeNode = Object.values(graph).find(
-        (n) => n && typeof n === "object" && (String(n.class_type || "").includes("VAELoader") || n.inputs && "vae_name" in n.inputs)
-      );
+      const vaeNode = findVaeNode(graph);
       if (vaeNode?.inputs && "vae_name" in vaeNode.inputs) {
         vaeNode.inputs.vae_name = resolvedVae;
         modified = true;
       }
     }
   }
-  const samplerNode = graph["30_3"]?.inputs ? graph["30_3"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && String(n.class_type || "").includes("KSampler")
-  );
+  let parsedSeed = null;
+  if (params.seed !== void 0 && params.seed !== null && String(params.seed).trim() !== "") {
+    const candidate = Number(String(params.seed).trim());
+    if (Number.isFinite(candidate) && candidate >= 0) parsedSeed = Math.floor(candidate);
+  }
+  let parsedSteps = null;
+  if (params.steps !== void 0 && params.steps !== null) {
+    const candidate = Number(params.steps);
+    if (Number.isFinite(candidate) && candidate > 0) {
+      parsedSteps = Math.max(1, Math.min(200, Math.round(candidate)));
+    }
+  }
+  if (applySeedAndStepsToGraph(graph, parsedSeed, parsedSteps)) {
+    modified = true;
+  }
+  const samplerNode = findSamplerNode(graph);
   if (samplerNode?.inputs) {
     const sInputs = samplerNode.inputs;
-    if (params.seed !== void 0 && params.seed !== null && String(params.seed).trim() !== "") {
-      const parsedSeed = Number(String(params.seed).trim());
-      if (Number.isFinite(parsedSeed) && parsedSeed >= 0) {
-        const seedField = "noise_seed" in sInputs ? "noise_seed" : "seed";
-        sInputs[seedField] = Math.floor(parsedSeed);
-        modified = true;
-      }
-    }
-    if (params.steps !== void 0 && params.steps !== null) {
-      const parsedSteps = Number(params.steps);
-      if (Number.isFinite(parsedSteps) && parsedSteps > 0) {
-        sInputs.steps = Math.max(1, Math.min(200, Math.round(parsedSteps)));
-        modified = true;
-      }
-    }
     if (params.cfg !== void 0 && params.cfg !== null) {
       const parsedCfg = Number(params.cfg);
       if (Number.isFinite(parsedCfg) && parsedCfg >= 0) {
@@ -13917,9 +14377,7 @@ function injectGenerationParamsIntoGraph(graph, params) {
   }
   if (typeof params.aspectRatio === "string" && params.aspectRatio.trim()) {
     const normalizedRatio = normalizeResolutionSelectorRatio(params.aspectRatio.trim());
-    const resNode = graph["49"]?.class_type === "ResolutionSelector" ? graph["49"] : Object.values(graph).find(
-      (n) => n && typeof n === "object" && n.inputs && (n.class_type === "ResolutionSelector" || "aspect_ratio" in n.inputs || /Empty.*Latent/i.test(String(n.class_type || "")))
-    );
+    const resNode = findResolutionNode(graph);
     if (resNode?.inputs) {
       if ("aspect_ratio" in resNode.inputs) {
         resNode.inputs.aspect_ratio = normalizedRatio;
@@ -13944,9 +14402,11 @@ function compileWorkflowForGeneration(params) {
   if (!baseGraph) {
     throw new Error("Selected workflow does not contain a valid ComfyUI API node graph.");
   }
+  const builtInDef = getBuiltInWorkflowByHash(wfRow?.workflow_hash);
   const graph = JSON.parse(JSON.stringify(baseGraph));
   const cleanPositivePrompt = (params.positivePrompt || "").replace(/\b[\w\.\-]+\.(?:safetensors|ckpt|pt|bin)\b/gi, "").replace(/\s*,\s*,+/g, ",").replace(/^[\s,;:\-–—]+/, "").replace(/[\s,;:\-–—]+$/, "").trim();
   injectPositivePromptIntoGraph(graph, cleanPositivePrompt || params.positivePrompt);
+  injectNegativePromptIntoGraph(graph, params.negativePrompt);
   const activeLoras = (params.loras || []).filter((l) => Boolean(l.loraName?.trim()));
   const rawTriggerWord = params.triggerWord !== void 0 ? String(params.triggerWord).trim() : activeLoras.map((l) => (l.triggerWord || "").trim()).filter(Boolean).join(", ");
   const promptForTriggerCheck = cleanPositivePrompt || params.positivePrompt || "";
@@ -13956,30 +14416,30 @@ function compileWorkflowForGeneration(params) {
     const inlineMatch = new RegExp(`(?:^|[^\\w])${escaped}(?:$|[^\\w])`, "i");
     return !inlineMatch.test(promptForTriggerCheck);
   }).join(", ");
-  if (graph["30_27"]?.inputs) {
-    graph["30_27"].inputs.string_b = resolvedTriggerWord;
+  const triggerEntry = findNodeEntryByTag(graph, COUCHY_NODE_TAGS.TRIGGER);
+  if (triggerEntry?.[1]?.inputs) {
+    writeFirstStringField(
+      triggerEntry[1].inputs,
+      ["string_b", "text", "value", "string"],
+      resolvedTriggerWord
+    );
   }
   const numericSeed = Number(params.seed) > 0 ? Math.floor(Number(params.seed)) : Math.floor(Math.random() * 1e15) + 1;
-  const samplerNode = graph["30_3"]?.inputs ? graph["30_3"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && String(n.class_type || "").includes("KSampler")
-  );
-  if (samplerNode?.inputs) {
-    const seedField = typeof samplerNode.inputs.noise_seed === "number" ? "noise_seed" : "seed";
-    samplerNode.inputs[seedField] = numericSeed;
-    if (params.steps !== void 0 && params.steps !== null) {
-      const requestedSteps = Number(params.steps);
-      if (Number.isFinite(requestedSteps) && requestedSteps > 0) {
-        samplerNode.inputs.steps = Math.max(1, Math.min(100, Math.round(requestedSteps)));
-      }
+  let requestedSteps = null;
+  if (params.steps !== void 0 && params.steps !== null) {
+    const parsedSteps = Number(params.steps);
+    if (Number.isFinite(parsedSteps) && parsedSteps > 0) {
+      requestedSteps = Math.max(1, Math.min(100, Math.round(parsedSteps)));
     }
   }
+  applySeedAndStepsToGraph(graph, numericSeed, requestedSteps);
   const requestedMp = Math.max(0.5, Math.min(10, Number(params.megapixels) || 3));
-  const shouldUpscale = requestedMp > 3;
-  const baseMp = Math.min(3, requestedMp);
+  const inlineUpscale = findInlineUpscaleNodes(graph);
+  const baseMpCap = builtInDef?.capabilities.baseMpCap ?? 3;
+  const shouldUpscale = Boolean(inlineUpscale) && requestedMp > baseMpCap;
+  const baseMp = inlineUpscale ? Math.min(baseMpCap, requestedMp) : requestedMp;
   const baseDims = shouldUpscale ? computeDimensionsFromMegapixels(params.aspectRatio, baseMp) : { width: params.width, height: params.height };
-  const resNode = graph["49"]?.class_type === "ResolutionSelector" ? graph["49"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && (n.class_type === "ResolutionSelector" || String(n.class_type || "").includes("EmptyLatent"))
-  );
+  const resNode = findResolutionNode(graph);
   if (resNode?.inputs) {
     const resInputs = resNode.inputs;
     if ("aspect_ratio" in resInputs || "megapixels" in resInputs) {
@@ -13990,7 +14450,6 @@ function compileWorkflowForGeneration(params) {
     if (typeof resInputs.height === "number") resInputs.height = baseDims.height;
     if (typeof resInputs.batch_size === "number") resInputs.batch_size = 1;
   }
-  const inlineUpscale = findInlineUpscaleNodes(graph);
   if (inlineUpscale) {
     graph[inlineUpscale.switchNodeId].inputs.switch = shouldUpscale;
     if (shouldUpscale) {
@@ -14004,54 +14463,13 @@ function compileWorkflowForGeneration(params) {
          LIMIT 1`
     ).get(params.checkpointName, params.checkpointName);
     const resolvedCkptName = ckptModelRow?.comfyui_path || params.checkpointName;
-    const ckptNode = graph["30_10"]?.inputs ? graph["30_10"] : Object.values(graph).find(
-      (n) => n && typeof n === "object" && (String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader"))
-    );
+    const ckptNode = findModelNode(graph);
     if (ckptNode?.inputs) {
       const ckptField = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
       ckptNode.inputs[ckptField] = resolvedCkptName;
     }
   }
-  const powerLoraNode = graph["50"]?.inputs ? graph["50"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && (String(n.class_type || "").toLowerCase().includes("power lora loader") || Boolean(n.inputs?.PowerLoraLoaderHeaderWidget))
-  );
-  if (powerLoraNode?.inputs) {
-    const powerInputs = powerLoraNode.inputs;
-    for (const key of Object.keys(powerInputs)) {
-      if (/^lora_\d+$/i.test(key)) {
-        delete powerInputs[key];
-      }
-    }
-    const loraPathLookup = db.prepare(
-      `SELECT comfyui_path FROM models
-       WHERE LOWER(filename) = LOWER(?) OR LOWER(comfyui_path) = LOWER(?)
-       LIMIT 1`
-    );
-    const combinedLoras = [];
-    const seenLoraNames = /* @__PURE__ */ new Set();
-    for (const lora of activeLoras) {
-      const normalizedBasename = lora.loraName.trim().replace(/\\/g, "/").split("/").pop().toLowerCase();
-      if (!seenLoraNames.has(normalizedBasename)) {
-        seenLoraNames.add(normalizedBasename);
-        const loraRow = loraPathLookup.get(lora.loraName, lora.loraName);
-        combinedLoras.push({
-          on: true,
-          lora: loraRow?.comfyui_path || lora.loraName,
-          strength: Number(lora.modelStrength ?? 1)
-        });
-      }
-    }
-    combinedLoras.forEach((entry, idx) => {
-      powerInputs[`lora_${idx + 1}`] = {
-        on: entry.on,
-        lora: entry.lora,
-        strength: entry.strength
-      };
-    });
-    if (graph["30_23"]?.inputs && "value" in graph["30_23"].inputs) {
-      graph["30_23"].inputs.value = combinedLoras.length > 0;
-    }
-  }
+  injectLorasIntoGraph(graph, activeLoras, { updateTriggerNode: false });
   return graph;
 }
 function compileUpscaleWorkflow(params) {
@@ -14094,14 +14512,14 @@ function compileUpscaleWorkflow(params) {
   }
   return graph;
 }
-var UPSCALE_WORKFLOW_PATH, PRIMARY_WORKFLOW_PATH2;
+var UPSCALE_WORKFLOW_PATH;
 var init_workflowCompilerService = __esm({
   "src/server/services/workflowCompilerService.ts"() {
     init_db();
+    init_builtInWorkflowRegistry();
     init_workflowPaths();
     init_types();
     UPSCALE_WORKFLOW_PATH = resolveServerWorkflowPath("upscale_workflow.json");
-    PRIMARY_WORKFLOW_PATH2 = resolveServerWorkflowPath("primary_workflow.json");
   }
 });
 
@@ -21558,10 +21976,11 @@ function getWorkflowRecordById(wfId) {
   if (!wf) {
     throw new WorkflowServiceError(404, "Workflow not found");
   }
-  if (!wf.api_workflow_json) {
-    const fallbackGraph = getExecutableApiGraph(wf);
-    if (fallbackGraph) {
-      wf.api_workflow_json = JSON.stringify(fallbackGraph, null, 2);
+  const isBuiltIn = Boolean(getBuiltInWorkflowByHash(wf.workflow_hash));
+  if (isBuiltIn || !wf.api_workflow_json) {
+    const liveGraph = getExecutableApiGraph(wf);
+    if (liveGraph) {
+      wf.api_workflow_json = JSON.stringify(liveGraph, null, 2);
     }
   }
   return wf;
@@ -21593,9 +22012,10 @@ function saveOrUpdateWorkflow(input) {
     const nextDesc = description !== void 0 ? String(description || "") : current.description;
     const nextVisual = visualWorkflowJson !== void 0 ? visualWorkflowJson : current.visual_workflow_json;
     const nextApi = apiWorkflowJson !== void 0 ? apiWorkflowJson : current.api_workflow_json;
+    let parsedApiGraph = null;
     if (typeof nextApi === "string" && nextApi.trim()) {
       try {
-        JSON.parse(nextApi);
+        parsedApiGraph = JSON.parse(nextApi);
       } catch {
         throw new WorkflowServiceError(400, "API Workflow JSON is not valid JSON");
       }
@@ -21605,6 +22025,16 @@ function saveOrUpdateWorkflow(input) {
         JSON.parse(nextVisual);
       } catch {
         throw new WorkflowServiceError(400, "Visual Workflow JSON is not valid JSON");
+      }
+    }
+    const builtInDef = getBuiltInWorkflowByHash(current.workflow_hash);
+    let finalApiJson = nextApi;
+    if (builtInDef && parsedApiGraph && typeof parsedApiGraph === "object") {
+      const extractedPrefs = extractPreferencesFromGraph(parsedApiGraph);
+      const savedPrefs = saveBuiltInWorkflowPreferences(builtInDef.workflowHash, extractedPrefs);
+      const diskGraph = loadBuiltInWorkflowDiskGraph(builtInDef);
+      if (diskGraph) {
+        finalApiJson = JSON.stringify(applyPreferencesToGraph(diskGraph, savedPrefs), null, 2);
       }
     }
     const tx2 = db.transaction(() => {
@@ -21622,11 +22052,11 @@ function saveOrUpdateWorkflow(input) {
              is_default = ?,
              updated_at = datetime('now')
          WHERE id = ?`
-      ).run(nextName, nextDesc, nextVisual, nextApi, nextDefault, wfId);
+      ).run(nextName, nextDesc, nextVisual, finalApiJson, nextDefault, wfId);
     });
     tx2();
     invalidateWorkflowDefaultsCache(wfId);
-    return db.prepare("SELECT * FROM workflows WHERE id = ?").get(wfId);
+    return getWorkflowRecordById(wfId);
   }
   if (!visualWorkflowJson && !apiWorkflowJson) {
     throw new WorkflowServiceError(400, "Provide visual or API workflow JSON");
@@ -21666,6 +22096,7 @@ var init_workflowLibraryService = __esm({
     init_db();
     init_workflowCompilerService();
     init_stampedCatalogCache();
+    init_builtInWorkflowRegistry();
     WorkflowServiceError = class extends Error {
       constructor(statusCode, message) {
         super(message);
@@ -24416,15 +24847,33 @@ function getDefaultWorkflowRecord() {
 async function getGenerationReadiness() {
   const wfRow = getDefaultWorkflowRecord();
   const apiGraph = wfRow ? getExecutableApiGraph(wfRow) : null;
-  const ckptNode = apiGraph?.["30_10"] || (apiGraph ? Object.values(apiGraph).find(
-    (n) => n && typeof n === "object" && (String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader"))
-  ) : null);
+  const builtInDef = getBuiltInWorkflowByHash(wfRow?.workflow_hash);
+  const ckptNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+  )?.[1];
+  const clipNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.CLIP,
+    (n) => String(n.class_type || "").includes("CLIPLoader")
+  )?.[1];
+  const vaeNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.VAE,
+    (n) => String(n.class_type || "").includes("VAELoader")
+  )?.[1];
+  const upscalerNode = resolveWorkflowNodeEntry(
+    apiGraph,
+    COUCHY_NODE_TAGS.UPSCALE_MODEL,
+    (n) => n.class_type === "UpscaleModelLoader"
+  )?.[1];
   const defaultUnetName = String(
     ckptNode?.inputs?.unet_name ?? ckptNode?.inputs?.ckpt_name ?? ""
   ).trim();
-  const defaultClipName = String(apiGraph?.["30_11"]?.inputs?.clip_name ?? "").trim();
-  const defaultVaeName = String(apiGraph?.["30_12"]?.inputs?.vae_name ?? "").trim();
-  const defaultUpscalerName = String(apiGraph?.["54"]?.inputs?.model_name ?? "").trim();
+  const defaultClipName = String(clipNode?.inputs?.clip_name ?? "").trim();
+  const defaultVaeName = String(vaeNode?.inputs?.vae_name ?? "").trim();
+  const defaultUpscalerName = String(upscalerNode?.inputs?.model_name ?? "").trim();
   let objectInfo = null;
   let comfyError = null;
   const comfyPromise = (async () => {
@@ -24480,7 +24929,8 @@ async function getGenerationReadiness() {
     ok: comfyuiOnline,
     detail: comfyuiOnline ? `Connected at ${appConfig.comfyuiUrl}` : `Offline (${comfyError || "unreachable"}) at ${appConfig.comfyuiUrl}`
   };
-  const missingNodes = comfyuiOnline ? REQUIRED_KREA2_NODES.filter((nodeName) => !objectInfo?.[nodeName]) : [];
+  const requiredNodes = builtInDef?.requiredComfyNodes ?? REQUIRED_KREA2_NODES;
+  const missingNodes = comfyuiOnline ? requiredNodes.filter((nodeName) => !objectInfo?.[nodeName]) : [];
   const nodesCheck = {
     id: "nodes",
     label: "Krea 2 Nodes (rgthree-comfy & comfy-core)",
@@ -24490,7 +24940,7 @@ async function getGenerationReadiness() {
   const unetInstalled = Boolean(defaultUnetName) && (comfyuiOnline ? matchesFilename(availableUnets, defaultUnetName) : dbUnets.length === 0 || matchesFilename(dbUnets, defaultUnetName));
   const defaultUnetCheck = {
     id: "default_unet",
-    label: "Default Krea 2 Base Model (#30_10)",
+    label: "Default Krea 2 Base Model",
     ok: Boolean(defaultUnetName) && unetInstalled,
     detail: !defaultUnetName ? "No default UNET selected in the default workflow yet" : unetInstalled ? defaultUnetName : `"${defaultUnetName}" not found in installed ComfyUI models`
   };
@@ -24580,14 +25030,20 @@ async function setDefaultWorkflowUnet(unetFilename) {
   if (!graph) {
     throw new Error("Default workflow API graph is missing or invalid.");
   }
-  const ckptNode = graph["30_10"]?.inputs ? graph["30_10"] : Object.values(graph).find(
-    (n) => n && typeof n === "object" && (String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader"))
-  );
+  const ckptNode = resolveWorkflowNodeEntry(
+    graph,
+    COUCHY_NODE_TAGS.MODEL,
+    (n) => String(n.class_type || "").includes("UNETLoader") || String(n.class_type || "").includes("CheckpointLoader")
+  )?.[1];
   if (!ckptNode?.inputs) {
     throw new Error("Could not find UNET/Checkpoint loader node in the default workflow.");
   }
   const field = "unet_name" in ckptNode.inputs ? "unet_name" : "ckpt_name";
   ckptNode.inputs[field] = cleanName;
+  const builtInDef = getBuiltInWorkflowByHash(wfRow.workflow_hash);
+  if (builtInDef) {
+    saveBuiltInWorkflowPreferences(builtInDef.workflowHash, { modelName: cleanName });
+  }
   db.prepare(
     `UPDATE workflows
      SET api_workflow_json = ?, updated_at = datetime('now')
@@ -24605,6 +25061,7 @@ var init_readinessService = __esm({
     init_llmClientService();
     init_modelInventoryService();
     init_workflowLibraryService();
+    init_builtInWorkflowRegistry();
     REQUIRED_KREA2_NODES = [
       "Power Lora Loader (rgthree)",
       "ResolutionSelector",
