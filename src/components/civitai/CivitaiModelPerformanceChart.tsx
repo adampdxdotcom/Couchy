@@ -80,20 +80,33 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
 
   useEffect(() => {
     let cancelled = false;
-    setIsLoading(true);
-    setError(null);
-    setHoveredIdx(null);
+    const isSilentUpdate =
+      history !== null &&
+      history.civitaiModelId === civitaiModelId &&
+      history.period === period;
+    if (!isSilentUpdate) {
+      setIsLoading(true);
+      setError(null);
+      setHoveredIdx(null);
+    }
 
     api
       .getCivitaiModelPerformanceHistory(civitaiModelId, period)
       .then((res) => {
-        if (!cancelled) setHistory(res);
+        if (!cancelled) {
+          setHistory(res);
+          setError(null);
+        }
       })
       .catch((err: any) => {
-        if (!cancelled) setError(err?.message || 'Failed to load history.');
+        if (!cancelled && !isSilentUpdate) {
+          setError(err?.message || 'Failed to load history.');
+        }
       })
       .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled && !isSilentUpdate) {
+          setIsLoading(false);
+        }
       });
 
     return () => {

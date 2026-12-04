@@ -4173,7 +4173,7 @@ function normalizeCivitaiMcpComments(payload) {
   }
   return out;
 }
-var CIVITAI_MCP_URL, CivitaiPayloadTooLargeError, CivitaiMcpClient;
+var CIVITAI_MCP_URL, CivitaiPayloadTooLargeError, DEFAULT_MCP_REQUEST_TIMEOUT_MS, UPLOAD_MCP_REQUEST_TIMEOUT_MS, CivitaiMcpClient;
 var init_civitaiMcpClient = __esm({
   "src/server/services/civitai/civitaiMcpClient.ts"() {
     CIVITAI_MCP_URL = "https://mcp.civitai.com/mcp";
@@ -4184,6 +4184,8 @@ var init_civitaiMcpClient = __esm({
         this.name = "CivitaiPayloadTooLargeError";
       }
     };
+    DEFAULT_MCP_REQUEST_TIMEOUT_MS = 12e3;
+    UPLOAD_MCP_REQUEST_TIMEOUT_MS = 6e4;
     CivitaiMcpClient = class {
       constructor(apiKey, deps) {
         this.sessionId = null;
@@ -4191,8 +4193,9 @@ var init_civitaiMcpClient = __esm({
         this.apiKey = apiKey.trim();
         this.endpointUrl = deps?.endpointUrl || CIVITAI_MCP_URL;
         this.fetchFn = deps?.fetchFn || fetch;
+        this.defaultTimeoutMs = deps?.timeoutMs ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS;
       }
-      async postJsonRpc(body) {
+      async postJsonRpc(body, timeoutMs = this.defaultTimeoutMs) {
         const headers = {
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
@@ -4201,14 +4204,28 @@ var init_civitaiMcpClient = __esm({
         if (this.sessionId) {
           headers["mcp-session-id"] = this.sessionId;
         }
-        const res = await this.fetchFn(this.endpointUrl, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body)
-        });
-        const sid = res.headers.get("mcp-session-id");
-        if (sid) this.sessionId = sid;
-        const text = await res.text();
+        const controller = new AbortController();
+        const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        let res;
+        let text;
+        try {
+          res = await this.fetchFn(this.endpointUrl, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+            signal: controller.signal
+          });
+          const sid = res.headers.get("mcp-session-id");
+          if (sid) this.sessionId = sid;
+          text = await res.text();
+        } catch (err) {
+          if (err?.name === "AbortError" || controller.signal.aborted) {
+            throw new Error(`Civitai MCP request timed out after ${Math.round(timeoutMs / 1e3)}s.`);
+          }
+          throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         if (!res.ok) {
           if (isSizeLimitErrorMessage(res.status, text)) {
             throw new CivitaiPayloadTooLargeError(
@@ -4246,13 +4263,16 @@ var init_civitaiMcpClient = __esm({
           method: "notifications/initialized"
         });
       }
-      async callTool(name, args) {
-        const { envelope } = await this.postJsonRpc({
-          jsonrpc: "2.0",
-          id: this.nextId++,
-          method: "tools/call",
-          params: { name, arguments: args }
-        });
+      async callTool(name, args, timeoutMs) {
+        const { envelope } = await this.postJsonRpc(
+          {
+            jsonrpc: "2.0",
+            id: this.nextId++,
+            method: "tools/call",
+            params: { name, arguments: args }
+          },
+          timeoutMs
+        );
         const result = envelope?.result;
         const payload = extractToolResultPayload(result);
         if (result?.isError) {
@@ -4293,10 +4313,14 @@ var init_civitaiMcpClient = __esm({
         }
       }
       async uploadImage(params) {
-        const res = await this.callTool("upload_image", {
-          data: params.base64Data,
-          contentType: params.contentType
-        });
+        const res = await this.callTool(
+          "upload_image",
+          {
+            data: params.base64Data,
+            contentType: params.contentType
+          },
+          UPLOAD_MCP_REQUEST_TIMEOUT_MS
+        );
         const uuid = res?.uuid || res?.id || res?.imageUuid;
         if (!uuid || typeof uuid !== "string") {
           throw new Error("Civitai upload_image did not return an image UUID.");
@@ -4355,6 +4379,34 @@ var init_civitaiMcpClient = __esm({
 });
 
 // src/server/services/civitai/civitaiCommentsService.ts
+function createLazyMcpListCommentsFn(params) {
+  const key = params.apiKey?.trim();
+  if (!key) return void 0;
+  let clientPromise = null;
+  const getClient = () => {
+    if (!clientPromise) {
+      clientPromise = (async () => {
+        const client = new CivitaiMcpClient(key, { fetchFn: params.fetchFn });
+        await client.initialize();
+        return client;
+      })().catch((err) => {
+        clientPromise = null;
+        throw err;
+      });
+    }
+    return clientPromise;
+  };
+  return async ({ entityType, entityId }) => {
+    const client = await getClient();
+    return client.listComments({
+      entityType,
+      entityId,
+      depth: 2,
+      sort: "Newest",
+      includeFull: true
+    });
+  };
+}
 async function fetchPostCommentsViaMcp(params) {
   let listFn = params.listCommentsFn;
   if (!listFn) {
@@ -15256,6 +15308,8 @@ async function syncLinkedModelsCivitaiStats(options) {
   ).all();
   const accountUsername = await resolveAuthenticatedCivitaiUsername({ deps: options?.deps });
   const headers = getCivitaiHeaders();
+  const key = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
+  const sharedListCommentsFn = options?.deps?.listCommentsFn ?? createLazyMcpListCommentsFn({ apiKey: key, fetchFn: options?.deps?.fetchFn });
   const fetchOpts = {
     fetchFn: options?.deps?.fetchFn,
     bypassCache: true
@@ -15319,16 +15373,17 @@ async function syncLinkedModelsCivitaiStats(options) {
     const prevComments = parseCivitaiCommentsJson(row.civitai_comments_json);
     let nextComments = prevComments;
     let commentsChanged = false;
-    const key = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? "").trim();
-    const canQueryComments = Boolean(options?.deps?.listCommentsFn || key);
+    const canQueryComments = Boolean(sharedListCommentsFn);
     const numericModelId = Number(effectiveModelId || modelObj?.id || 0);
-    if (canQueryComments && Number.isInteger(numericModelId) && numericModelId > 0 && (stats.commentCount > 0 || !row.civitai_comments_json || stats.commentCount !== (prevStats?.commentCount ?? 0))) {
+    const commentCountChanged = stats.commentCount !== (prevStats?.commentCount ?? 0);
+    const needsInitialComments = !row.civitai_comments_json && (stats.commentCount > 0 || Boolean(options?.onlyModelId));
+    if (canQueryComments && Number.isInteger(numericModelId) && numericModelId > 0 && (commentCountChanged || needsInitialComments)) {
       const commentRes = await fetchModelCommentsViaMcp({
         modelId: numericModelId,
         domain: resolvedDomain,
         apiKey: key,
         fetchFn: options?.deps?.fetchFn,
-        listCommentsFn: options?.deps?.listCommentsFn
+        listCommentsFn: sharedListCommentsFn
       });
       if (commentRes.ok) {
         nextComments = commentRes.comments;
@@ -15392,7 +15447,7 @@ var init_civitaiCreatorModelsService = __esm({
     init_civitaiModelEnrichmentService();
     init_civitaiModelStatsHelper();
     WHOAMI_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
-    MY_UPLOADS_MEMORY_TTL_MS = 2 * 60 * 1e3;
+    MY_UPLOADS_MEMORY_TTL_MS = 60 * 1e3;
     REQUEST_TIMEOUT_MS = 9e3;
     cachedUploadsMem = null;
   }
@@ -15765,6 +15820,7 @@ var init_civitaiModelPerformanceService = __esm({
 // src/server/services/civitai/civitaiActivitySyncService.ts
 var civitaiActivitySyncService_exports = {};
 __export(civitaiActivitySyncService_exports, {
+  CIVITAI_STATS_REFRESH_INTERVAL_MS: () => CIVITAI_STATS_REFRESH_INTERVAL_MS,
   extractCivitaiPostStats: () => extractCivitaiPostStats,
   listUnseenCivitaiActivity: () => listUnseenCivitaiActivity,
   mapDraftRowToRecord: () => mapDraftRowToRecord,
@@ -15977,9 +16033,10 @@ function extractCivitaiPostStats(items, domain, postId) {
     postImages
   };
 }
-async function queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn) {
+async function queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn, expectedImageCount = 1) {
   const domains = preferredDomain === "civitai.red" ? ["civitai.red", "civitai.com"] : ["civitai.com", "civitai.red"];
   const headers = getCivitaiHeaders();
+  let bestResult = null;
   for (const domain of domains) {
     try {
       const controller = new AbortController();
@@ -15992,23 +16049,40 @@ async function queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn) {
       if (!res.ok) continue;
       const data = await res.json();
       const items = Array.isArray(data?.items) ? data.items : [];
-      if (items.length > 0) {
-        return {
-          domain,
-          ...extractCivitaiPostStats(items, domain, postId)
-        };
+      if (items.length === 0) continue;
+      const candidate = {
+        domain,
+        ...extractCivitaiPostStats(items, domain, postId)
+      };
+      if (!bestResult || candidate.postImages.length > bestResult.postImages.length || candidate.postImages.length === bestResult.postImages.length && candidate.reactionCount + candidate.commentCount > bestResult.reactionCount + bestResult.commentCount) {
+        bestResult = candidate;
+      }
+      if (bestResult.postImages.length >= expectedImageCount) {
+        return bestResult;
       }
     } catch {
     }
   }
-  return null;
+  return bestResult;
 }
 async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
   const fetchFn = deps?.fetchFn || fetch;
   const preferredDomain = inferDomainFromDraftUrl(
     sampleDraftRow.published_url || sampleDraftRow.draft_url
   );
-  const live = await queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn);
+  const draftRowsForPost = db.prepare(
+    `SELECT id, image_id, status, civitai_image_id, reaction_count, comment_count,
+              heart_count, like_count, laugh_count, cry_count, comments_json
+       FROM image_civitai_drafts
+       WHERE civitai_post_id = ?
+       ORDER BY id ASC`
+  ).all(postId);
+  const live = await queryPostStatsAcrossDomains(
+    postId,
+    preferredDomain,
+    fetchFn,
+    Math.max(1, draftRowsForPost.length)
+  );
   if (!live) {
     db.prepare(
       `UPDATE image_civitai_drafts
@@ -16017,12 +16091,6 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
     ).run(postId);
     return false;
   }
-  const draftRowsForPost = db.prepare(
-    `SELECT id, image_id
-       FROM image_civitai_drafts
-       WHERE civitai_post_id = ?
-       ORDER BY id ASC`
-  ).all(postId);
   const mappedPostImages = live.postImages.map((pi, idx) => {
     let localImageId = null;
     if (draftRowsForPost.length === 1 && idx === 0) {
@@ -16032,19 +16100,18 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
     }
     return { ...pi, localImageId };
   });
-  const prevStatus = sampleDraftRow.status === "published" ? "published" : "draft";
-  const prevImgId = sampleDraftRow.civitai_image_id ? Number(sampleDraftRow.civitai_image_id) : null;
-  const prevReactions = Number(sampleDraftRow.reaction_count || 0);
   const prevComments = Number(sampleDraftRow.comment_count || 0);
-  const prevHeart = Number(sampleDraftRow.heart_count || 0);
-  const prevLike = Number(sampleDraftRow.like_count || 0);
-  const prevLaugh = Number(sampleDraftRow.laugh_count || 0);
-  const prevCry = Number(sampleDraftRow.cry_count || 0);
-  let nextCommentCount = live.commentCount;
+  const prevPostImages = safeParseJsonArray(sampleDraftRow.post_images_json);
+  const prevRestCommentCount = prevPostImages.length > 0 ? prevPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0) : prevComments;
+  let nextCommentCount = Math.max(live.commentCount, prevComments);
   let commentsJsonToSave = null;
   let shouldUpdateComments = false;
   const canQueryComments = Boolean(deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
-  const needsCommentsSync = Boolean(options?.syncComments) && canQueryComments && (live.commentCount > 0 || live.commentCount !== prevComments || !sampleDraftRow.comments_synced_at);
+  const nowMs = Date.now();
+  const inCommentFailureCooldown = (commentFailureUntilByPost.get(postId) ?? 0) > nowMs;
+  const commentCountChanged = live.commentCount !== prevRestCommentCount;
+  const missingCachedComments = !sampleDraftRow.comments_synced_at || live.commentCount > 0 && !sampleDraftRow.comments_json;
+  const needsCommentsSync = Boolean(options?.syncComments) && canQueryComments && (options?.forceCommentCheck ? live.commentCount > 0 || commentCountChanged || !sampleDraftRow.comments_synced_at : commentCountChanged || missingCachedComments && !inCommentFailureCooldown);
   if (needsCommentsSync) {
     try {
       const commentResult = await fetchPostCommentsViaMcp({
@@ -16056,14 +16123,22 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
         listCommentsFn: deps?.listCommentsFn
       });
       if (commentResult.ok) {
+        commentFailureUntilByPost.delete(postId);
         shouldUpdateComments = true;
         commentsJsonToSave = JSON.stringify(commentResult.comments);
         nextCommentCount = Math.max(live.commentCount, commentResult.comments.length);
+      } else {
+        commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
       }
     } catch {
+      commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
     }
   }
-  const changed = prevStatus !== "published" || prevImgId !== live.civitaiImageId || prevReactions !== live.reactionCount || prevComments !== nextCommentCount || prevHeart !== live.reactionBreakdown.heartCount || prevLike !== live.reactionBreakdown.likeCount || prevLaugh !== live.reactionBreakdown.laughCount || prevCry !== live.reactionBreakdown.cryCount || shouldUpdateComments && commentsJsonToSave !== (sampleDraftRow.comments_json || null);
+  const changed = draftRowsForPost.some((row) => {
+    const matched = mappedPostImages.find((pi) => pi.localImageId === Number(row.image_id));
+    const rowCivitaiImageId = matched?.civitaiImageId ?? live.civitaiImageId;
+    return row.status !== "published" || (row.civitai_image_id ? Number(row.civitai_image_id) : null) !== rowCivitaiImageId || Number(row.reaction_count || 0) !== live.reactionCount || Number(row.comment_count || 0) !== nextCommentCount || Number(row.heart_count || 0) !== live.reactionBreakdown.heartCount || Number(row.like_count || 0) !== live.reactionBreakdown.likeCount || Number(row.laugh_count || 0) !== live.reactionBreakdown.laughCount || Number(row.cry_count || 0) !== live.reactionBreakdown.cryCount || shouldUpdateComments && commentsJsonToSave !== (row.comments_json || null);
+  });
   const postImagesJson = JSON.stringify(mappedPostImages);
   const updateRowStmt = db.prepare(
     `UPDATE image_civitai_drafts
@@ -16133,7 +16208,10 @@ async function syncCivitaiActivityForImage(imageId, options) {
     if (!needsBreakdownBackfill && !needsCommentBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
       continue;
     }
-    const changed = await syncPostIdStats(postId, row, options?.deps, { syncComments });
+    const changed = await syncPostIdStats(postId, row, options?.deps, {
+      syncComments,
+      forceCommentCheck: true
+    });
     syncedPosts += 1;
     if (changed) anyChanged = true;
   }
@@ -16149,10 +16227,22 @@ function markCivitaiActivitySeenForImage(imageId) {
     `UPDATE image_civitai_drafts
        SET seen_reaction_count = MAX(seen_reaction_count, reaction_count),
            seen_comment_count = MAX(seen_comment_count, comment_count)
-       WHERE (image_id = ? OR image_content_hash = ?)
-         AND status = 'published'
-         AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)`
-  ).run(imageId, imageRow.content_hash);
+       WHERE status = 'published'
+         AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)
+         AND (
+           image_id = ?
+           OR (image_content_hash != '' AND image_content_hash = ?)
+           OR civitai_post_id IN (
+             SELECT civitai_post_id
+             FROM image_civitai_drafts
+             WHERE (image_id = ? OR (image_content_hash != '' AND image_content_hash = ?))
+               AND status = 'published'
+           )
+         )`
+  ).run(imageId, imageRow.content_hash, imageId, imageRow.content_hash);
+  if (info.changes > 0) {
+    notifyWorkspaceDataChanged();
+  }
   return info.changes > 0;
 }
 function markAllCivitaiActivitySeen() {
@@ -16186,9 +16276,17 @@ async function syncAllCivitaiShareActivity(options) {
   let changedPosts = 0;
   try {
     const rows = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
-    const minIntervalMs = options?.minIntervalMs ?? 10 * 60 * 1e3;
+    const minIntervalMs = options?.minIntervalMs ?? DEFAULT_POST_STATS_MIN_INTERVAL_MS;
     const nowMs = Date.now();
     const seenPosts = /* @__PURE__ */ new Set();
+    const sharedListCommentsFn = options?.deps?.listCommentsFn ?? createLazyMcpListCommentsFn({
+      apiKey: appConfig.civitaiApiKey,
+      fetchFn: options?.deps?.fetchFn
+    });
+    const postDeps = {
+      fetchFn: options?.deps?.fetchFn,
+      listCommentsFn: sharedListCommentsFn
+    };
     for (const row of rows) {
       const postId = Number(row.civitai_post_id);
       if (!postId || seenPosts.has(postId)) continue;
@@ -16198,48 +16296,58 @@ async function syncAllCivitaiShareActivity(options) {
       if (!needsBreakdownBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
         continue;
       }
-      const changed = await syncPostIdStats(postId, row, options?.deps, { syncComments: true });
+      const changed = await syncPostIdStats(postId, row, postDeps, {
+        syncComments: true,
+        forceCommentCheck: false
+      });
       checkedPosts += 1;
       if (changed) changedPosts += 1;
       if (!options?.deps?.fetchFn) {
         await new Promise((r) => setTimeout(r, 150));
       }
     }
+    if (changedPosts > 0) {
+      notifyWorkspaceDataChanged();
+    }
     let checkedModels = 0;
     let changedModels = 0;
     let newlyLinkedModels = 0;
     const shouldSyncModels = (options?.includeModels ?? !options?.deps?.fetchFn) && isCivitaiNotificationsEnabledInDb();
     if (shouldSyncModels) {
-      const matchRes = await autoMatchOwnCivitaiUploads({
-        deps: {
-          fetchFn: options?.deps?.fetchFn,
-          listCommentsFn: options?.deps?.listCommentsFn
-        }
-      });
-      newlyLinkedModels = matchRes.newlyLinkedCount;
-      const modelStatsRes = await syncLinkedModelsCivitaiStats({
-        minIntervalMs,
-        deps: {
-          fetchFn: options?.deps?.fetchFn,
-          listCommentsFn: options?.deps?.listCommentsFn
-        }
-      });
-      checkedModels = modelStatsRes.checkedModels;
-      changedModels = modelStatsRes.changedModels;
       try {
         await getCivitaiUploadedModelsPerformance({
           forceRefresh: false,
           deps: {
             fetchFn: options?.deps?.fetchFn,
-            listCommentsFn: options?.deps?.listCommentsFn
+            listCommentsFn: sharedListCommentsFn
           }
         });
       } catch (snapErr) {
         logger.warn("CivitaiSync", "Failed to record uploaded model metric snapshots", snapErr);
       }
-    }
-    if (changedPosts > 0 || changedModels > 0 || newlyLinkedModels > 0) {
-      notifyWorkspaceDataChanged();
+      const isHeavySweepDue = options?.minIntervalMs === 0 || lastHeavyModelSweepAt === 0 || Date.now() - lastHeavyModelSweepAt >= HEAVY_MODEL_SWEEP_INTERVAL_MS;
+      if (isHeavySweepDue) {
+        lastHeavyModelSweepAt = Date.now();
+        const matchRes = await autoMatchOwnCivitaiUploads({
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: sharedListCommentsFn
+          }
+        });
+        newlyLinkedModels = matchRes.newlyLinkedCount;
+        const modelStatsRes = await syncLinkedModelsCivitaiStats({
+          minIntervalMs: options?.minIntervalMs === 0 ? 0 : HEAVY_MODEL_SWEEP_INTERVAL_MS,
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: sharedListCommentsFn
+          }
+        });
+        checkedModels = modelStatsRes.checkedModels;
+        changedModels = modelStatsRes.changedModels;
+        if (changedModels > 0 || newlyLinkedModels > 0) {
+          notifyWorkspaceDataChanged();
+        }
+      }
     }
     return {
       checkedPosts,
@@ -16260,7 +16368,7 @@ function startCivitaiActivityScheduler() {
   activityStartupTimer = setTimeout(() => {
     syncAllCivitaiShareActivity().catch(() => {
     });
-  }, 2e4);
+  }, 1e4);
   activitySyncTimer = setInterval(() => {
     syncAllCivitaiShareActivity().catch(() => {
     });
@@ -16275,8 +16383,10 @@ function stopCivitaiActivityScheduler() {
     clearInterval(activitySyncTimer);
     activitySyncTimer = null;
   }
+  lastHeavyModelSweepAt = 0;
+  commentFailureUntilByPost.clear();
 }
-var DEFAULT_BACKGROUND_INTERVAL_MS, DEFAULT_INSPECTOR_MIN_INTERVAL_MS, REQUEST_TIMEOUT_MS2, activitySyncTimer, activityStartupTimer, isSyncRunning;
+var CIVITAI_STATS_REFRESH_INTERVAL_MS, DEFAULT_BACKGROUND_INTERVAL_MS, DEFAULT_POST_STATS_MIN_INTERVAL_MS, DEFAULT_INSPECTOR_MIN_INTERVAL_MS, HEAVY_MODEL_SWEEP_INTERVAL_MS, COMMENT_FAILURE_COOLDOWN_MS, REQUEST_TIMEOUT_MS2, activitySyncTimer, activityStartupTimer, isSyncRunning, lastHeavyModelSweepAt, commentFailureUntilByPost;
 var init_civitaiActivitySyncService = __esm({
   "src/server/services/civitai/civitaiActivitySyncService.ts"() {
     init_db();
@@ -16287,12 +16397,18 @@ var init_civitaiActivitySyncService = __esm({
     init_civitaiCommentsService();
     init_civitaiCreatorModelsService();
     init_civitaiModelPerformanceService();
-    DEFAULT_BACKGROUND_INTERVAL_MS = 15 * 60 * 1e3;
-    DEFAULT_INSPECTOR_MIN_INTERVAL_MS = 2 * 60 * 1e3;
+    CIVITAI_STATS_REFRESH_INTERVAL_MS = 60 * 1e3;
+    DEFAULT_BACKGROUND_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+    DEFAULT_POST_STATS_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+    DEFAULT_INSPECTOR_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+    HEAVY_MODEL_SWEEP_INTERVAL_MS = 10 * 60 * 1e3;
+    COMMENT_FAILURE_COOLDOWN_MS = 10 * 60 * 1e3;
     REQUEST_TIMEOUT_MS2 = 8e3;
     activitySyncTimer = null;
     activityStartupTimer = null;
     isSyncRunning = false;
+    lastHeavyModelSweepAt = 0;
+    commentFailureUntilByPost = /* @__PURE__ */ new Map();
   }
 });
 
@@ -26076,7 +26192,7 @@ var init_civitaiUserProfileService = __esm({
     init_civitaiMcpClient();
     init_civitaiEligibleCharacterStats();
     init_civitaiLeaderboardRanks();
-    PROFILE_CACHE_TTL_MS = 5 * 60 * 1e3;
+    PROFILE_CACHE_TTL_MS = 60 * 1e3;
     CIVITAI_IMAGE_CDN_BASE = "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA";
     cachedProfile = null;
   }

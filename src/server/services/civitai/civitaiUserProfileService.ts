@@ -30,7 +30,7 @@ function setAppSetting(key: string, value: string): void {
   ).run(key, value);
 }
 
-const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROFILE_CACHE_TTL_MS = 60 * 1000;
 const CIVITAI_IMAGE_CDN_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
 
 let cachedProfile: { fetchedAt: number; keyPrefix: string; data: CivitaiUserProfileResponse } | null =

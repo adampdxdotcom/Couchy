@@ -2,7 +2,11 @@ import crypto from 'crypto';
 import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { CivitaiMcpClient } from './civitaiMcpClient.ts';
-import { fetchModelCommentsViaMcp, type ListCommentsFn } from './civitaiCommentsService.ts';
+import {
+  createLazyMcpListCommentsFn,
+  fetchModelCommentsViaMcp,
+  type ListCommentsFn,
+} from './civitaiCommentsService.ts';
 import {
   buildCivitaiUrl,
   fetchCivitaiJsonWithFallback,
@@ -31,7 +35,7 @@ import type {
 } from '../../../shared/apiTypes.ts';
 
 const WHOAMI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const MY_UPLOADS_MEMORY_TTL_MS = 2 * 60 * 1000;
+const MY_UPLOADS_MEMORY_TTL_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 9000;
 
 export interface CivitaiCreatorModelsDeps {
@@ -541,6 +545,11 @@ export async function syncLinkedModelsCivitaiStats(options?: {
 
   const accountUsername = await resolveAuthenticatedCivitaiUsername({ deps: options?.deps });
   const headers = getCivitaiHeaders();
+  const key = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  // Reuse a single MCP session across all models needing comment refreshes in this sweep
+  const sharedListCommentsFn =
+    options?.deps?.listCommentsFn ??
+    createLazyMcpListCommentsFn({ apiKey: key, fetchFn: options?.deps?.fetchFn });
   const fetchOpts = {
     fetchFn: options?.deps?.fetchFn,
     bypassCache: true,
@@ -617,24 +626,24 @@ export async function syncLinkedModelsCivitaiStats(options?: {
     let nextComments = prevComments;
     let commentsChanged = false;
 
-    const key = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
-    const canQueryComments = Boolean(options?.deps?.listCommentsFn || key);
+    const canQueryComments = Boolean(sharedListCommentsFn);
     const numericModelId = Number(effectiveModelId || modelObj?.id || 0);
+    const commentCountChanged = stats.commentCount !== (prevStats?.commentCount ?? 0);
+    const needsInitialComments =
+      !row.civitai_comments_json && (stats.commentCount > 0 || Boolean(options?.onlyModelId));
 
     if (
       canQueryComments &&
       Number.isInteger(numericModelId) &&
       numericModelId > 0 &&
-      (stats.commentCount > 0 ||
-        !row.civitai_comments_json ||
-        stats.commentCount !== (prevStats?.commentCount ?? 0))
+      (commentCountChanged || needsInitialComments)
     ) {
       const commentRes = await fetchModelCommentsViaMcp({
         modelId: numericModelId,
         domain: resolvedDomain,
         apiKey: key,
         fetchFn: options?.deps?.fetchFn,
-        listCommentsFn: options?.deps?.listCommentsFn,
+        listCommentsFn: sharedListCommentsFn,
       });
       if (commentRes.ok) {
         nextComments = commentRes.comments;

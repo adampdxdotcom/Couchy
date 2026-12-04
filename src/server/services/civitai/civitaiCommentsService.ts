@@ -9,6 +9,44 @@ export type ListCommentsFn = (params: {
 }) => Promise<NormalizedMcpComment[]>;
 
 /**
+ * Creates a lazily-initialized MCP `list_comments` runner that shares one session across
+ * multiple comment queries within a single sync sweep (avoiding repeated initialize handshakes).
+ */
+export function createLazyMcpListCommentsFn(params: {
+  apiKey?: string;
+  fetchFn?: typeof fetch;
+}): ListCommentsFn | undefined {
+  const key = params.apiKey?.trim();
+  if (!key) return undefined;
+
+  let clientPromise: Promise<CivitaiMcpClient> | null = null;
+  const getClient = () => {
+    if (!clientPromise) {
+      clientPromise = (async () => {
+        const client = new CivitaiMcpClient(key, { fetchFn: params.fetchFn });
+        await client.initialize();
+        return client;
+      })().catch((err) => {
+        clientPromise = null;
+        throw err;
+      });
+    }
+    return clientPromise;
+  };
+
+  return async ({ entityType, entityId }) => {
+    const client = await getClient();
+    return client.listComments({
+      entityType,
+      entityId,
+      depth: 2,
+      sort: 'Newest',
+      includeFull: true,
+    });
+  };
+}
+
+/**
  * Fetches comment threads via Civitai MCP (`list_comments`) for a published post and any of its
  * image frames with comments, tying each comment to its Civitai image ID and local Couchy image ID.
  */

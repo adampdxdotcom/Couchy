@@ -12,6 +12,7 @@ import { CivitaiArticlesSection } from './civitai/CivitaiArticlesSection.tsx';
 type CivitaiWorkspaceSubTab = 'upload' | 'stats' | 'articles';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
+const STATS_AUTO_REFRESH_INTERVAL_MS = 60_000;
 
 const WORKSPACE_TABS: Array<{
   id: CivitaiWorkspaceSubTab;
@@ -56,6 +57,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
   const [coverFailed, setCoverFailed] = useState<boolean>(false);
   const [performanceRefreshToken, setPerformanceRefreshToken] = useState<number>(0);
+  const [silentStatsRefreshToken, setSilentStatsRefreshToken] = useState<number>(0);
   const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
 
@@ -68,29 +70,51 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     }
   };
 
-  const loadProfile = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) {
-      setIsRefreshing(true);
-      setPerformanceRefreshToken((t) => t + 1);
-    } else {
-      setIsLoading(true);
+  const loadProfile = useCallback(async (forceRefresh = false, options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      if (forceRefresh) {
+        setIsRefreshing(true);
+        setPerformanceRefreshToken((t) => t + 1);
+      } else {
+        setIsLoading(true);
+      }
+      setLoadError(null);
     }
-    setLoadError(null);
     try {
       const data = await api.getCivitaiUserProfile({ refresh: forceRefresh });
       setProfile(data);
-      setAvatarFailed(false);
-      setCoverFailed(false);
+      if (!silent) {
+        setAvatarFailed(false);
+        setCoverFailed(false);
+      }
     } catch (err: any) {
-      setLoadError(err?.message || 'Failed to load Civitai profile.');
+      if (!silent) {
+        setLoadError(err?.message || 'Failed to load Civitai profile.');
+      }
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!silent) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadProfile(false);
+  }, [loadProfile]);
+
+  // Silently refresh profile & model performance stats once per minute while the tab is visible
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadProfile(true, { silent: true });
+      setSilentStatsRefreshToken((t) => t + 1);
+    }, STATS_AUTO_REFRESH_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timer);
+    };
   }, [loadProfile]);
 
   return (
@@ -157,6 +181,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <CivitaiUploadedModelsPerformanceSection
               characters={characters}
               refreshToken={performanceRefreshToken}
+              silentRefreshToken={silentStatsRefreshToken}
               onOpenCharacter={onOpenCharacter}
             />
           </div>

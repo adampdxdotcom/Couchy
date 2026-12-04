@@ -4,6 +4,7 @@ import { logger } from '../../logger.ts';
 import { notifyWorkspaceDataChanged } from '../comfyuiLiveMonitor.ts';
 import { getCivitaiHeaders, type CivitaiDomain } from './civitaiHttpAndParse.ts';
 import {
+  createLazyMcpListCommentsFn,
   fetchPostCommentsViaMcp,
   type ListCommentsFn,
 } from './civitaiCommentsService.ts';
@@ -20,13 +21,19 @@ import type {
   CivitaiShareSummary,
 } from '../../../shared/apiTypes.ts';
 
-const DEFAULT_BACKGROUND_INTERVAL_MS = 15 * 60 * 1000;
-const DEFAULT_INSPECTOR_MIN_INTERVAL_MS = 2 * 60 * 1000;
+export const CIVITAI_STATS_REFRESH_INTERVAL_MS = 60 * 1000;
+const DEFAULT_BACKGROUND_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+const DEFAULT_POST_STATS_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+const DEFAULT_INSPECTOR_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+const HEAVY_MODEL_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const COMMENT_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 
 let activitySyncTimer: ReturnType<typeof setInterval> | null = null;
 let activityStartupTimer: ReturnType<typeof setTimeout> | null = null;
 let isSyncRunning = false;
+let lastHeavyModelSweepAt = 0;
+const commentFailureUntilByPost = new Map<number, number>();
 
 export interface CivitaiActivitySyncDeps {
   fetchFn?: typeof fetch;
@@ -304,7 +311,8 @@ export function extractCivitaiPostStats(
 async function queryPostStatsAcrossDomains(
   postId: number,
   preferredDomain: CivitaiDomain,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  expectedImageCount = 1
 ): Promise<{
   domain: CivitaiDomain;
   civitaiImageId: number | null;
@@ -319,6 +327,15 @@ async function queryPostStatsAcrossDomains(
       ? ['civitai.red', 'civitai.com']
       : ['civitai.com', 'civitai.red'];
   const headers = getCivitaiHeaders();
+  let bestResult: {
+    domain: CivitaiDomain;
+    civitaiImageId: number | null;
+    publishedUrl: string;
+    reactionCount: number;
+    reactionBreakdown: CivitaiReactionBreakdown;
+    commentCount: number;
+    postImages: CivitaiPostImageStats[];
+  } | null = null;
 
   for (const domain of domains) {
     try {
@@ -333,17 +350,32 @@ async function queryPostStatsAcrossDomains(
 
       const data = (await res.json()) as { items?: any[] };
       const items = Array.isArray(data?.items) ? data.items : [];
-      if (items.length > 0) {
-        return {
-          domain,
-          ...extractCivitaiPostStats(items, domain, postId),
-        };
+      if (items.length === 0) continue;
+
+      const candidate = {
+        domain,
+        ...extractCivitaiPostStats(items, domain, postId),
+      };
+
+      // Return immediately when all expected images were returned; otherwise check alternate domain
+      // so mixed SFW/NSFW carousels do not miss reactions on civitai.red-only frames.
+      if (
+        !bestResult ||
+        candidate.postImages.length > bestResult.postImages.length ||
+        (candidate.postImages.length === bestResult.postImages.length &&
+          candidate.reactionCount + candidate.commentCount >
+            bestResult.reactionCount + bestResult.commentCount)
+      ) {
+        bestResult = candidate;
+      }
+      if (bestResult.postImages.length >= expectedImageCount) {
+        return bestResult;
       }
     } catch {
       // try alternate domain or leave unchanged on transient failure
     }
   }
-  return null;
+  return bestResult;
 }
 
 /**
@@ -354,14 +386,42 @@ async function syncPostIdStats(
   postId: number,
   sampleDraftRow: any,
   deps?: CivitaiActivitySyncDeps,
-  options?: { syncComments?: boolean }
+  options?: { syncComments?: boolean; forceCommentCheck?: boolean }
 ): Promise<boolean> {
   const fetchFn = deps?.fetchFn || fetch;
   const preferredDomain = inferDomainFromDraftUrl(
     sampleDraftRow.published_url || sampleDraftRow.draft_url
   );
 
-  const live = await queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn);
+  // Match Civitai post images to local Couchy draft rows in upload order (id ASC)
+  const draftRowsForPost = db
+    .prepare(
+      `SELECT id, image_id, status, civitai_image_id, reaction_count, comment_count,
+              heart_count, like_count, laugh_count, cry_count, comments_json
+       FROM image_civitai_drafts
+       WHERE civitai_post_id = ?
+       ORDER BY id ASC`
+    )
+    .all(postId) as Array<{
+    id: number;
+    image_id: number;
+    status: string;
+    civitai_image_id: number | null;
+    reaction_count: number;
+    comment_count: number;
+    heart_count: number;
+    like_count: number;
+    laugh_count: number;
+    cry_count: number;
+    comments_json: string | null;
+  }>;
+
+  const live = await queryPostStatsAcrossDomains(
+    postId,
+    preferredDomain,
+    fetchFn,
+    Math.max(1, draftRowsForPost.length)
+  );
   if (!live) {
     db.prepare(
       `UPDATE image_civitai_drafts
@@ -370,16 +430,6 @@ async function syncPostIdStats(
     ).run(postId);
     return false;
   }
-
-  // Match Civitai post images to local Couchy draft rows in upload order (id ASC)
-  const draftRowsForPost = db
-    .prepare(
-      `SELECT id, image_id
-       FROM image_civitai_drafts
-       WHERE civitai_post_id = ?
-       ORDER BY id ASC`
-    )
-    .all(postId) as Array<{ id: number; image_id: number }>;
 
   const mappedPostImages = live.postImages.map((pi, idx) => {
     let localImageId: number | null = null;
@@ -391,26 +441,31 @@ async function syncPostIdStats(
     return { ...pi, localImageId };
   });
 
-  const prevStatus = sampleDraftRow.status === 'published' ? 'published' : 'draft';
-  const prevImgId = sampleDraftRow.civitai_image_id ? Number(sampleDraftRow.civitai_image_id) : null;
-  const prevReactions = Number(sampleDraftRow.reaction_count || 0);
   const prevComments = Number(sampleDraftRow.comment_count || 0);
-  const prevHeart = Number(sampleDraftRow.heart_count || 0);
-  const prevLike = Number(sampleDraftRow.like_count || 0);
-  const prevLaugh = Number(sampleDraftRow.laugh_count || 0);
-  const prevCry = Number(sampleDraftRow.cry_count || 0);
-
-  let nextCommentCount = live.commentCount;
+  const prevPostImages = safeParseJsonArray<CivitaiPostImageStats>(sampleDraftRow.post_images_json);
+  const prevRestCommentCount =
+    prevPostImages.length > 0
+      ? prevPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0)
+      : prevComments;
+  // Preserve higher previously synced MCP comment count (which includes post-level comments)
+  // when REST image-level comment count did not change.
+  let nextCommentCount = Math.max(live.commentCount, prevComments);
   let commentsJsonToSave: string | null = null;
   let shouldUpdateComments = false;
 
   const canQueryComments = Boolean(deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
+  const nowMs = Date.now();
+  const inCommentFailureCooldown = (commentFailureUntilByPost.get(postId) ?? 0) > nowMs;
+  const commentCountChanged = live.commentCount !== prevRestCommentCount;
+  const missingCachedComments =
+    !sampleDraftRow.comments_synced_at ||
+    (live.commentCount > 0 && !sampleDraftRow.comments_json);
   const needsCommentsSync =
     Boolean(options?.syncComments) &&
     canQueryComments &&
-    (live.commentCount > 0 ||
-      live.commentCount !== prevComments ||
-      !sampleDraftRow.comments_synced_at);
+    (options?.forceCommentCheck
+      ? live.commentCount > 0 || commentCountChanged || !sampleDraftRow.comments_synced_at
+      : commentCountChanged || (missingCachedComments && !inCommentFailureCooldown));
 
   if (needsCommentsSync) {
     try {
@@ -423,25 +478,34 @@ async function syncPostIdStats(
         listCommentsFn: deps?.listCommentsFn,
       });
       if (commentResult.ok) {
+        commentFailureUntilByPost.delete(postId);
         shouldUpdateComments = true;
         commentsJsonToSave = JSON.stringify(commentResult.comments);
         nextCommentCount = Math.max(live.commentCount, commentResult.comments.length);
+      } else {
+        commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
       }
     } catch {
+      commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
       // Preserve existing cached comments if MCP query fails
     }
   }
 
-  const changed =
-    prevStatus !== 'published' ||
-    prevImgId !== live.civitaiImageId ||
-    prevReactions !== live.reactionCount ||
-    prevComments !== nextCommentCount ||
-    prevHeart !== live.reactionBreakdown.heartCount ||
-    prevLike !== live.reactionBreakdown.likeCount ||
-    prevLaugh !== live.reactionBreakdown.laughCount ||
-    prevCry !== live.reactionBreakdown.cryCount ||
-    (shouldUpdateComments && commentsJsonToSave !== (sampleDraftRow.comments_json || null));
+  const changed = draftRowsForPost.some((row) => {
+    const matched = mappedPostImages.find((pi) => pi.localImageId === Number(row.image_id));
+    const rowCivitaiImageId = matched?.civitaiImageId ?? live.civitaiImageId;
+    return (
+      row.status !== 'published' ||
+      (row.civitai_image_id ? Number(row.civitai_image_id) : null) !== rowCivitaiImageId ||
+      Number(row.reaction_count || 0) !== live.reactionCount ||
+      Number(row.comment_count || 0) !== nextCommentCount ||
+      Number(row.heart_count || 0) !== live.reactionBreakdown.heartCount ||
+      Number(row.like_count || 0) !== live.reactionBreakdown.likeCount ||
+      Number(row.laugh_count || 0) !== live.reactionBreakdown.laughCount ||
+      Number(row.cry_count || 0) !== live.reactionBreakdown.cryCount ||
+      (shouldUpdateComments && commentsJsonToSave !== (row.comments_json || null))
+    );
+  });
 
   const postImagesJson = JSON.stringify(mappedPostImages);
 
@@ -551,7 +615,10 @@ export async function syncCivitaiActivityForImage(
       continue;
     }
 
-    const changed = await syncPostIdStats(postId, row, options?.deps, { syncComments });
+    const changed = await syncPostIdStats(postId, row, options?.deps, {
+      syncComments,
+      forceCommentCheck: true,
+    });
     syncedPosts += 1;
     if (changed) anyChanged = true;
   }
@@ -564,7 +631,8 @@ export async function syncCivitaiActivityForImage(
 }
 
 /**
- * Marks all current Civitai reaction and comment counts on an image's shared posts as seen.
+ * Marks all current Civitai reaction and comment counts on an image's shared posts as seen,
+ * including sibling rows belonging to the same multi-image Civitai post.
  */
 export function markCivitaiActivitySeenForImage(imageId: number): boolean {
   const imageRow = db
@@ -577,12 +645,24 @@ export function markCivitaiActivitySeenForImage(imageId: number): boolean {
       `UPDATE image_civitai_drafts
        SET seen_reaction_count = MAX(seen_reaction_count, reaction_count),
            seen_comment_count = MAX(seen_comment_count, comment_count)
-       WHERE (image_id = ? OR image_content_hash = ?)
-         AND status = 'published'
-         AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)`
+       WHERE status = 'published'
+         AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)
+         AND (
+           image_id = ?
+           OR (image_content_hash != '' AND image_content_hash = ?)
+           OR civitai_post_id IN (
+             SELECT civitai_post_id
+             FROM image_civitai_drafts
+             WHERE (image_id = ? OR (image_content_hash != '' AND image_content_hash = ?))
+               AND status = 'published'
+           )
+         )`
     )
-    .run(imageId, imageRow.content_hash);
+    .run(imageId, imageRow.content_hash, imageId, imageRow.content_hash);
 
+  if (info.changes > 0) {
+    notifyWorkspaceDataChanged();
+  }
   return info.changes > 0;
 }
 
@@ -618,7 +698,8 @@ function isCivitaiNotificationsEnabledInDb(): boolean {
 }
 
 /**
- * Sweeps all Civitai draft/published rows and linked LoRAs/models gently in the background.
+ * Sweeps shared Civitai posts and own uploaded model stats every minute in the background,
+ * while throttling heavier full-catalog model/comment sweeps so 1-minute stats stay fast and reliable.
  */
 export async function syncAllCivitaiShareActivity(options?: {
   minIntervalMs?: number;
@@ -645,9 +726,21 @@ export async function syncAllCivitaiShareActivity(options?: {
       .prepare('SELECT * FROM image_civitai_drafts ORDER BY id DESC')
       .all() as any[];
 
-    const minIntervalMs = options?.minIntervalMs ?? 10 * 60 * 1000;
+    const minIntervalMs = options?.minIntervalMs ?? DEFAULT_POST_STATS_MIN_INTERVAL_MS;
     const nowMs = Date.now();
     const seenPosts = new Set<number>();
+
+    // Reuse one MCP session across all posts/models that need comment updates during this sweep
+    const sharedListCommentsFn =
+      options?.deps?.listCommentsFn ??
+      createLazyMcpListCommentsFn({
+        apiKey: appConfig.civitaiApiKey,
+        fetchFn: options?.deps?.fetchFn,
+      });
+    const postDeps: CivitaiActivitySyncDeps = {
+      fetchFn: options?.deps?.fetchFn,
+      listCommentsFn: sharedListCommentsFn,
+    };
 
     for (const row of rows) {
       const postId = Number(row.civitai_post_id);
@@ -672,13 +765,21 @@ export async function syncAllCivitaiShareActivity(options?: {
         continue;
       }
 
-      const changed = await syncPostIdStats(postId, row, options?.deps, { syncComments: true });
+      const changed = await syncPostIdStats(postId, row, postDeps, {
+        syncComments: true,
+        forceCommentCheck: false,
+      });
       checkedPosts += 1;
       if (changed) changedPosts += 1;
 
       if (!options?.deps?.fetchFn) {
         await new Promise((r) => setTimeout(r, 150));
       }
+    }
+
+    // Notify connected UI clients immediately when shared post reactions/comments change
+    if (changedPosts > 0) {
+      notifyWorkspaceDataChanged();
     }
 
     let checkedModels = 0;
@@ -688,45 +789,52 @@ export async function syncAllCivitaiShareActivity(options?: {
       (options?.includeModels ?? !options?.deps?.fetchFn) && isCivitaiNotificationsEnabledInDb();
 
     if (shouldSyncModels) {
-      const matchRes = await autoMatchOwnCivitaiUploads({
-        deps: {
-          fetchFn: options?.deps?.fetchFn,
-          listCommentsFn: options?.deps?.listCommentsFn,
-        },
-      });
-      newlyLinkedModels = matchRes.newlyLinkedCount;
-
-      const modelStatsRes = await syncLinkedModelsCivitaiStats({
-        minIntervalMs,
-        deps: {
-          fetchFn: options?.deps?.fetchFn,
-          listCommentsFn: options?.deps?.listCommentsFn,
-        },
-      });
-      checkedModels = modelStatsRes.checkedModels;
-      changedModels = modelStatsRes.changedModels;
-
-      // Record local historical snapshots for all uploaded Civitai models
+      // Refresh own uploaded models performance & record snapshots every minute (2 fast REST calls)
       try {
         await getCivitaiUploadedModelsPerformance({
           forceRefresh: false,
           deps: {
             fetchFn: options?.deps?.fetchFn,
-            listCommentsFn: options?.deps?.listCommentsFn,
+            listCommentsFn: sharedListCommentsFn,
           },
         });
       } catch (snapErr) {
         logger.warn('CivitaiSync', 'Failed to record uploaded model metric snapshots', snapErr);
       }
+
+      // Throttle full third-party model catalog & preview auto-matching to every 10 minutes
+      const isHeavySweepDue =
+        options?.minIntervalMs === 0 ||
+        lastHeavyModelSweepAt === 0 ||
+        Date.now() - lastHeavyModelSweepAt >= HEAVY_MODEL_SWEEP_INTERVAL_MS;
+
+      if (isHeavySweepDue) {
+        lastHeavyModelSweepAt = Date.now();
+        const matchRes = await autoMatchOwnCivitaiUploads({
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: sharedListCommentsFn,
+          },
+        });
+        newlyLinkedModels = matchRes.newlyLinkedCount;
+
+        const modelStatsRes = await syncLinkedModelsCivitaiStats({
+          minIntervalMs:
+            options?.minIntervalMs === 0 ? 0 : HEAVY_MODEL_SWEEP_INTERVAL_MS,
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: sharedListCommentsFn,
+          },
+        });
+        checkedModels = modelStatsRes.checkedModels;
+        changedModels = modelStatsRes.changedModels;
+
+        if (changedModels > 0 || newlyLinkedModels > 0) {
+          notifyWorkspaceDataChanged();
+        }
+      }
     }
 
-    if (
-      changedPosts > 0 ||
-      changedModels > 0 ||
-      newlyLinkedModels > 0
-    ) {
-      notifyWorkspaceDataChanged();
-    }
     return {
       checkedPosts,
       changedPosts,
@@ -744,15 +852,15 @@ export async function syncAllCivitaiShareActivity(options?: {
 }
 
 /**
- * Starts the 15-minute background scheduler checking shared Civitai posts for publish state,
- * likes/reactions, and comments.
+ * Starts the 1-minute background scheduler checking shared Civitai posts and uploaded model
+ * stats for publish state, likes/reactions, downloads, and comments.
  */
 export function startCivitaiActivityScheduler(): void {
   if (activitySyncTimer) return;
 
   activityStartupTimer = setTimeout(() => {
     syncAllCivitaiShareActivity().catch(() => {});
-  }, 20_000);
+  }, 10_000);
 
   activitySyncTimer = setInterval(() => {
     syncAllCivitaiShareActivity().catch(() => {});
@@ -771,4 +879,6 @@ export function stopCivitaiActivityScheduler(): void {
     clearInterval(activitySyncTimer);
     activitySyncTimer = null;
   }
+  lastHeavyModelSweepAt = 0;
+  commentFailureUntilByPost.clear();
 }

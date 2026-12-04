@@ -27,6 +27,7 @@ import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx
 interface CivitaiUploadedModelsPerformanceSectionProps {
   characters: CharacterProfile[];
   refreshToken: number;
+  silentRefreshToken?: number;
   onOpenCharacter: (characterId: number) => void;
 }
 
@@ -43,7 +44,7 @@ function formatCompact(val: number): string {
  */
 export const CivitaiUploadedModelsPerformanceSection: React.FC<
   CivitaiUploadedModelsPerformanceSectionProps
-> = ({ characters, refreshToken, onOpenCharacter }) => {
+> = ({ characters, refreshToken, silentRefreshToken = 0, onOpenCharacter }) => {
   const [items, setItems] = useState<CivitaiUploadedModelPerformanceItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -60,29 +61,44 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
     [characters]
   );
 
-  const loadPerformance = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setIsRefreshing(true);
-    else setIsLoading(true);
-    setError(null);
-    try {
-      const res = await api.getCivitaiUploadedModelsPerformance({ refresh: forceRefresh });
-      setItems(res.items);
-      setSelectedId((prev) => {
-        if (prev && res.items.some((item) => item.civitaiId === prev)) return prev;
-        return res.items[0]?.civitaiId ?? null;
-      });
-      setChartRefreshToken((t) => t + 1);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load uploaded Civitai models.');
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, []);
+  const loadPerformance = useCallback(
+    async (forceRefresh = false, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        if (forceRefresh) setIsRefreshing(true);
+        else setIsLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await api.getCivitaiUploadedModelsPerformance({ refresh: forceRefresh });
+        setItems(res.items);
+        setSelectedId((prev) => {
+          if (prev && res.items.some((item) => item.civitaiId === prev)) return prev;
+          return res.items[0]?.civitaiId ?? null;
+        });
+        setChartRefreshToken((t) => t + 1);
+      } catch (err: any) {
+        if (!silent) {
+          setError(err?.message || 'Failed to load uploaded Civitai models.');
+        }
+      } finally {
+        if (!silent) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     void loadPerformance(refreshToken > 0);
   }, [loadPerformance, refreshToken]);
+
+  useEffect(() => {
+    if (silentRefreshToken <= 0) return;
+    void loadPerformance(true, { silent: true });
+  }, [loadPerformance, silentRefreshToken]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

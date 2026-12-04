@@ -78,6 +78,9 @@ function extractToolResultPayload(toolResult: any): any {
   return toolResult;
 }
 
+const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 12_000;
+const UPLOAD_MCP_REQUEST_TIMEOUT_MS = 60_000;
+
 /**
  * Opens a short-lived Streamable HTTP MCP session against Civitai using a personal API key
  * and executes deterministic tool calls (`whoami`, `upload_image`, `create_post` with publish=false).
@@ -86,16 +89,21 @@ export class CivitaiMcpClient {
   private readonly endpointUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly apiKey: string;
+  private readonly defaultTimeoutMs: number;
   private sessionId: string | null = null;
   private nextId = 1;
 
-  constructor(apiKey: string, deps?: CivitaiMcpClientDeps) {
+  constructor(apiKey: string, deps?: CivitaiMcpClientDeps & { timeoutMs?: number }) {
     this.apiKey = apiKey.trim();
     this.endpointUrl = deps?.endpointUrl || CIVITAI_MCP_URL;
     this.fetchFn = deps?.fetchFn || fetch;
+    this.defaultTimeoutMs = deps?.timeoutMs ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS;
   }
 
-  private async postJsonRpc(body: Record<string, unknown>): Promise<{ status: number; envelope: JsonRpcEnvelope | null }> {
+  private async postJsonRpc(
+    body: Record<string, unknown>,
+    timeoutMs: number = this.defaultTimeoutMs
+  ): Promise<{ status: number; envelope: JsonRpcEnvelope | null }> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
@@ -105,16 +113,35 @@ export class CivitaiMcpClient {
       headers['mcp-session-id'] = this.sessionId;
     }
 
-    const res = await this.fetchFn(this.endpointUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
+    const controller = new AbortController();
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => controller.abort(), timeoutMs)
+        : null;
 
-    const sid = res.headers.get('mcp-session-id');
-    if (sid) this.sessionId = sid;
+    let res: Response;
+    let text: string;
+    try {
+      res = await this.fetchFn(this.endpointUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
 
-    const text = await res.text();
+      const sid = res.headers.get('mcp-session-id');
+      if (sid) this.sessionId = sid;
+
+      text = await res.text();
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        throw new Error(`Civitai MCP request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
     if (!res.ok) {
       if (isSizeLimitErrorMessage(res.status, text)) {
         throw new CivitaiPayloadTooLargeError(
@@ -155,13 +182,20 @@ export class CivitaiMcpClient {
     });
   }
 
-  async callTool<T = any>(name: string, args: Record<string, unknown>): Promise<T> {
-    const { envelope } = await this.postJsonRpc({
-      jsonrpc: '2.0',
-      id: this.nextId++,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    });
+  async callTool<T = any>(
+    name: string,
+    args: Record<string, unknown>,
+    timeoutMs?: number
+  ): Promise<T> {
+    const { envelope } = await this.postJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: this.nextId++,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      },
+      timeoutMs
+    );
 
     const result = envelope?.result;
     const payload = extractToolResultPayload(result);
@@ -232,10 +266,14 @@ export class CivitaiMcpClient {
     base64Data: string;
     contentType: string;
   }): Promise<{ uuid: string; width?: number; height?: number }> {
-    const res = await this.callTool<any>('upload_image', {
-      data: params.base64Data,
-      contentType: params.contentType,
-    });
+    const res = await this.callTool<any>(
+      'upload_image',
+      {
+        data: params.base64Data,
+        contentType: params.contentType,
+      },
+      UPLOAD_MCP_REQUEST_TIMEOUT_MS
+    );
     const uuid = res?.uuid || res?.id || res?.imageUuid;
     if (!uuid || typeof uuid !== 'string') {
       throw new Error('Civitai upload_image did not return an image UUID.');

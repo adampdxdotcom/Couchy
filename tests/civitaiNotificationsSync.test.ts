@@ -1,0 +1,165 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
+
+let ctx: TempDbContext;
+let CIVITAI_STATS_REFRESH_INTERVAL_MS: number;
+let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
+let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
+let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let CivitaiMcpClient: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiMcpClient;
+
+function insertTestImage(filename: string, hash: string): number {
+  const res = ctx.db
+    .prepare(
+      `INSERT INTO images (filename, relative_path, content_hash, width, height, file_size, file_mtime, format, is_missing)
+       VALUES (?, ?, ?, 1024, 1024, 100000, ?, 'png', 0)`
+    )
+    .run(filename, filename, hash, Date.now());
+  return Number(res.lastInsertRowid);
+}
+
+describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
+  before(async () => {
+    ctx = await initTempDb('civitai-notifications-sync');
+    ({
+      CIVITAI_STATS_REFRESH_INTERVAL_MS,
+      syncAllCivitaiShareActivity,
+      listUnseenCivitaiActivity,
+      markCivitaiActivitySeenForImage,
+      stopCivitaiActivityScheduler,
+    } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
+    ({ CivitaiMcpClient } = await import('../src/server/services/civitai/civitaiMcpClient.ts'));
+  });
+
+  after(() => {
+    stopCivitaiActivityScheduler();
+    ctx.cleanup();
+  });
+
+  it('uses a 1-minute default stats refresh interval', () => {
+    assert.equal(CIVITAI_STATS_REFRESH_INTERVAL_MS, 60_000);
+  });
+
+  it('aborts hung Civitai MCP requests cleanly on timeout', async () => {
+    const hangingFetch: typeof fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+
+    const client = new CivitaiMcpClient('test-key', {
+      fetchFn: hangingFetch,
+      timeoutMs: 40,
+    });
+
+    await assert.rejects(
+      () => client.initialize(),
+      /timed out/i
+    );
+  });
+
+  it('checks civitai.red for incomplete multi-image posts, skips redundant MCP comment calls when count is unchanged, and marks sibling stack rows seen together', async () => {
+    const img1 = insertTestImage('stack_a.png', 'hash_stack_a');
+    const img2 = insertTestImage('stack_b.png', 'hash_stack_b');
+
+    ctx.db
+      .prepare(
+        `INSERT INTO image_civitai_drafts
+          (image_id, image_content_hash, civitai_post_id, draft_url, title, upload_mode)
+         VALUES
+          (?, 'hash_stack_a', 990101, 'https://civitai.com/posts/990101/edit', 'Stack Post', 'original_png'),
+          (?, 'hash_stack_b', 990101, 'https://civitai.com/posts/990101/edit', 'Stack Post', 'original_png')`
+      )
+      .run(img1, img2);
+
+    let commentCalls = 0;
+    let currentComments = 1;
+    let currentLikes = 3;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      // civitai.com only returns 1 SFW frame while civitai.red has both frames with full stats
+      if (url.includes('civitai.com/api/v1/images?postId=990101')) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 1001, index: 0, stats: { likeCount: 1, heartCount: 0, commentCount: 0 } }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('civitai.red/api/v1/images?postId=990101')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 1001, index: 0, stats: { likeCount: currentLikes, heartCount: 1, commentCount: currentComments } },
+              { id: 1002, index: 1, stats: { likeCount: 2, heartCount: 0, commentCount: 0 } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    };
+
+    const mockListComments = async () => {
+      commentCalls += 1;
+      return [
+        {
+          id: 500 + commentCalls,
+          authorUsername: 'reviewer',
+          authorAvatarUrl: null,
+          content: 'Nice render!',
+          createdAt: '2026-12-04T12:00:00Z',
+          reactionCount: 1,
+          heartCount: 1,
+          parentCommentId: null,
+          depth: 0,
+          isPinned: false,
+        },
+      ];
+    };
+
+    // First sync discovers both frames on civitai.red and syncs initial comment thread
+    const firstSync = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      deps: { fetchFn: mockFetch, listCommentsFn: mockListComments },
+    });
+    assert.equal(firstSync.changedPosts, 1);
+    assert.ok(commentCalls > 0);
+    const callsAfterFirst = commentCalls;
+
+    // Both stack images have unseen activity initially
+    let unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 2);
+    assert.equal(unseen[0].reactionCount, 6);
+
+    // Second sync with only a new like (comment count unchanged) should NOT call MCP listComments again
+    currentLikes = 4;
+    const secondSync = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      deps: { fetchFn: mockFetch, listCommentsFn: mockListComments },
+    });
+    assert.equal(secondSync.changedPosts, 1);
+    assert.equal(commentCalls, callsAfterFirst, 'Unchanged commentCount must skip MCP comment fetch');
+
+    // Third sync with a new comment DOES re-fetch MCP comments
+    currentComments = 2;
+    const thirdSync = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      deps: { fetchFn: mockFetch, listCommentsFn: mockListComments },
+    });
+    assert.equal(thirdSync.changedPosts, 1);
+    assert.ok(commentCalls > callsAfterFirst, 'Increased commentCount must re-fetch MCP comments');
+
+    // Marking one image in the shared stack as seen clears unseen state for sibling rows of the same post
+    const marked = markCivitaiActivitySeenForImage(img1);
+    assert.equal(marked, true);
+    unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 0);
+  });
+});
