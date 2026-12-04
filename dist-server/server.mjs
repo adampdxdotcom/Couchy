@@ -25211,6 +25211,10 @@ function formatLeaderboardSlug(slug) {
   const spaced = slug.trim().replace(/[-_]+/g, " ").replace(/([a-zA-Z])(\d)/g, "$1 $2").replace(/\s+/g, " ");
   return spaced.split(" ").filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
 }
+function buildLeaderboardRankUrl(domain, leaderboardId, position) {
+  const host = domain === "civitai.red" ? "civitai.red" : "civitai.com";
+  return `https://${host}/leaderboard/${encodeURIComponent(leaderboardId)}#${position}`;
+}
 async function fetchTrpcJson(url, headers, fetchFn, timeoutMs = 6e3) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -25225,16 +25229,17 @@ async function fetchTrpcJson(url, headers, fetchFn, timeoutMs = 6e3) {
   }
 }
 async function fetchRawCivitaiLeaderboardData(params) {
+  const host = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
   const positionsInput = encodeURIComponent(JSON.stringify({ json: { userId: params.userId } }));
   const boardsInput = encodeURIComponent(JSON.stringify({ json: {} }));
   const [positionsRaw, boardsRaw] = await Promise.all([
     fetchTrpcJson(
-      `https://civitai.com/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
+      `https://${host}/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
       params.headers,
       params.fetchFn
     ),
     fetchTrpcJson(
-      `https://civitai.com/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
+      `https://${host}/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
       params.headers,
       params.fetchFn
     )
@@ -25252,7 +25257,19 @@ async function fetchRawCivitaiLeaderboardData(params) {
     boardsById
   };
 }
+async function fetchRawCivitaiLeaderboardDataBothDomains(params) {
+  const [com, red] = await Promise.all([
+    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.com" }),
+    fetchRawCivitaiLeaderboardData({ ...params, domain: "civitai.red" })
+  ]);
+  return { com, red };
+}
+function matchesFeaturedLeaderboard(key, featuredKey) {
+  if (!featuredKey) return false;
+  return key === featuredKey || key === `${featuredKey}-red`;
+}
 function buildCivitaiLeaderboardRanks(params) {
+  const domain = params.domain === "civitai.red" ? "civitai.red" : "civitai.com";
   const boardsById = params.raw?.boardsById ?? /* @__PURE__ */ new Map();
   const featuredKey = params.featuredLeaderboardId?.trim().toLowerCase() || null;
   const byId = /* @__PURE__ */ new Map();
@@ -25270,11 +25287,11 @@ function buildCivitaiLeaderboardRanks(params) {
       description: meta?.description ?? null,
       position,
       score: toFiniteNumberOrNull(row?.score),
-      isFeatured: Boolean(featuredKey && key === featuredKey),
-      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`
+      isFeatured: matchesFeaturedLeaderboard(key, featuredKey),
+      url: buildLeaderboardRankUrl(domain, leaderboardId, position)
     });
   }
-  if (featuredKey && params.featuredLeaderboardId && params.featuredLeaderboardPosition !== null && params.featuredLeaderboardPosition !== void 0 && params.featuredLeaderboardPosition > 0 && !byId.has(featuredKey)) {
+  if (featuredKey && params.featuredLeaderboardId && params.featuredLeaderboardPosition !== null && params.featuredLeaderboardPosition !== void 0 && params.featuredLeaderboardPosition > 0 && !byId.has(featuredKey) && !byId.has(`${featuredKey}-red`)) {
     const leaderboardId = params.featuredLeaderboardId.trim();
     const meta = boardsById.get(featuredKey);
     byId.set(featuredKey, {
@@ -25284,7 +25301,7 @@ function buildCivitaiLeaderboardRanks(params) {
       position: params.featuredLeaderboardPosition,
       score: null,
       isFeatured: true,
-      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`
+      url: buildLeaderboardRankUrl(domain, leaderboardId, params.featuredLeaderboardPosition)
     });
   }
   return Array.from(byId.values()).sort((a, b) => {
@@ -25479,6 +25496,10 @@ async function getCivitaiUserProfile(options) {
       nameplate: null,
       badges: [],
       leaderboardRanks: [],
+      leaderboardRanksByDomain: {
+        "civitai.com": [],
+        "civitai.red": []
+      },
       links: [],
       stats: {
         uploadCount: null,
@@ -25530,7 +25551,7 @@ async function getCivitaiUserProfile(options) {
   let richProfile = null;
   let creatorObj = null;
   let rawLeaderboardData = null;
-  const leaderboardPromise = userId !== null ? fetchRawCivitaiLeaderboardData({ userId, headers, fetchFn }) : Promise.resolve(null);
+  const leaderboardPromise = userId !== null ? fetchRawCivitaiLeaderboardDataBothDomains({ userId, headers, fetchFn }) : Promise.resolve(null);
   if (username) {
     const trpcInput = encodeURIComponent(JSON.stringify({ json: { username } }));
     const [profileRaw, creatorRaw, lbData] = await Promise.all([
@@ -25555,7 +25576,7 @@ async function getCivitaiUserProfile(options) {
   const mergedProfile = richProfile || creatorObj || {};
   const resolvedUserId = userId ?? toFiniteNumberOrNull2(mergedProfile?.id);
   if (!rawLeaderboardData && resolvedUserId !== null) {
-    rawLeaderboardData = await fetchRawCivitaiLeaderboardData({
+    rawLeaderboardData = await fetchRawCivitaiLeaderboardDataBothDomains({
       userId: resolvedUserId,
       headers,
       fetchFn
@@ -25596,11 +25617,20 @@ async function getCivitaiUserProfile(options) {
     leaderboardPosition: toFiniteNumberOrNull2(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
     leaderboardId: typeof rankObj.leaderboardId === "string" && rankObj.leaderboardId.trim() ? rankObj.leaderboardId.trim() : null
   };
-  const leaderboardRanks = buildCivitaiLeaderboardRanks({
-    raw: rawLeaderboardData,
+  const comLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.com,
+    domain: "civitai.com",
     featuredLeaderboardId: stats.leaderboardId,
     featuredLeaderboardPosition: stats.leaderboardPosition
   });
+  const redLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.red,
+    domain: "civitai.red",
+    featuredLeaderboardId: stats.leaderboardId,
+    // Do not fabricate a .com featured rank into .red if .red returned no positions
+    featuredLeaderboardPosition: null
+  });
+  const leaderboardRanks = comLeaderboardRanks;
   const response = {
     hasCivitaiKey: true,
     connected,
@@ -25623,6 +25653,10 @@ async function getCivitaiUserProfile(options) {
     nameplate,
     badges,
     leaderboardRanks,
+    leaderboardRanksByDomain: {
+      "civitai.com": comLeaderboardRanks,
+      "civitai.red": redLeaderboardRanks
+    },
     links,
     stats,
     profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,

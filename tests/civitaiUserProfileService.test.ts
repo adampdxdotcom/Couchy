@@ -231,9 +231,13 @@ describe('getCivitaiUserProfile', () => {
         position: 19,
         score: null,
         isFeatured: true,
-        url: 'https://civitai.com/leaderboard/overall',
+        url: 'https://civitai.com/leaderboard/overall#19',
       },
     ]);
+    assert.deepEqual(profile.leaderboardRanksByDomain, {
+      'civitai.com': profile.leaderboardRanks,
+      'civitai.red': [],
+    });
   });
 
   it('fetches and enriches all exposed leaderboard ranks sorted by best position', async () => {
@@ -302,7 +306,7 @@ describe('getCivitaiUserProfile', () => {
         position: 18,
         score: 3200,
         isFeatured: false,
-        url: 'https://civitai.com/leaderboard/character',
+        url: 'https://civitai.com/leaderboard/character#18',
       },
       {
         leaderboardId: 'krea2',
@@ -311,7 +315,7 @@ describe('getCivitaiUserProfile', () => {
         position: 93,
         score: 1540,
         isFeatured: true,
-        url: 'https://civitai.com/leaderboard/krea2',
+        url: 'https://civitai.com/leaderboard/krea2#93',
       },
       {
         leaderboardId: 'custom_slug2',
@@ -320,7 +324,7 @@ describe('getCivitaiUserProfile', () => {
         position: 120,
         score: 450,
         isFeatured: false,
-        url: 'https://civitai.com/leaderboard/custom_slug2',
+        url: 'https://civitai.com/leaderboard/custom_slug2#120',
       },
       {
         leaderboardId: 'overall',
@@ -329,7 +333,129 @@ describe('getCivitaiUserProfile', () => {
         position: 412,
         score: 820,
         isFeatured: false,
-        url: 'https://civitai.com/leaderboard/overall',
+        url: 'https://civitai.com/leaderboard/overall#412',
+      },
+    ]);
+  });
+
+  it('fetches separate civitai.com and civitai.red leaderboard ranks with domain-matched #<position> links', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === 'https://civitai.com/api/v1/me') {
+        return makeJsonResponse({ id: 555, username: 'DualDomainCreator', status: 'active' });
+      }
+      if (url.includes('/api/trpc/userProfile.get')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: {
+                id: 555,
+                username: 'DualDomainCreator',
+                rank: { leaderboardId: 'new_creators', leaderboardRank: 53 },
+              },
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://civitai.com/api/trpc/leaderboard.getLeaderboardPositions')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { leaderboardId: 'new_creators', position: 53, score: 1100 },
+                { leaderboardId: 'krea2', position: 80, score: 900 },
+              ],
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://civitai.red/api/trpc/leaderboard.getLeaderboardPositions')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { leaderboardId: 'new_creators-red', position: 88, score: 1100 },
+                { leaderboardId: 'overall_nsfw', position: 41, score: 2400 },
+              ],
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://civitai.com/api/trpc/leaderboard.getLeaderboards')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { id: 'new_creators', title: 'New Creators', description: 'SFW new creators' },
+                { id: 'krea2', title: 'Creators (Krea 2)', description: null },
+              ],
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://civitai.red/api/trpc/leaderboard.getLeaderboards')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: [
+                { id: 'new_creators-red', title: 'New Creators', description: 'Red new creators' },
+                { id: 'overall_nsfw', title: 'Creators (mature)', description: 'Mature creators' },
+              ],
+            },
+          },
+        });
+      }
+      return makeJsonResponse({ result: { data: { json: null } } });
+    };
+
+    const profile = await getCivitaiUserProfile({
+      forceRefresh: true,
+      deps: {
+        apiKey: 'test-civitai-api-key',
+        fetchFn: mockFetch,
+        whoamiFn: async () => ({ userId: 555, username: 'DualDomainCreator' }),
+      },
+    });
+
+    assert.deepEqual(profile.leaderboardRanksByDomain?.['civitai.com'], [
+      {
+        leaderboardId: 'new_creators',
+        title: 'New Creators',
+        description: 'SFW new creators',
+        position: 53,
+        score: 1100,
+        isFeatured: true,
+        url: 'https://civitai.com/leaderboard/new_creators#53',
+      },
+      {
+        leaderboardId: 'krea2',
+        title: 'Creators (Krea 2)',
+        description: null,
+        position: 80,
+        score: 900,
+        isFeatured: false,
+        url: 'https://civitai.com/leaderboard/krea2#80',
+      },
+    ]);
+
+    assert.deepEqual(profile.leaderboardRanksByDomain?.['civitai.red'], [
+      {
+        leaderboardId: 'overall_nsfw',
+        title: 'Creators (mature)',
+        description: 'Mature creators',
+        position: 41,
+        score: 2400,
+        isFeatured: false,
+        url: 'https://civitai.red/leaderboard/overall_nsfw#41',
+      },
+      {
+        leaderboardId: 'new_creators-red',
+        title: 'New Creators',
+        description: 'Red new creators',
+        position: 88,
+        score: 1100,
+        isFeatured: true,
+        url: 'https://civitai.red/leaderboard/new_creators-red#88',
       },
     ]);
   });

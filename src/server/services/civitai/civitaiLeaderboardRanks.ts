@@ -1,4 +1,4 @@
-import type { CivitaiLeaderboardRank } from '../../../shared/apiTypes.ts';
+import type { CivitaiDomain, CivitaiLeaderboardRank } from '../../../shared/apiTypes.ts';
 
 interface LeaderboardMeta {
   title: string;
@@ -32,6 +32,16 @@ export function formatLeaderboardSlug(slug: string): string {
     .join(' ');
 }
 
+/** Builds a deep-linked Civitai leaderboard URL anchored directly to the user's rank row. */
+export function buildLeaderboardRankUrl(
+  domain: CivitaiDomain,
+  leaderboardId: string,
+  position: number
+): string {
+  const host: CivitaiDomain = domain === 'civitai.red' ? 'civitai.red' : 'civitai.com';
+  return `https://${host}/leaderboard/${encodeURIComponent(leaderboardId)}#${position}`;
+}
+
 async function fetchTrpcJson(
   url: string,
   headers: Record<string, string>,
@@ -56,26 +66,33 @@ export interface RawLeaderboardFetchResult {
   boardsById: Map<string, LeaderboardMeta>;
 }
 
+export interface DualDomainRawLeaderboardResult {
+  com: RawLeaderboardFetchResult;
+  red: RawLeaderboardFetchResult;
+}
+
 /**
  * Fetches all public Civitai leaderboard positions for a user alongside the board metadata
- * catalog (titles/descriptions) using the authenticated Civitai API headers.
+ * catalog (titles/descriptions) for a specific Civitai domain (`civitai.com` or `civitai.red`).
  */
 export async function fetchRawCivitaiLeaderboardData(params: {
   userId: number;
   headers: Record<string, string>;
   fetchFn: typeof fetch;
+  domain?: CivitaiDomain;
 }): Promise<RawLeaderboardFetchResult> {
+  const host: CivitaiDomain = params.domain === 'civitai.red' ? 'civitai.red' : 'civitai.com';
   const positionsInput = encodeURIComponent(JSON.stringify({ json: { userId: params.userId } }));
   const boardsInput = encodeURIComponent(JSON.stringify({ json: {} }));
 
   const [positionsRaw, boardsRaw] = await Promise.all([
     fetchTrpcJson(
-      `https://civitai.com/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
+      `https://${host}/api/trpc/leaderboard.getLeaderboardPositions?input=${positionsInput}`,
       params.headers,
       params.fetchFn
     ),
     fetchTrpcJson(
-      `https://civitai.com/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
+      `https://${host}/api/trpc/leaderboard.getLeaderboards?input=${boardsInput}`,
       params.headers,
       params.fetchFn
     ),
@@ -103,14 +120,38 @@ export async function fetchRawCivitaiLeaderboardData(params: {
 }
 
 /**
- * Normalizes, enriches, deduplicates, and sorts a user's exposed Civitai leaderboard ranks,
- * ensuring the profile's featured rank is always preserved even if the positions query failed.
+ * Fetches leaderboard positions and catalogs from both `civitai.com` and `civitai.red` in parallel
+ * so users can instantly switch between domains without triggering additional network requests.
+ */
+export async function fetchRawCivitaiLeaderboardDataBothDomains(params: {
+  userId: number;
+  headers: Record<string, string>;
+  fetchFn: typeof fetch;
+}): Promise<DualDomainRawLeaderboardResult> {
+  const [com, red] = await Promise.all([
+    fetchRawCivitaiLeaderboardData({ ...params, domain: 'civitai.com' }),
+    fetchRawCivitaiLeaderboardData({ ...params, domain: 'civitai.red' }),
+  ]);
+  return { com, red };
+}
+
+/** Matches a leaderboard slug against the profile's featured board (accounting for `-red` variants). */
+function matchesFeaturedLeaderboard(key: string, featuredKey: string | null): boolean {
+  if (!featuredKey) return false;
+  return key === featuredKey || key === `${featuredKey}-red`;
+}
+
+/**
+ * Normalizes, enriches, deduplicates, and sorts a user's exposed Civitai leaderboard ranks
+ * for a given domain, deep-linking every entry directly to `#<position>`.
  */
 export function buildCivitaiLeaderboardRanks(params: {
   raw?: RawLeaderboardFetchResult | null;
+  domain?: CivitaiDomain;
   featuredLeaderboardId?: string | null;
   featuredLeaderboardPosition?: number | null;
 }): CivitaiLeaderboardRank[] {
+  const domain: CivitaiDomain = params.domain === 'civitai.red' ? 'civitai.red' : 'civitai.com';
   const boardsById = params.raw?.boardsById ?? new Map<string, LeaderboardMeta>();
   const featuredKey = params.featuredLeaderboardId?.trim().toLowerCase() || null;
   const byId = new Map<string, CivitaiLeaderboardRank>();
@@ -131,19 +172,20 @@ export function buildCivitaiLeaderboardRanks(params: {
       description: meta?.description ?? null,
       position,
       score: toFiniteNumberOrNull(row?.score),
-      isFeatured: Boolean(featuredKey && key === featuredKey),
-      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`,
+      isFeatured: matchesFeaturedLeaderboard(key, featuredKey),
+      url: buildLeaderboardRankUrl(domain, leaderboardId, position),
     });
   }
 
-  // Fallback: ensure the featured profile rank appears even if leaderboard.getLeaderboardPositions failed
+  // Fallback: preserve featured profile rank if leaderboard.getLeaderboardPositions failed
   if (
     featuredKey &&
     params.featuredLeaderboardId &&
     params.featuredLeaderboardPosition !== null &&
     params.featuredLeaderboardPosition !== undefined &&
     params.featuredLeaderboardPosition > 0 &&
-    !byId.has(featuredKey)
+    !byId.has(featuredKey) &&
+    !byId.has(`${featuredKey}-red`)
   ) {
     const leaderboardId = params.featuredLeaderboardId.trim();
     const meta = boardsById.get(featuredKey);
@@ -154,7 +196,7 @@ export function buildCivitaiLeaderboardRanks(params: {
       position: params.featuredLeaderboardPosition,
       score: null,
       isFeatured: true,
-      url: `https://civitai.com/leaderboard/${encodeURIComponent(leaderboardId)}`,
+      url: buildLeaderboardRankUrl(domain, leaderboardId, params.featuredLeaderboardPosition),
     });
   }
 

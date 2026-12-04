@@ -542,6 +542,10 @@ export interface CivitaiUserProfileResponse {
   nameplate: { name: string | null; color: string | null } | null;
   badges: CivitaiUserProfileBadge[];
   leaderboardRanks: CivitaiLeaderboardRank[];
+  leaderboardRanksByDomain?: {
+    'civitai.com': CivitaiLeaderboardRank[];
+    'civitai.red': CivitaiLeaderboardRank[];
+  };
   links: CivitaiUserProfileLink[];
   stats: CivitaiUserProfileStats;
   profileUrl: string | null;

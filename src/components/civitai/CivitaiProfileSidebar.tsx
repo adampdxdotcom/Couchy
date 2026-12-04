@@ -11,11 +11,58 @@ import {
   Trophy,
   User,
 } from 'lucide-react';
-import type { CivitaiUserProfileResponse } from '../../shared/apiTypes.ts';
+import type { CivitaiDomain, CivitaiLeaderboardRank, CivitaiUserProfileResponse } from '../../shared/apiTypes.ts';
 import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiSidebarReleaseCalendar } from './CivitaiSidebarReleaseCalendar.tsx';
 
 const COLLAPSED_LIST_LIMIT = 5;
+const RED_DOMAIN_STORAGE_KEY = 'couchy.civitai.useRedDomain';
+
+/** Reads the persisted Civitai Red toggle preference (defaults to ON / civitai.red). */
+function readInitialRedDomainPref(): boolean {
+  try {
+    const saved = window.localStorage.getItem(RED_DOMAIN_STORAGE_KEY);
+    if (saved === 'false') return false;
+    if (saved === 'true') return true;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return true;
+}
+
+/** Rewrites civitai.com / civitai.red hostnames to the active domain without touching other hosts. */
+function toCivitaiDomainUrl(url: string, domain: CivitaiDomain): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'civitai.com' || host === 'www.civitai.com' || host === 'civitai.red' || host === 'www.civitai.red') {
+      parsed.hostname = domain;
+      return parsed.toString();
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+/** Resolves the leaderboard list for the active domain, falling back to .com if .red returned empty. */
+function resolveDomainLeaderboardRanks(
+  profile: CivitaiUserProfileResponse | null,
+  activeDomain: CivitaiDomain
+): { ranks: CivitaiLeaderboardRank[]; isRedFallbackToCom: boolean } {
+  if (!profile) return { ranks: [], isRedFallbackToCom: false };
+  const byDomain = profile.leaderboardRanksByDomain;
+  if (!byDomain) {
+    return { ranks: profile.leaderboardRanks ?? [], isRedFallbackToCom: false };
+  }
+  const comRanks = byDomain['civitai.com'] ?? profile.leaderboardRanks ?? [];
+  const redRanks = byDomain['civitai.red'] ?? [];
+  if (activeDomain === 'civitai.red') {
+    if (redRanks.length > 0) return { ranks: redRanks, isRedFallbackToCom: false };
+    return { ranks: comRanks, isRedFallbackToCom: comRanks.length > 0 };
+  }
+  return { ranks: comRanks, isRedFallbackToCom: false };
+}
 
 interface CivitaiProfileSidebarProps {
   profile: CivitaiUserProfileResponse | null;
@@ -72,6 +119,33 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
 }) => {
   const [badgesExpanded, setBadgesExpanded] = useState(false);
   const [ranksExpanded, setRanksExpanded] = useState(false);
+  const [useRedDomain, setUseRedDomain] = useState<boolean>(readInitialRedDomainPref);
+
+  const activeDomain: CivitaiDomain = useRedDomain ? 'civitai.red' : 'civitai.com';
+  const handleToggleRedDomain = () => {
+    setUseRedDomain((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RED_DOMAIN_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  };
+
+  const { ranks, isRedFallbackToCom } = resolveDomainLeaderboardRanks(profile, activeDomain);
+  const visibleRanks = ranksExpanded ? ranks : ranks.slice(0, COLLAPSED_LIST_LIMIT);
+  const hiddenRankCount = Math.max(0, ranks.length - COLLAPSED_LIST_LIMIT);
+
+  // Sync Creator Totals featured rank with the active domain's leaderboard placement when available
+  const featuredDomainRank = profile?.stats.leaderboardId
+    ? ranks.find((r) => r.isFeatured) ?? null
+    : null;
+  const activeFeaturedLeaderboardId =
+    featuredDomainRank?.leaderboardId ?? profile?.stats.leaderboardId ?? null;
+  const activeFeaturedLeaderboardPosition =
+    featuredDomainRank?.position ?? profile?.stats.leaderboardPosition ?? null;
 
   const statItems = profile
     ? [
@@ -83,8 +157,8 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
         { label: 'Generations', value: profile.stats.generationCount },
         { label: 'Buzz Tipped', value: profile.stats.tippedAmountCount },
         {
-          label: profile.stats.leaderboardId ? `Rank (${profile.stats.leaderboardId})` : 'Rank',
-          value: profile.stats.leaderboardPosition,
+          label: activeFeaturedLeaderboardId ? `Rank (${activeFeaturedLeaderboardId})` : 'Rank',
+          value: activeFeaturedLeaderboardPosition,
           prefix: '#',
         },
       ].filter((item): item is { label: string; value: number; prefix?: string } => item.value !== null)
@@ -94,13 +168,14 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   const displayName = profile?.username || 'Civitai Account';
   const initials = displayName.slice(0, 2).toUpperCase();
 
+  const profileHref = profile?.profileUrl ? toCivitaiDomainUrl(profile.profileUrl, activeDomain) : null;
+  const accountHref = profile?.accountSettingsUrl
+    ? toCivitaiDomainUrl(profile.accountSettingsUrl, activeDomain)
+    : null;
+
   const badges = profile?.badges ?? [];
   const visibleBadges = badgesExpanded ? badges : badges.slice(0, COLLAPSED_LIST_LIMIT);
   const hiddenBadgeCount = Math.max(0, badges.length - COLLAPSED_LIST_LIMIT);
-
-  const ranks = profile?.leaderboardRanks ?? [];
-  const visibleRanks = ranksExpanded ? ranks : ranks.slice(0, COLLAPSED_LIST_LIMIT);
-  const hiddenRankCount = Math.max(0, ranks.length - COLLAPSED_LIST_LIMIT);
 
   return (
     <aside className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden text-xs">
@@ -158,12 +233,48 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
               )}
 
               <div className="min-w-0 flex-1 space-y-0.5">
-                <h2
-                  className="text-sm font-display font-semibold text-zinc-100 truncate"
-                  style={profile.nameplate?.color ? { color: profile.nameplate.color } : undefined}
-                >
-                  {displayName}
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2
+                    className="text-sm font-display font-semibold text-zinc-100 truncate"
+                    style={profile.nameplate?.color ? { color: profile.nameplate.color } : undefined}
+                  >
+                    {displayName}
+                  </h2>
+                  {/* Compact Red domain switch controlling Profile, Account, and Leaderboard links */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useRedDomain}
+                    onClick={handleToggleRedDomain}
+                    title={
+                      useRedDomain
+                        ? 'Using civitai.red for profile, account, and leaderboard links (click for civitai.com)'
+                        : 'Using civitai.com for profile, account, and leaderboard links (click for civitai.red)'
+                    }
+                    className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer group focus:outline-none"
+                  >
+                    <span
+                      className={`text-[10px] font-medium transition-colors ${
+                        useRedDomain ? 'text-rose-300' : 'text-zinc-500 group-hover:text-zinc-300'
+                      }`}
+                    >
+                      Red
+                    </span>
+                    <span
+                      className={`relative inline-flex h-4 w-7 items-center rounded-full border transition-colors ${
+                        useRedDomain
+                          ? 'bg-rose-600/90 border-rose-500/80'
+                          : 'bg-zinc-800 border-zinc-700 group-hover:border-zinc-600'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-sm transition-transform ${
+                          useRedDomain ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
                 {/* Clean unboxed metadata line */}
                 <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   {profile.userId !== null && (
@@ -229,11 +340,12 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                 <span>{isRefreshing ? 'Syncing…' : 'Refresh'}</span>
               </button>
 
-              {profile.profileUrl && (
+              {profileHref && (
                 <a
-                  href={profile.profileUrl}
+                  href={profileHref}
                   target="_blank"
                   rel="noopener noreferrer"
+                  title={`Open profile on ${activeDomain}`}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium whitespace-nowrap shrink-0"
                 >
                   <span>Profile</span>
@@ -241,15 +353,18 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                 </a>
               )}
 
-              <a
-                href={profile.accountSettingsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium whitespace-nowrap shrink-0"
-              >
-                <span>Account</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              {accountHref && (
+                <a
+                  href={accountHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Open account settings on ${activeDomain}`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium whitespace-nowrap shrink-0"
+                >
+                  <span>Account</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
           </div>
 
@@ -364,6 +479,14 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-zinc-400">
                   Leaderboard <span className="font-mono tabular-nums text-zinc-500">({ranks.length})</span>
+                  {isRedFallbackToCom && (
+                    <span
+                      className="ml-1.5 text-[10px] font-normal text-zinc-500"
+                      title="civitai.red leaderboard ranks were unavailable; showing civitai.com placements"
+                    >
+                      (.com fallback)
+                    </span>
+                  )}
                 </span>
                 {hiddenRankCount > 0 && (
                   <button

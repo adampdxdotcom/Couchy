@@ -5,8 +5,8 @@ import { CivitaiMcpClient } from './civitaiMcpClient.ts';
 import { readEligibleCharacterCivitaiStats } from './civitaiEligibleCharacterStats.ts';
 import {
   buildCivitaiLeaderboardRanks,
-  fetchRawCivitaiLeaderboardData,
-  type RawLeaderboardFetchResult,
+  fetchRawCivitaiLeaderboardDataBothDomains,
+  type DualDomainRawLeaderboardResult,
 } from './civitaiLeaderboardRanks.ts';
 import type {
   CivitaiUserProfileBadge,
@@ -292,6 +292,10 @@ export async function getCivitaiUserProfile(options?: {
       nameplate: null,
       badges: [],
       leaderboardRanks: [],
+      leaderboardRanksByDomain: {
+        'civitai.com': [],
+        'civitai.red': [],
+      },
       links: [],
       stats: {
         uploadCount: null,
@@ -363,10 +367,10 @@ export async function getCivitaiUserProfile(options?: {
   // Enrich with Civitai profile data (avatar, cover, bio, links, badges, stats) and leaderboard ranks in parallel
   let richProfile: any = null;
   let creatorObj: any = null;
-  let rawLeaderboardData: RawLeaderboardFetchResult | null = null;
+  let rawLeaderboardData: DualDomainRawLeaderboardResult | null = null;
   const leaderboardPromise =
     userId !== null
-      ? fetchRawCivitaiLeaderboardData({ userId, headers, fetchFn })
+      ? fetchRawCivitaiLeaderboardDataBothDomains({ userId, headers, fetchFn })
       : Promise.resolve(null);
 
   if (username) {
@@ -394,7 +398,7 @@ export async function getCivitaiUserProfile(options?: {
   const mergedProfile = richProfile || creatorObj || {};
   const resolvedUserId = userId ?? toFiniteNumberOrNull(mergedProfile?.id);
   if (!rawLeaderboardData && resolvedUserId !== null) {
-    rawLeaderboardData = await fetchRawCivitaiLeaderboardData({
+    rawLeaderboardData = await fetchRawCivitaiLeaderboardDataBothDomains({
       userId: resolvedUserId,
       headers,
       fetchFn,
@@ -450,11 +454,20 @@ export async function getCivitaiUserProfile(options?: {
         : null,
   };
 
-  const leaderboardRanks = buildCivitaiLeaderboardRanks({
-    raw: rawLeaderboardData,
+  const comLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.com,
+    domain: 'civitai.com',
     featuredLeaderboardId: stats.leaderboardId,
     featuredLeaderboardPosition: stats.leaderboardPosition,
   });
+  const redLeaderboardRanks = buildCivitaiLeaderboardRanks({
+    raw: rawLeaderboardData?.red,
+    domain: 'civitai.red',
+    featuredLeaderboardId: stats.leaderboardId,
+    // Do not fabricate a .com featured rank into .red if .red returned no positions
+    featuredLeaderboardPosition: null,
+  });
+  const leaderboardRanks = comLeaderboardRanks;
 
   const response: CivitaiUserProfileResponse = {
     hasCivitaiKey: true,
@@ -495,6 +508,10 @@ export async function getCivitaiUserProfile(options?: {
     nameplate,
     badges,
     leaderboardRanks,
+    leaderboardRanksByDomain: {
+      'civitai.com': comLeaderboardRanks,
+      'civitai.red': redLeaderboardRanks,
+    },
     links,
     stats,
     profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,
