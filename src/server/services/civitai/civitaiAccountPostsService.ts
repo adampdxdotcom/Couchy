@@ -41,6 +41,8 @@ interface RawFeedImage {
   url: string | null;
   createdAt: string | null;
   index: number | null;
+  baseModel: string | null;
+  modelVersionIds: number[];
   heartCount: number;
   likeCount: number;
   laughCount: number;
@@ -55,6 +57,8 @@ interface GroupedAccountPost {
   publishedUrl: string;
   thumbnailUrl: string | null;
   imageCount: number;
+  baseModel: string | null;
+  modelVersionIds: number[];
   reactionCount: number;
   heartCount: number;
   likeCount: number;
@@ -145,6 +149,20 @@ async function fetchCreatorImagesForDomain(
           continue;
         }
         const stats = item?.stats || {};
+        const rawVersionIds: unknown[] = Array.isArray(item?.modelVersionIds)
+          ? item.modelVersionIds
+          : [];
+        const modelVersionIds: number[] = Array.from(
+          new Set<number>(
+            rawVersionIds
+              .map((v) => Number(v))
+              .filter((v) => Number.isInteger(v) && v > 0)
+          )
+        );
+        const baseModel =
+          typeof item?.baseModel === 'string' && item.baseModel.trim()
+            ? item.baseModel.trim()
+            : null;
         collected.push({
           id,
           postId,
@@ -152,6 +170,8 @@ async function fetchCreatorImagesForDomain(
           url: toSafeHttpUrl(item?.url),
           createdAt: typeof item?.createdAt === 'string' ? item.createdAt : null,
           index: typeof item?.index === 'number' ? item.index : null,
+          baseModel,
+          modelVersionIds,
           heartCount: Math.max(0, Number(stats.heartCount || 0)),
           likeCount: Math.max(0, Number(stats.likeCount || 0)),
           laughCount: Math.max(0, Number(stats.laughCount || 0)),
@@ -186,10 +206,15 @@ function groupCreatorImagesByPost(
       byImageId.set(img.id, img);
       return;
     }
+    const mergedVersionIds = Array.from(
+      new Set([...existing.modelVersionIds, ...img.modelVersionIds])
+    );
     byImageId.set(img.id, {
       ...existing,
       url: existing.url || img.url,
       createdAt: existing.createdAt || img.createdAt,
+      baseModel: existing.baseModel || img.baseModel,
+      modelVersionIds: mergedVersionIds,
       heartCount: Math.max(existing.heartCount, img.heartCount),
       likeCount: Math.max(existing.likeCount, img.likeCount),
       laughCount: Math.max(existing.laughCount, img.laughCount),
@@ -225,6 +250,8 @@ function groupCreatorImagesByPost(
     let cryCount = 0;
     let restCommentCount = 0;
     let earliestCreatedAt: string | null = null;
+    let baseModel: string | null = null;
+    const versionIdSet = new Set<number>();
 
     const postImages: CivitaiPostImageStats[] = imgs.map((img, idx) => {
       heartCount += img.heartCount;
@@ -232,6 +259,8 @@ function groupCreatorImagesByPost(
       laughCount += img.laughCount;
       cryCount += img.cryCount;
       restCommentCount += img.commentCount;
+      if (!baseModel && img.baseModel) baseModel = img.baseModel;
+      img.modelVersionIds.forEach((vid) => versionIdSet.add(vid));
       if (img.createdAt && (!earliestCreatedAt || img.createdAt < earliestCreatedAt)) {
         earliestCreatedAt = img.createdAt;
       }
@@ -262,6 +291,8 @@ function groupCreatorImagesByPost(
       publishedUrl,
       thumbnailUrl: primary?.url ?? null,
       imageCount: imgs.length,
+      baseModel,
+      modelVersionIds: Array.from(versionIdSet).sort((a, b) => a - b),
       reactionCount: heartCount + likeCount + laughCount + cryCount,
       heartCount,
       likeCount,
@@ -400,11 +431,13 @@ export async function syncAccountCivitaiPosts(options?: {
        civitai_post_id, username, domain, primary_image_id, published_url, thumbnail_url,
        image_count, reaction_count, heart_count, like_count, laugh_count, cry_count,
        comment_count, seen_reaction_count, seen_comment_count, post_images_json,
+       model_version_ids_json, base_model,
        comments_json, post_created_at, stats_synced_at, comments_synced_at
      ) VALUES (
        ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?,
+       ?, ?,
        ?, ?, datetime('now'), CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END
      )`
   );
@@ -425,6 +458,8 @@ export async function syncAccountCivitaiPosts(options?: {
          seen_reaction_count = MIN(seen_reaction_count, ?),
          seen_comment_count = MIN(seen_comment_count, ?),
          post_images_json = ?,
+         model_version_ids_json = CASE WHEN ? != '[]' THEN ? ELSE COALESCE(model_version_ids_json, '[]') END,
+         base_model = COALESCE(?, base_model),
          comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
          comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
          post_created_at = COALESCE(?, post_created_at),
@@ -606,6 +641,7 @@ export async function syncAccountCivitaiPosts(options?: {
     }
 
     const postImagesJson = JSON.stringify(post.postImages);
+    const modelVersionIdsJson = JSON.stringify(post.modelVersionIds);
 
     if (!existing) {
       const postCreatedMs = parseSqliteUtcMs(post.postCreatedAt);
@@ -634,6 +670,8 @@ export async function syncAccountCivitaiPosts(options?: {
         initialSeenReactions,
         initialSeenComments,
         postImagesJson,
+        modelVersionIdsJson,
+        post.baseModel,
         commentsJsonToSave,
         post.postCreatedAt,
         shouldUpdateComments ? 1 : 0
@@ -672,6 +710,9 @@ export async function syncAccountCivitaiPosts(options?: {
       post.reactionCount,
       nextCommentCount,
       postImagesJson,
+      modelVersionIdsJson,
+      modelVersionIdsJson,
+      post.baseModel,
       shouldUpdateComments ? 1 : 0,
       commentsJsonToSave,
       shouldUpdateComments ? 1 : 0,

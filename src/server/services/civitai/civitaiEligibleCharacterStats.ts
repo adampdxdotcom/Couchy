@@ -6,6 +6,7 @@ interface LinkedLoraStatsRow {
   characterId: number;
   modelId: number;
   civitaiId: string | null;
+  civitaiVersionId: string | null;
   isOwnUpload: number;
   charLoraCategory: string | null;
   modelLoraCategory: string | null;
@@ -63,6 +64,7 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
          c.id AS characterId,
          m.id AS modelId,
          m.civitai_id AS civitaiId,
+         m.civitai_version_id AS civitaiVersionId,
          COALESCE(m.is_own_civitai_upload, 0) AS isOwnUpload,
          cl.lora_category AS charLoraCategory,
          m.lora_category AS modelLoraCategory,
@@ -83,6 +85,8 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
     else lorasByChar.set(charId, [row]);
   }
 
+  const versionIdsByChar = new Map<number, Set<string>>();
+
   for (const [charId, rows] of lorasByChar.entries()) {
     const entry = statsMap.get(charId);
     if (!entry) continue;
@@ -100,7 +104,11 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
 
     // Deduplicate by civitai_id so multiple versions of one Civitai model don't double-count
     const seenModelKeys = new Set<string>();
+    const charVersionIds = new Set<string>();
     for (const row of scopedRows) {
+      if (row.civitaiVersionId && String(row.civitaiVersionId).trim()) {
+        charVersionIds.add(String(row.civitaiVersionId).trim());
+      }
       const parsed = parseCivitaiStatsJson(row.civitaiStatsJson);
       if (!parsed) continue;
       const key =
@@ -113,6 +121,9 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
       entry.modelDownloadCount += parsed.downloadCount;
       entry.modelThumbsUpCount += parsed.thumbsUpCount;
       entry.modelThumbsDownCount += parsed.thumbsDownCount;
+    }
+    if (charVersionIds.size > 0) {
+      versionIdsByChar.set(charId, charVersionIds);
     }
   }
 
@@ -162,6 +173,52 @@ export function readEligibleCharacterCivitaiStats(): CivitaiEligibleCharacterCar
       entry.photoCommentCount += Math.max(0, Number(row.commentCount || 0));
     } else {
       entry.draftPostCount += 1;
+    }
+  }
+
+  // 3. Also include account-wide Civitai posts (e.g. Model Upload showcase posts) tagged with the character's LoRA version IDs
+  if (versionIdsByChar.size > 0) {
+    const accountPostRows = db
+      .prepare(
+        `SELECT civitai_post_id, model_version_ids_json,
+                COALESCE(reaction_count, 0) AS reaction_count,
+                COALESCE(comment_count, 0) AS comment_count
+         FROM civitai_account_posts
+         WHERE model_version_ids_json IS NOT NULL`
+      )
+      .all() as Array<{
+      civitai_post_id: number;
+      model_version_ids_json: string;
+      reaction_count: number;
+      comment_count: number;
+    }>;
+
+    for (const acct of accountPostRows) {
+      let versionIds: string[] = [];
+      try {
+        const arr = JSON.parse(acct.model_version_ids_json);
+        if (Array.isArray(arr)) versionIds = arr.map((v) => String(v)).filter(Boolean);
+      } catch {
+        continue;
+      }
+      if (versionIds.length === 0) continue;
+
+      const postKey = `post:${Number(acct.civitai_post_id)}`;
+      for (const [charId, charVerSet] of versionIdsByChar.entries()) {
+        if (!versionIds.some((vid) => charVerSet.has(vid))) continue;
+        const entry = statsMap.get(charId);
+        if (!entry) continue;
+        let seen = seenPostsByChar.get(charId);
+        if (!seen) {
+          seen = new Set<string>();
+          seenPostsByChar.set(charId, seen);
+        }
+        if (seen.has(postKey)) continue;
+        seen.add(postKey);
+        entry.publishedPostCount += 1;
+        entry.photoReactionCount += Math.max(0, Number(acct.reaction_count || 0));
+        entry.photoCommentCount += Math.max(0, Number(acct.comment_count || 0));
+      }
     }
   }
 

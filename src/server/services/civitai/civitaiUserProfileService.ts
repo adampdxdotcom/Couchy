@@ -233,11 +233,20 @@ function readCouchyCivitaiSummary(): CivitaiUserProfileResponse['couchySummary']
   const draftRow = db
     .prepare(
       `SELECT
-         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount,
-         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS publishedCount
+         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount
        FROM image_civitai_drafts`
     )
-    .get() as { draftCount?: number; publishedCount?: number } | undefined;
+    .get() as { draftCount?: number } | undefined;
+
+  const publishedPostsRow = db
+    .prepare(
+      `SELECT COUNT(*) AS publishedCount FROM (
+         SELECT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'
+         UNION
+         SELECT civitai_post_id FROM civitai_account_posts
+       )`
+    )
+    .get() as { publishedCount?: number } | undefined;
 
   const modelRow = db
     .prepare(
@@ -249,7 +258,7 @@ function readCouchyCivitaiSummary(): CivitaiUserProfileResponse['couchySummary']
     eligibleCharacterCount: Number(charRow?.eligibleCount || 0),
     totalCharacterCount: Number(charRow?.totalCount || 0),
     sharedDraftCount: Number(draftRow?.draftCount || 0),
-    publishedPostCount: Number(draftRow?.publishedCount || 0),
+    publishedPostCount: Number(publishedPostsRow?.publishedCount || 0),
     ownUploadedModelsCount: Number(modelRow?.ownCount || 0),
   };
 }

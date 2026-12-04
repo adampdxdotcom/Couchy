@@ -1177,6 +1177,23 @@ var init_migrationsV37 = __esm({
   }
 });
 
+// src/server/db/migrationsV38.ts
+var migrationsV38;
+var init_migrationsV38 = __esm({
+  "src/server/db/migrationsV38.ts"() {
+    migrationsV38 = [
+      {
+        version: 38,
+        name: "civitai_account_posts_model_versions",
+        sql: `
+      ALTER TABLE civitai_account_posts ADD COLUMN model_version_ids_json TEXT;
+      ALTER TABLE civitai_account_posts ADD COLUMN base_model TEXT;
+    `
+      }
+    ];
+  }
+});
+
 // src/shared/agentPromptDefaults.ts
 var DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT;
 var init_agentPromptDefaults = __esm({
@@ -1948,6 +1965,7 @@ var init_db = __esm({
     init_migrationsV35();
     init_migrationsV36();
     init_migrationsV37();
+    init_migrationsV38();
     init_seedPromptsAndLlm();
     init_seedWorkflowsAndInstances();
     db = new Database(appConfig.databasePath);
@@ -1966,7 +1984,8 @@ var init_db = __esm({
       ...migrationsV34,
       ...migrationsV35,
       ...migrationsV36,
-      ...migrationsV37
+      ...migrationsV37,
+      ...migrationsV38
     ];
   }
 });
@@ -15622,6 +15641,33 @@ async function getCivitaiUploadedModelsPerformance(options) {
       WHERE d.status = 'published'
       ORDER BY d.id DESC
     `).all();
+  const accountPosts = db.prepare(`
+      SELECT
+        civitai_post_id,
+        model_version_ids_json,
+        COALESCE(reaction_count, 0) AS reaction_count,
+        COALESCE(comment_count, 0) AS comment_count
+      FROM civitai_account_posts
+      ORDER BY COALESCE(post_created_at, stats_synced_at) DESC
+    `).all();
+  const parsedAccountPosts = accountPosts.map((row) => {
+    let versionIds = [];
+    if (row.model_version_ids_json) {
+      try {
+        const arr = JSON.parse(row.model_version_ids_json);
+        if (Array.isArray(arr)) {
+          versionIds = arr.map((v) => String(v)).filter(Boolean);
+        }
+      } catch {
+      }
+    }
+    return {
+      postId: Number(row.civitai_post_id),
+      versionIds,
+      reactionCount: Math.max(0, Number(row.reaction_count || 0)),
+      commentCount: Math.max(0, Number(row.comment_count || 0))
+    };
+  });
   const confirmedCharImages = db.prepare(`
       SELECT ic.character_id, ic.image_id, COALESCE(ic.image_content_hash, i.content_hash) AS content_hash
       FROM image_characters ic
@@ -15670,6 +15716,14 @@ async function getCivitaiUploadedModelsPerformance(options) {
         seenPosts.add(postId);
         photoReactionCount += Math.max(0, Number(post.reaction_count || 0));
         photoCommentCount += Math.max(0, Number(post.comment_count || 0));
+      }
+    }
+    for (const acctPost of parsedAccountPosts) {
+      if (!acctPost.postId || seenPosts.has(acctPost.postId)) continue;
+      if (acctPost.versionIds.some((vid) => versionIdSet.has(vid))) {
+        seenPosts.add(acctPost.postId);
+        photoReactionCount += acctPost.reactionCount;
+        photoCommentCount += acctPost.commentCount;
       }
     }
     return {
@@ -15889,6 +15943,7 @@ function readEligibleCharacterCivitaiStats() {
          c.id AS characterId,
          m.id AS modelId,
          m.civitai_id AS civitaiId,
+         m.civitai_version_id AS civitaiVersionId,
          COALESCE(m.is_own_civitai_upload, 0) AS isOwnUpload,
          cl.lora_category AS charLoraCategory,
          m.lora_category AS modelLoraCategory,
@@ -15906,6 +15961,7 @@ function readEligibleCharacterCivitaiStats() {
     if (list) list.push(row);
     else lorasByChar.set(charId, [row]);
   }
+  const versionIdsByChar = /* @__PURE__ */ new Map();
   for (const [charId, rows] of lorasByChar.entries()) {
     const entry = statsMap.get(charId);
     if (!entry) continue;
@@ -15916,7 +15972,11 @@ function readEligibleCharacterCivitaiStats() {
       return cat === "character";
     });
     const seenModelKeys = /* @__PURE__ */ new Set();
+    const charVersionIds = /* @__PURE__ */ new Set();
     for (const row of scopedRows) {
+      if (row.civitaiVersionId && String(row.civitaiVersionId).trim()) {
+        charVersionIds.add(String(row.civitaiVersionId).trim());
+      }
       const parsed = parseCivitaiStatsJson(row.civitaiStatsJson);
       if (!parsed) continue;
       const key = row.civitaiId && String(row.civitaiId).trim() ? `civitai:${String(row.civitaiId).trim()}` : `model:${row.modelId}`;
@@ -15925,6 +15985,9 @@ function readEligibleCharacterCivitaiStats() {
       entry.modelDownloadCount += parsed.downloadCount;
       entry.modelThumbsUpCount += parsed.thumbsUpCount;
       entry.modelThumbsDownCount += parsed.thumbsDownCount;
+    }
+    if (charVersionIds.size > 0) {
+      versionIdsByChar.set(charId, charVersionIds);
     }
   }
   const draftRows = db.prepare(
@@ -15963,6 +16026,41 @@ function readEligibleCharacterCivitaiStats() {
       entry.photoCommentCount += Math.max(0, Number(row.commentCount || 0));
     } else {
       entry.draftPostCount += 1;
+    }
+  }
+  if (versionIdsByChar.size > 0) {
+    const accountPostRows = db.prepare(
+      `SELECT civitai_post_id, model_version_ids_json,
+                COALESCE(reaction_count, 0) AS reaction_count,
+                COALESCE(comment_count, 0) AS comment_count
+         FROM civitai_account_posts
+         WHERE model_version_ids_json IS NOT NULL`
+    ).all();
+    for (const acct of accountPostRows) {
+      let versionIds = [];
+      try {
+        const arr = JSON.parse(acct.model_version_ids_json);
+        if (Array.isArray(arr)) versionIds = arr.map((v) => String(v)).filter(Boolean);
+      } catch {
+        continue;
+      }
+      if (versionIds.length === 0) continue;
+      const postKey = `post:${Number(acct.civitai_post_id)}`;
+      for (const [charId, charVerSet] of versionIdsByChar.entries()) {
+        if (!versionIds.some((vid) => charVerSet.has(vid))) continue;
+        const entry = statsMap.get(charId);
+        if (!entry) continue;
+        let seen = seenPostsByChar.get(charId);
+        if (!seen) {
+          seen = /* @__PURE__ */ new Set();
+          seenPostsByChar.set(charId, seen);
+        }
+        if (seen.has(postKey)) continue;
+        seen.add(postKey);
+        entry.publishedPostCount += 1;
+        entry.photoReactionCount += Math.max(0, Number(acct.reaction_count || 0));
+        entry.photoCommentCount += Math.max(0, Number(acct.comment_count || 0));
+      }
     }
   }
   return Array.from(statsMap.values()).sort((a, b) => {
@@ -16247,9 +16345,15 @@ function readCouchyCivitaiSummary() {
   ).get();
   const draftRow = db.prepare(
     `SELECT
-         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount,
-         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS publishedCount
+         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount
        FROM image_civitai_drafts`
+  ).get();
+  const publishedPostsRow = db.prepare(
+    `SELECT COUNT(*) AS publishedCount FROM (
+         SELECT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'
+         UNION
+         SELECT civitai_post_id FROM civitai_account_posts
+       )`
   ).get();
   const modelRow = db.prepare(
     `SELECT COUNT(*) AS ownCount FROM models WHERE COALESCE(is_own_civitai_upload, 0) = 1`
@@ -16258,7 +16362,7 @@ function readCouchyCivitaiSummary() {
     eligibleCharacterCount: Number(charRow?.eligibleCount || 0),
     totalCharacterCount: Number(charRow?.totalCount || 0),
     sharedDraftCount: Number(draftRow?.draftCount || 0),
-    publishedPostCount: Number(draftRow?.publishedCount || 0),
+    publishedPostCount: Number(publishedPostsRow?.publishedCount || 0),
     ownUploadedModelsCount: Number(modelRow?.ownCount || 0)
   };
 }
@@ -16623,6 +16727,13 @@ async function fetchCreatorImagesForDomain(username, domain, fetchFn, maxPages =
           continue;
         }
         const stats = item?.stats || {};
+        const rawVersionIds = Array.isArray(item?.modelVersionIds) ? item.modelVersionIds : [];
+        const modelVersionIds = Array.from(
+          new Set(
+            rawVersionIds.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)
+          )
+        );
+        const baseModel = typeof item?.baseModel === "string" && item.baseModel.trim() ? item.baseModel.trim() : null;
         collected.push({
           id,
           postId,
@@ -16630,6 +16741,8 @@ async function fetchCreatorImagesForDomain(username, domain, fetchFn, maxPages =
           url: toSafeHttpUrl2(item?.url),
           createdAt: typeof item?.createdAt === "string" ? item.createdAt : null,
           index: typeof item?.index === "number" ? item.index : null,
+          baseModel,
+          modelVersionIds,
           heartCount: Math.max(0, Number(stats.heartCount || 0)),
           likeCount: Math.max(0, Number(stats.likeCount || 0)),
           laughCount: Math.max(0, Number(stats.laughCount || 0)),
@@ -16656,10 +16769,15 @@ function groupCreatorImagesByPost(comItems, redItems) {
       byImageId.set(img.id, img);
       return;
     }
+    const mergedVersionIds = Array.from(
+      /* @__PURE__ */ new Set([...existing.modelVersionIds, ...img.modelVersionIds])
+    );
     byImageId.set(img.id, {
       ...existing,
       url: existing.url || img.url,
       createdAt: existing.createdAt || img.createdAt,
+      baseModel: existing.baseModel || img.baseModel,
+      modelVersionIds: mergedVersionIds,
       heartCount: Math.max(existing.heartCount, img.heartCount),
       likeCount: Math.max(existing.likeCount, img.likeCount),
       laughCount: Math.max(existing.laughCount, img.laughCount),
@@ -16688,12 +16806,16 @@ function groupCreatorImagesByPost(comItems, redItems) {
     let cryCount = 0;
     let restCommentCount = 0;
     let earliestCreatedAt = null;
+    let baseModel = null;
+    const versionIdSet = /* @__PURE__ */ new Set();
     const postImages = imgs.map((img, idx) => {
       heartCount += img.heartCount;
       likeCount += img.likeCount;
       laughCount += img.laughCount;
       cryCount += img.cryCount;
       restCommentCount += img.commentCount;
+      if (!baseModel && img.baseModel) baseModel = img.baseModel;
+      img.modelVersionIds.forEach((vid) => versionIdSet.add(vid));
       if (img.createdAt && (!earliestCreatedAt || img.createdAt < earliestCreatedAt)) {
         earliestCreatedAt = img.createdAt;
       }
@@ -16719,6 +16841,8 @@ function groupCreatorImagesByPost(comItems, redItems) {
       publishedUrl,
       thumbnailUrl: primary?.url ?? null,
       imageCount: imgs.length,
+      baseModel,
+      modelVersionIds: Array.from(versionIdSet).sort((a, b) => a - b),
       reactionCount: heartCount + likeCount + laughCount + cryCount,
       heartCount,
       likeCount,
@@ -16825,11 +16949,13 @@ async function syncAccountCivitaiPosts(options) {
        civitai_post_id, username, domain, primary_image_id, published_url, thumbnail_url,
        image_count, reaction_count, heart_count, like_count, laugh_count, cry_count,
        comment_count, seen_reaction_count, seen_comment_count, post_images_json,
+       model_version_ids_json, base_model,
        comments_json, post_created_at, stats_synced_at, comments_synced_at
      ) VALUES (
        ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?, ?, ?,
        ?, ?, ?, ?,
+       ?, ?,
        ?, ?, datetime('now'), CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END
      )`
   );
@@ -16849,6 +16975,8 @@ async function syncAccountCivitaiPosts(options) {
          seen_reaction_count = MIN(seen_reaction_count, ?),
          seen_comment_count = MIN(seen_comment_count, ?),
          post_images_json = ?,
+         model_version_ids_json = CASE WHEN ? != '[]' THEN ? ELSE COALESCE(model_version_ids_json, '[]') END,
+         base_model = COALESCE(?, base_model),
          comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
          comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
          post_created_at = COALESCE(?, post_created_at),
@@ -16981,6 +17109,7 @@ async function syncAccountCivitaiPosts(options) {
       }
     }
     const postImagesJson = JSON.stringify(post.postImages);
+    const modelVersionIdsJson = JSON.stringify(post.modelVersionIds);
     if (!existing) {
       const postCreatedMs = parseSqliteUtcMs2(post.postCreatedAt);
       const isFreshPostAfterBaseline = hadExistingBaseline && !isTrackedLocally && (postCreatedMs === 0 || nowMs - postCreatedMs <= NEW_POST_ALERT_WINDOW_MS);
@@ -17003,6 +17132,8 @@ async function syncAccountCivitaiPosts(options) {
         initialSeenReactions,
         initialSeenComments,
         postImagesJson,
+        modelVersionIdsJson,
+        post.baseModel,
         commentsJsonToSave,
         post.postCreatedAt,
         shouldUpdateComments ? 1 : 0
@@ -17032,6 +17163,9 @@ async function syncAccountCivitaiPosts(options) {
       post.reactionCount,
       nextCommentCount,
       postImagesJson,
+      modelVersionIdsJson,
+      modelVersionIdsJson,
+      post.baseModel,
       shouldUpdateComments ? 1 : 0,
       commentsJsonToSave,
       shouldUpdateComments ? 1 : 0,

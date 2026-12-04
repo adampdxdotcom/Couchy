@@ -222,6 +222,44 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
     comment_count: number;
   }>;
 
+  // Account-wide Civitai posts (captures initial Model Upload showcase posts & direct uploads via modelVersionIds)
+  const accountPosts = db
+    .prepare(`
+      SELECT
+        civitai_post_id,
+        model_version_ids_json,
+        COALESCE(reaction_count, 0) AS reaction_count,
+        COALESCE(comment_count, 0) AS comment_count
+      FROM civitai_account_posts
+      ORDER BY COALESCE(post_created_at, stats_synced_at) DESC
+    `)
+    .all() as Array<{
+    civitai_post_id: number;
+    model_version_ids_json: string | null;
+    reaction_count: number;
+    comment_count: number;
+  }>;
+
+  const parsedAccountPosts = accountPosts.map((row) => {
+    let versionIds: string[] = [];
+    if (row.model_version_ids_json) {
+      try {
+        const arr = JSON.parse(row.model_version_ids_json);
+        if (Array.isArray(arr)) {
+          versionIds = arr.map((v) => String(v)).filter(Boolean);
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    }
+    return {
+      postId: Number(row.civitai_post_id),
+      versionIds,
+      reactionCount: Math.max(0, Number(row.reaction_count || 0)),
+      commentCount: Math.max(0, Number(row.comment_count || 0)),
+    };
+  });
+
   const confirmedCharImages = db
     .prepare(`
       SELECT ic.character_id, ic.image_id, COALESCE(ic.image_content_hash, i.content_hash) AS content_hash
@@ -284,6 +322,16 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
         seenPosts.add(postId);
         photoReactionCount += Math.max(0, Number(post.reaction_count || 0));
         photoCommentCount += Math.max(0, Number(post.comment_count || 0));
+      }
+    }
+
+    // Also include account-wide Civitai posts tagged with any of this model's version IDs (e.g. initial showcase posts)
+    for (const acctPost of parsedAccountPosts) {
+      if (!acctPost.postId || seenPosts.has(acctPost.postId)) continue;
+      if (acctPost.versionIds.some((vid) => versionIdSet.has(vid))) {
+        seenPosts.add(acctPost.postId);
+        photoReactionCount += acctPost.reactionCount;
+        photoCommentCount += acctPost.commentCount;
       }
     }
 

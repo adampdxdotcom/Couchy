@@ -14,6 +14,8 @@ let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/
 let CivitaiMcpClient: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiMcpClient;
 let syncDailyCivitaiProfileIfDue: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').syncDailyCivitaiProfileIfDue;
 let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
+let getCivitaiUploadedModelsPerformance: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts').getCivitaiUploadedModelsPerformance;
+let readEligibleCharacterCivitaiStats: typeof import('../src/server/services/civitai/civitaiEligibleCharacterStats.ts').readEligibleCharacterCivitaiStats;
 
 function insertTestImage(filename: string, hash: string): number {
   const res = ctx.db
@@ -41,6 +43,12 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     ({ CivitaiMcpClient } = await import('../src/server/services/civitai/civitaiMcpClient.ts'));
     ({ syncDailyCivitaiProfileIfDue, clearCivitaiUserProfileCache } = await import(
       '../src/server/services/civitai/civitaiUserProfileService.ts'
+    ));
+    ({ getCivitaiUploadedModelsPerformance } = await import(
+      '../src/server/services/civitai/civitaiModelPerformanceService.ts'
+    ));
+    ({ readEligibleCharacterCivitaiStats } = await import(
+      '../src/server/services/civitai/civitaiEligibleCharacterStats.ts'
     ));
   });
 
@@ -366,5 +374,119 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     assert.equal(r5.ran, true);
     assert.equal(r5.reason, 'daily_1745_pt');
     assert.equal(profileFetchCalls, 3);
+  });
+
+  it('links initial model showcase photo reactions via modelVersionIds into Model Stats and Character Stats', async () => {
+    // Seed an eligible character linked to Clara LoRA version 3493185
+    const charId = Number(
+      ctx.db
+        .prepare(`INSERT INTO characters (name, allow_civitai_share) VALUES ('Clara', 1)`)
+        .run().lastInsertRowid
+    );
+    const modelId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO models (name, filename, model_type, lora_category, civitai_id, civitai_version_id, is_own_civitai_upload)
+           VALUES ('Clara LoRA', 'clara.safetensors', 'lora', 'character', '3067604', '3493185', 1)`
+        )
+        .run().lastInsertRowid
+    );
+    ctx.db
+      .prepare(
+        `INSERT INTO character_loras (character_id, model_id, lora_name, lora_category)
+         VALUES (?, ?, 'clara.safetensors', 'character')`
+      )
+      .run(charId, modelId);
+
+    // Account feed returns Clara's initial showcase post #32735624 tagged with modelVersionIds [3493185]
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('api/v1/images') && url.includes('civitai.com')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 150483569,
+                postId: 32735624,
+                url: 'https://image.civitai.com/test/clara_1.jpeg',
+                createdAt: '2026-12-04T13:19:45.325Z',
+                index: 0,
+                baseModel: 'Flux.2 Klein',
+                modelVersionIds: [3112728, 3493185],
+                stats: { likeCount: 4, heartCount: 2, laughCount: 0, cryCount: 0, commentCount: 1 },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('api/v1/models') && url.includes('civitai.com')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 3067604,
+                name: 'Clara - Character LoRA for Krea2',
+                type: 'LORA',
+                stats: { downloadCount: 12, thumbsUpCount: 0, collectedCount: 0, commentCount: 0, tippedAmountCount: 0 },
+                modelVersions: [
+                  {
+                    id: 3493185,
+                    name: 'v1.0',
+                    baseModel: 'Flux.2 Klein',
+                    stats: { downloadCount: 12, thumbsUpCount: 0 },
+                    files: [{ name: 'clara.safetensors', hashes: {} }],
+                    images: [{ url: 'https://image.civitai.com/test/clara_1.jpeg' }],
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    };
+
+    await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      includeAccountPosts: true,
+      deps: {
+        fetchFn: mockFetch,
+        listCommentsFn: async () => [],
+        whoAmIFn: async () => ({ username: 'maxBedroom' }),
+      },
+    });
+
+    // Verify modelVersionIds & baseModel were persisted on civitai_account_posts
+    const savedAcct = ctx.db
+      .prepare(`SELECT model_version_ids_json, base_model FROM civitai_account_posts WHERE civitai_post_id = 32735624`)
+      .get() as { model_version_ids_json: string; base_model: string };
+    assert.deepEqual(JSON.parse(savedAcct.model_version_ids_json), [3112728, 3493185]);
+    assert.equal(savedAcct.base_model, 'Flux.2 Klein');
+
+    // Verify Model Stats picks up the 6 showcase photo reactions + 1 comment + 1 post
+    const perf = await getCivitaiUploadedModelsPerformance({
+      forceRefresh: true,
+      deps: {
+        apiKey: 'test-key',
+        fetchFn: mockFetch,
+        whoAmIFn: async () => ({ username: 'maxBedroom' }),
+        listCommentsFn: async () => [],
+      },
+    });
+    const claraPerf = perf.items.find((m) => m.civitaiId === '3067604');
+    assert.ok(claraPerf, 'Clara model performance item should be present');
+    assert.equal(claraPerf.stats.photoReactionCount, 6);
+    assert.equal(claraPerf.stats.photoCommentCount, 1);
+    assert.equal(claraPerf.stats.publishedPostCount, 1);
+
+    // Verify Eligible Character Stats picks up the same showcase reactions via version 3493185
+    const charStats = readEligibleCharacterCivitaiStats();
+    const claraChar = charStats.find((c) => c.characterId === charId);
+    assert.ok(claraChar);
+    assert.equal(claraChar.photoReactionCount, 6);
+    assert.equal(claraChar.photoCommentCount, 1);
+    assert.equal(claraChar.publishedPostCount, 1);
   });
 });
