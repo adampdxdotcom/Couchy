@@ -213,18 +213,21 @@ export const api = {
 
   getUnseenCivitaiActivity: () =>
     requestJson<{
-      items: Array<{
-        imageId: number;
-        reactionCount: number;
-        commentCount: number;
-        hasUnseenActivity: boolean;
-      }>;
+      items: import('../shared/apiTypes.ts').CivitaiUnseenActivityItem[];
     }>('/api/images/civitai-share/unseen'),
 
   markAllCivitaiShareSeen: () =>
     requestJson<{ ok: boolean; updatedCount: number }>('/api/images/civitai-share/seen-all', {
       method: 'POST',
     }),
+
+  markCivitaiAccountPostSeen: (postId: number) =>
+    requestJson<{ ok: boolean; updated: boolean }>(
+      `/api/images/civitai-share/account-posts/${encodeURIComponent(String(postId))}/seen`,
+      {
+        method: 'POST',
+      }
+    ),
 
   updateImageAnnotations: (
     id: number,

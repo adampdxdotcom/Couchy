@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.ts';
 import type {
+  CivitaiAccountPostAlertItem,
   CivitaiActivityAlertSummary,
   CivitaiUnseenActivityItem,
 } from '../shared/apiTypes.ts';
@@ -18,11 +19,17 @@ interface UseCivitaiNotificationsParams {
 
 const UNSEEN_POLL_INTERVAL_MS = 60_000;
 
+function getUnseenItemKey(item: CivitaiUnseenActivityItem): string {
+  if (item.imageId !== null && item.imageId !== undefined) {
+    return `img:${item.imageId}`;
+  }
+  return `post:${item.civitaiPostId ?? 0}`;
+}
+
 /**
- * Fetches compact unseen Civitai activity directly from `/api/images/civitai-share/unseen`
- * without scanning the full gallery image list, emits a toast on newly detected activity,
- * polls once per minute as a fallback to workspaceVersion updates, and handles opening or
- * dismissing the persistent header alert.
+ * Fetches compact unseen Civitai activity (both local shared images and account-wide Civitai posts),
+ * emits a toast on newly detected activity, polls once per minute as a fallback to workspaceVersion
+ * updates, and handles opening or dismissing the persistent header alert.
  */
 export function useCivitaiNotifications({
   refreshVersion,
@@ -35,7 +42,7 @@ export function useCivitaiNotifications({
 }: UseCivitaiNotificationsParams) {
   const [unseenItems, setUnseenItems] = useState<CivitaiUnseenActivityItem[]>([]);
   const baselineReadyRef = useRef(false);
-  const prevCountsRef = useRef<Map<number, { reactions: number; comments: number }>>(new Map());
+  const prevCountsRef = useRef<Map<string, { reactions: number; comments: number }>>(new Map());
   const inFlightRef = useRef(false);
 
   const checkUnseenActivity = useCallback(async () => {
@@ -46,16 +53,17 @@ export function useCivitaiNotifications({
       const items = res.items || [];
       setUnseenItems(items);
 
-      const nextMap = new Map<number, { reactions: number; comments: number }>();
+      const nextMap = new Map<string, { reactions: number; comments: number }>();
       let newlyDetectedPosts = 0;
 
       for (const item of items) {
+        const key = getUnseenItemKey(item);
         const reactions = Number(item.reactionCount || 0);
         const comments = Number(item.commentCount || 0);
-        nextMap.set(item.imageId, { reactions, comments });
+        nextMap.set(key, { reactions, comments });
 
         if (baselineReadyRef.current) {
-          const prev = prevCountsRef.current.get(item.imageId);
+          const prev = prevCountsRef.current.get(key);
           if (!prev || reactions > prev.reactions || comments > prev.comments) {
             newlyDetectedPosts += 1;
           }
@@ -65,8 +73,8 @@ export function useCivitaiNotifications({
       if (baselineReadyRef.current && newlyDetectedPosts > 0) {
         pushToast(
           newlyDetectedPosts === 1
-            ? 'New Civitai activity on a shared post'
-            : `New Civitai activity on ${newlyDetectedPosts} shared posts`,
+            ? 'New Civitai activity on a post'
+            : `New Civitai activity on ${newlyDetectedPosts} Civitai posts`,
           'warning'
         );
       }
@@ -119,16 +127,46 @@ export function useCivitaiNotifications({
 
     let reactionCount = 0;
     let commentCount = 0;
+    let localImageCount = 0;
+    const accountPosts: CivitaiAccountPostAlertItem[] = [];
+
     for (const item of unseenItems) {
       reactionCount += Number(item.reactionCount || 0);
       commentCount += Number(item.commentCount || 0);
+      if (item.imageId !== null && item.imageId !== undefined) {
+        localImageCount += 1;
+      } else if (item.civitaiPostId) {
+        accountPosts.push({
+          civitaiPostId: item.civitaiPostId,
+          publishedUrl: item.publishedUrl || `https://civitai.com/posts/${item.civitaiPostId}`,
+          thumbnailUrl: item.thumbnailUrl ?? null,
+          reactionCount: Number(item.reactionCount || 0),
+          commentCount: Number(item.commentCount || 0),
+          newReactionCount: Number(item.newReactionCount || 0),
+          newCommentCount: Number(item.newCommentCount || 0),
+        });
+      }
     }
+
+    const first = unseenItems[0];
+    const singleImageId =
+      unseenItems.length === 1 && first.imageId !== null && first.imageId !== undefined
+        ? first.imageId
+        : null;
+    const singleAccountPost =
+      unseenItems.length === 1 && singleImageId === null && accountPosts.length === 1
+        ? accountPosts[0]
+        : null;
 
     return {
       imageCount: unseenItems.length,
-      singleImageId: unseenItems.length === 1 ? unseenItems[0].imageId : null,
+      localImageCount,
+      singleImageId,
+      singlePostUrl: singleAccountPost?.publishedUrl ?? null,
+      singleAccountPostId: singleAccountPost?.civitaiPostId ?? null,
       reactionCount,
       commentCount,
+      accountPosts,
     };
   }, [notificationsEnabled, unseenItems]);
 
@@ -138,8 +176,22 @@ export function useCivitaiNotifications({
       onOpenImage(civitaiAlert.singleImageId);
       return;
     }
-    onFilterGalleryUnseen();
+    if (civitaiAlert.localImageCount > 0) {
+      onFilterGalleryUnseen();
+    }
   }, [civitaiAlert, onOpenImage, onFilterGalleryUnseen]);
+
+  const handleMarkCivitaiAccountPostSeen = useCallback(async (postId: number) => {
+    try {
+      await api.markCivitaiAccountPostSeen(postId);
+      setUnseenItems((prev) =>
+        prev.filter((item) => !(item.imageId === null && item.civitaiPostId === postId))
+      );
+      prevCountsRef.current.delete(`post:${postId}`);
+    } catch {
+      // Next poll will reconcile
+    }
+  }, []);
 
   const handleDismissCivitaiAlert = useCallback(async () => {
     try {
@@ -157,6 +209,7 @@ export function useCivitaiNotifications({
   return {
     civitaiAlert,
     handleOpenCivitaiAlert,
+    handleMarkCivitaiAccountPostSeen,
     handleDismissCivitaiAlert,
   };
 }

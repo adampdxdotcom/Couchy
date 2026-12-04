@@ -85,17 +85,37 @@ export interface UpdateConfigPayload {
   pillTypeSettings?: PillTypeSettings;
 }
 
-export interface CivitaiActivityAlertSummary {
-  imageCount: number;
-  singleImageId: number | null;
+export interface CivitaiAccountPostAlertItem {
+  civitaiPostId: number;
+  publishedUrl: string;
+  thumbnailUrl: string | null;
   reactionCount: number;
   commentCount: number;
+  newReactionCount: number;
+  newCommentCount: number;
+}
+
+export interface CivitaiActivityAlertSummary {
+  imageCount: number;
+  localImageCount: number;
+  singleImageId: number | null;
+  singlePostUrl: string | null;
+  singleAccountPostId: number | null;
+  reactionCount: number;
+  commentCount: number;
+  accountPosts: CivitaiAccountPostAlertItem[];
 }
 
 export interface CivitaiUnseenActivityItem {
-  imageId: number;
+  imageId: number | null;
+  civitaiPostId?: number;
+  publishedUrl?: string | null;
+  thumbnailUrl?: string | null;
+  source?: 'local_share' | 'account_post';
   reactionCount: number;
   commentCount: number;
+  newReactionCount?: number;
+  newCommentCount?: number;
   hasUnseenActivity: boolean;
 }
 

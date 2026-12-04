@@ -264,6 +264,7 @@ export default function App() {
           lmStudioStatus={livePolling.lmStudioStatus}
           civitaiAlert={civitaiNotifications.civitaiAlert}
           onOpenCivitaiAlert={civitaiNotifications.handleOpenCivitaiAlert}
+          onMarkCivitaiAccountPostSeen={civitaiNotifications.handleMarkCivitaiAccountPostSeen}
           onDismissCivitaiAlert={civitaiNotifications.handleDismissCivitaiAlert}
           hasCivitaiKey={hasCivitaiKey}
         />

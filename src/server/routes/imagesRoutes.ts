@@ -29,6 +29,7 @@ import { submitImageUpscale } from '../services/comfyuiService.ts';
 import {
   listUnseenCivitaiActivity,
   markAllCivitaiActivitySeen,
+  markCivitaiAccountPostSeen,
   markCivitaiActivitySeenForImage,
   syncCivitaiActivityForImage,
 } from '../services/civitai/civitaiActivitySyncService.ts';
@@ -72,11 +73,25 @@ imagesRouter.get('/civitai-share/unseen', (_req, res) => {
 
 /**
  * POST /api/images/civitai-share/seen-all
- * Marks all current unseen Civitai activity across shared images as seen.
+ * Marks all current unseen Civitai activity across local shared images and account posts as seen.
  */
 imagesRouter.post('/civitai-share/seen-all', (_req, res) => {
   const updatedCount = markAllCivitaiActivitySeen();
   res.json({ ok: true, updatedCount });
+});
+
+/**
+ * POST /api/images/civitai-share/account-posts/:postId/seen
+ * Marks a single account-wide Civitai post as seen.
+ */
+imagesRouter.post('/civitai-share/account-posts/:postId/seen', (req, res) => {
+  const postId = Number(req.params.postId);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid Civitai post ID' });
+    return;
+  }
+  const updated = markCivitaiAccountPostSeen(postId);
+  res.json({ ok: true, updated });
 });
 
 /**

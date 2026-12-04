@@ -1135,6 +1135,48 @@ var init_migrationsV36 = __esm({
   }
 });
 
+// src/server/db/migrationsV37.ts
+var migrationsV37;
+var init_migrationsV37 = __esm({
+  "src/server/db/migrationsV37.ts"() {
+    migrationsV37 = [
+      {
+        version: 37,
+        name: "civitai_account_posts_tracking",
+        sql: `
+      CREATE TABLE IF NOT EXISTS civitai_account_posts (
+        civitai_post_id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL,
+        domain TEXT NOT NULL DEFAULT 'civitai.com',
+        primary_image_id INTEGER,
+        published_url TEXT NOT NULL,
+        thumbnail_url TEXT,
+        image_count INTEGER NOT NULL DEFAULT 1,
+        reaction_count INTEGER NOT NULL DEFAULT 0,
+        heart_count INTEGER NOT NULL DEFAULT 0,
+        like_count INTEGER NOT NULL DEFAULT 0,
+        laugh_count INTEGER NOT NULL DEFAULT 0,
+        cry_count INTEGER NOT NULL DEFAULT 0,
+        comment_count INTEGER NOT NULL DEFAULT 0,
+        seen_reaction_count INTEGER NOT NULL DEFAULT 0,
+        seen_comment_count INTEGER NOT NULL DEFAULT 0,
+        post_images_json TEXT,
+        comments_json TEXT,
+        post_created_at TEXT,
+        stats_synced_at TEXT NOT NULL DEFAULT (datetime('now')),
+        comments_synced_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_civitai_account_posts_user
+        ON civitai_account_posts(username, post_created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_civitai_account_posts_unseen
+        ON civitai_account_posts(reaction_count, seen_reaction_count, comment_count, seen_comment_count);
+    `
+      }
+    ];
+  }
+});
+
 // src/shared/agentPromptDefaults.ts
 var DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT;
 var init_agentPromptDefaults = __esm({
@@ -1905,6 +1947,7 @@ var init_db = __esm({
     init_migrationsV34();
     init_migrationsV35();
     init_migrationsV36();
+    init_migrationsV37();
     init_seedPromptsAndLlm();
     init_seedWorkflowsAndInstances();
     db = new Database(appConfig.databasePath);
@@ -1922,7 +1965,8 @@ var init_db = __esm({
       ...migrationsV33,
       ...migrationsV34,
       ...migrationsV35,
-      ...migrationsV36
+      ...migrationsV36,
+      ...migrationsV37
     ];
   }
 });
@@ -15817,14 +15861,417 @@ var init_civitaiModelPerformanceService = __esm({
   }
 });
 
+// src/server/services/civitai/civitaiAccountPostsService.ts
+function parseSqliteUtcMs2(raw) {
+  if (!raw || !String(raw).trim()) return 0;
+  const s = String(raw).trim();
+  const normalized = s.includes("T") ? s.endsWith("Z") ? s : `${s}Z` : `${s.replace(" ", "T")}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+function toSafeHttpUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+function safeParseJsonArray(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+async function fetchCreatorImagesForDomain(username, domain, fetchFn, maxPages = MAX_FEED_PAGES) {
+  const headers = getCivitaiHeaders();
+  const collected = [];
+  let nextUrl = `https://${domain}/api/v1/images?username=${encodeURIComponent(username)}&sort=Newest&nsfw=X&limit=${PAGE_LIMIT}`;
+  for (let page = 0; page < maxPages && nextUrl; page++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS2);
+    try {
+      const res = await fetchFn(nextUrl, { headers, signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) break;
+      const data = await res.json();
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (items.length === 0) break;
+      for (const item of items) {
+        const id = Number(item?.id || 0);
+        const postId = Number(item?.postId || 0);
+        if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(postId) || postId <= 0) {
+          continue;
+        }
+        const stats = item?.stats || {};
+        collected.push({
+          id,
+          postId,
+          domain,
+          url: toSafeHttpUrl(item?.url),
+          createdAt: typeof item?.createdAt === "string" ? item.createdAt : null,
+          index: typeof item?.index === "number" ? item.index : null,
+          heartCount: Math.max(0, Number(stats.heartCount || 0)),
+          likeCount: Math.max(0, Number(stats.likeCount || 0)),
+          laughCount: Math.max(0, Number(stats.laughCount || 0)),
+          cryCount: Math.max(0, Number(stats.cryCount || 0)),
+          commentCount: Math.max(0, Number(stats.commentCount || 0))
+        });
+      }
+      const rawNext = data?.metadata?.nextPage;
+      const safeNext = toSafeHttpUrl(rawNext);
+      nextUrl = safeNext && safeNext.includes(domain) ? safeNext : null;
+    } catch {
+      clearTimeout(timer);
+      break;
+    }
+  }
+  return collected;
+}
+function groupCreatorImagesByPost(comItems, redItems) {
+  const byImageId = /* @__PURE__ */ new Map();
+  const upsertImage = (img) => {
+    const existing = byImageId.get(img.id);
+    if (!existing) {
+      byImageId.set(img.id, img);
+      return;
+    }
+    byImageId.set(img.id, {
+      ...existing,
+      url: existing.url || img.url,
+      createdAt: existing.createdAt || img.createdAt,
+      heartCount: Math.max(existing.heartCount, img.heartCount),
+      likeCount: Math.max(existing.likeCount, img.likeCount),
+      laughCount: Math.max(existing.laughCount, img.laughCount),
+      cryCount: Math.max(existing.cryCount, img.cryCount),
+      commentCount: Math.max(existing.commentCount, img.commentCount)
+    });
+  };
+  comItems.forEach(upsertImage);
+  redItems.forEach(upsertImage);
+  const byPostId = /* @__PURE__ */ new Map();
+  for (const img of byImageId.values()) {
+    const list = byPostId.get(img.postId);
+    if (list) list.push(img);
+    else byPostId.set(img.postId, [img]);
+  }
+  const posts = [];
+  for (const [postId, imgs] of byPostId.entries()) {
+    imgs.sort((a, b) => {
+      if (a.index !== null && b.index !== null && a.index !== b.index) return a.index - b.index;
+      return a.id - b.id;
+    });
+    const domain = imgs.some((i) => i.domain === "civitai.com") ? "civitai.com" : "civitai.red";
+    let heartCount = 0;
+    let likeCount = 0;
+    let laughCount = 0;
+    let cryCount = 0;
+    let restCommentCount = 0;
+    let earliestCreatedAt = null;
+    const postImages = imgs.map((img, idx) => {
+      heartCount += img.heartCount;
+      likeCount += img.likeCount;
+      laughCount += img.laughCount;
+      cryCount += img.cryCount;
+      restCommentCount += img.commentCount;
+      if (img.createdAt && (!earliestCreatedAt || img.createdAt < earliestCreatedAt)) {
+        earliestCreatedAt = img.createdAt;
+      }
+      return {
+        civitaiImageId: img.id,
+        index: img.index ?? idx,
+        localImageId: null,
+        url: `https://${domain}/images/${img.id}`,
+        heartCount: img.heartCount,
+        likeCount: img.likeCount,
+        laughCount: img.laughCount,
+        cryCount: img.cryCount,
+        commentCount: img.commentCount
+      };
+    });
+    const primary = imgs[0];
+    const primaryImageId = primary?.id ?? null;
+    const publishedUrl = imgs.length === 1 && primaryImageId ? `https://${domain}/images/${primaryImageId}` : `https://${domain}/posts/${postId}`;
+    posts.push({
+      postId,
+      domain,
+      primaryImageId,
+      publishedUrl,
+      thumbnailUrl: primary?.url ?? null,
+      imageCount: imgs.length,
+      reactionCount: heartCount + likeCount + laughCount + cryCount,
+      heartCount,
+      likeCount,
+      laughCount,
+      cryCount,
+      restCommentCount,
+      postCreatedAt: earliestCreatedAt,
+      postImages
+    });
+  }
+  posts.sort((a, b) => {
+    const msA = parseSqliteUtcMs2(a.postCreatedAt);
+    const msB = parseSqliteUtcMs2(b.postCreatedAt);
+    if (msA !== msB) return msB - msA;
+    return b.postId - a.postId;
+  });
+  return posts;
+}
+async function syncAccountCivitaiPosts(options) {
+  const fetchFn = options?.deps?.fetchFn || fetch;
+  if (!options?.deps?.fetchFn && !appConfig.civitaiApiKey?.trim()) {
+    return { checkedPosts: 0, changedPosts: 0 };
+  }
+  const username = await resolveAuthenticatedCivitaiUsername({
+    deps: {
+      fetchFn: options?.deps?.fetchFn,
+      whoAmIFn: options?.deps?.whoAmIFn
+    }
+  });
+  if (!username) {
+    return { checkedPosts: 0, changedPosts: 0 };
+  }
+  const [comItems, redItems] = await Promise.all([
+    fetchCreatorImagesForDomain(username, "civitai.com", fetchFn, MAX_FEED_PAGES),
+    fetchCreatorImagesForDomain(username, "civitai.red", fetchFn, 1)
+  ]);
+  const groupedPosts = groupCreatorImagesByPost(comItems, redItems);
+  if (groupedPosts.length === 0) {
+    return { checkedPosts: 0, changedPosts: 0 };
+  }
+  const baselineRow = db.prepare(`SELECT COUNT(*) AS cnt FROM civitai_account_posts WHERE username = ?`).get(username);
+  const hadExistingBaseline = Number(baselineRow?.cnt || 0) > 0;
+  const existingDraftPostIds = new Set(
+    db.prepare(`SELECT DISTINCT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'`).all().map((r) => Number(r.civitai_post_id))
+  );
+  const existingByPostId = /* @__PURE__ */ new Map();
+  const existingRows = db.prepare(`SELECT * FROM civitai_account_posts WHERE username = ?`).all(username);
+  for (const row of existingRows) {
+    existingByPostId.set(Number(row.civitai_post_id), row);
+  }
+  const canQueryComments = Boolean(options?.deps?.listCommentsFn || appConfig.civitaiApiKey?.trim());
+  const nowMs = Date.now();
+  let changedPosts = 0;
+  const insertStmt = db.prepare(
+    `INSERT INTO civitai_account_posts (
+       civitai_post_id, username, domain, primary_image_id, published_url, thumbnail_url,
+       image_count, reaction_count, heart_count, like_count, laugh_count, cry_count,
+       comment_count, seen_reaction_count, seen_comment_count, post_images_json,
+       comments_json, post_created_at, stats_synced_at, comments_synced_at
+     ) VALUES (
+       ?, ?, ?, ?, ?, ?,
+       ?, ?, ?, ?, ?, ?,
+       ?, ?, ?, ?,
+       ?, ?, datetime('now'), CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END
+     )`
+  );
+  const updateStmt = db.prepare(
+    `UPDATE civitai_account_posts
+     SET domain = ?,
+         primary_image_id = COALESCE(?, primary_image_id),
+         published_url = ?,
+         thumbnail_url = COALESCE(?, thumbnail_url),
+         image_count = ?,
+         reaction_count = ?,
+         heart_count = ?,
+         like_count = ?,
+         laugh_count = ?,
+         cry_count = ?,
+         comment_count = ?,
+         seen_reaction_count = MIN(seen_reaction_count, ?),
+         seen_comment_count = MIN(seen_comment_count, ?),
+         post_images_json = ?,
+         comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
+         comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
+         post_created_at = COALESCE(?, post_created_at),
+         stats_synced_at = datetime('now')
+     WHERE civitai_post_id = ?`
+  );
+  for (let idx = 0; idx < groupedPosts.length; idx++) {
+    const post = groupedPosts[idx];
+    const existing = existingByPostId.get(post.postId);
+    const isTrackedLocally = existingDraftPostIds.has(post.postId);
+    const prevComments = existing ? Number(existing.comment_count || 0) : 0;
+    const prevPostImages = existing ? safeParseJsonArray(existing.post_images_json) : [];
+    const prevRestComments = prevPostImages.length > 0 ? prevPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0) : prevComments;
+    let nextCommentCount = Math.max(post.restCommentCount, prevComments);
+    let commentsJsonToSave = null;
+    let shouldUpdateComments = false;
+    const inCooldown = (accountCommentFailureUntilByPost.get(post.postId) ?? 0) > nowMs;
+    const restCommentsChanged = Boolean(existing) && post.restCommentCount !== prevRestComments;
+    const lastCommentsMs = existing ? parseSqliteUtcMs2(existing.comments_synced_at) : 0;
+    const isRecentForPostComments = idx < RECENT_POSTS_FOR_MCP_COMMENT_SWEEP && (!lastCommentsMs || nowMs - lastCommentsMs >= POST_COMMENTS_RECHECK_INTERVAL_MS);
+    if (canQueryComments && !isTrackedLocally && !inCooldown && (restCommentsChanged || isRecentForPostComments)) {
+      try {
+        const res = await fetchPostCommentsViaMcp({
+          postId: post.postId,
+          domain: post.domain,
+          postImages: post.postImages,
+          apiKey: appConfig.civitaiApiKey,
+          fetchFn,
+          listCommentsFn: options?.deps?.listCommentsFn
+        });
+        if (res.ok) {
+          accountCommentFailureUntilByPost.delete(post.postId);
+          shouldUpdateComments = true;
+          commentsJsonToSave = JSON.stringify(res.comments);
+          nextCommentCount = Math.max(post.restCommentCount, res.comments.length);
+        } else {
+          accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+        }
+      } catch {
+        accountCommentFailureUntilByPost.set(post.postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+      }
+    }
+    const postImagesJson = JSON.stringify(post.postImages);
+    if (!existing) {
+      const postCreatedMs = parseSqliteUtcMs2(post.postCreatedAt);
+      const isFreshPostAfterBaseline = hadExistingBaseline && !isTrackedLocally && (postCreatedMs === 0 || nowMs - postCreatedMs <= NEW_POST_ALERT_WINDOW_MS);
+      const initialSeenReactions = isFreshPostAfterBaseline ? 0 : post.reactionCount;
+      const initialSeenComments = isFreshPostAfterBaseline ? 0 : nextCommentCount;
+      insertStmt.run(
+        post.postId,
+        username,
+        post.domain,
+        post.primaryImageId,
+        post.publishedUrl,
+        post.thumbnailUrl,
+        post.imageCount,
+        post.reactionCount,
+        post.heartCount,
+        post.likeCount,
+        post.laughCount,
+        post.cryCount,
+        nextCommentCount,
+        initialSeenReactions,
+        initialSeenComments,
+        postImagesJson,
+        commentsJsonToSave,
+        post.postCreatedAt,
+        shouldUpdateComments ? 1 : 0
+      );
+      if (isFreshPostAfterBaseline && (post.reactionCount > initialSeenReactions || nextCommentCount > initialSeenComments)) {
+        changedPosts += 1;
+      }
+      continue;
+    }
+    const prevReaction = Number(existing.reaction_count || 0);
+    const statsChanged = prevReaction !== post.reactionCount || prevComments !== nextCommentCount || shouldUpdateComments && commentsJsonToSave !== (existing.comments_json || null);
+    updateStmt.run(
+      post.domain,
+      post.primaryImageId,
+      post.publishedUrl,
+      post.thumbnailUrl,
+      post.imageCount,
+      post.reactionCount,
+      post.heartCount,
+      post.likeCount,
+      post.laughCount,
+      post.cryCount,
+      nextCommentCount,
+      post.reactionCount,
+      nextCommentCount,
+      postImagesJson,
+      shouldUpdateComments ? 1 : 0,
+      commentsJsonToSave,
+      shouldUpdateComments ? 1 : 0,
+      post.postCreatedAt,
+      post.postId
+    );
+    if (statsChanged) {
+      changedPosts += 1;
+    }
+  }
+  return { checkedPosts: groupedPosts.length, changedPosts };
+}
+function listUnseenAccountCivitaiPosts(excludePostIds) {
+  const rows = db.prepare(
+    `SELECT civitai_post_id, published_url, thumbnail_url,
+              reaction_count, comment_count, seen_reaction_count, seen_comment_count
+       FROM civitai_account_posts
+       WHERE reaction_count > seen_reaction_count
+          OR comment_count > seen_comment_count
+       ORDER BY COALESCE(post_created_at, stats_synced_at) DESC, civitai_post_id DESC`
+  ).all();
+  const out = [];
+  for (const row of rows) {
+    const postId = Number(row.civitai_post_id);
+    if (excludePostIds?.has(postId)) continue;
+    const reactionCount = Math.max(0, Number(row.reaction_count || 0));
+    const commentCount = Math.max(0, Number(row.comment_count || 0));
+    const seenReaction = Math.max(0, Number(row.seen_reaction_count || 0));
+    const seenComment = Math.max(0, Number(row.seen_comment_count || 0));
+    out.push({
+      civitaiPostId: postId,
+      publishedUrl: String(row.published_url || `https://civitai.com/posts/${postId}`),
+      thumbnailUrl: row.thumbnail_url ? String(row.thumbnail_url) : null,
+      reactionCount,
+      commentCount,
+      newReactionCount: Math.max(0, reactionCount - seenReaction),
+      newCommentCount: Math.max(0, commentCount - seenComment)
+    });
+  }
+  return out;
+}
+function markAccountCivitaiPostSeen(postId) {
+  const info = db.prepare(
+    `UPDATE civitai_account_posts
+       SET seen_reaction_count = MAX(seen_reaction_count, reaction_count),
+           seen_comment_count = MAX(seen_comment_count, comment_count)
+       WHERE civitai_post_id = ?
+         AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)`
+  ).run(postId);
+  return info.changes > 0;
+}
+function markAllAccountCivitaiPostsSeen() {
+  const info = db.prepare(
+    `UPDATE civitai_account_posts
+       SET seen_reaction_count = MAX(seen_reaction_count, reaction_count),
+           seen_comment_count = MAX(seen_comment_count, comment_count)
+       WHERE reaction_count > seen_reaction_count
+          OR comment_count > seen_comment_count`
+  ).run();
+  return info.changes;
+}
+function clearAccountCivitaiPostsState() {
+  accountCommentFailureUntilByPost.clear();
+}
+var REQUEST_TIMEOUT_MS2, MAX_FEED_PAGES, PAGE_LIMIT, POST_COMMENTS_RECHECK_INTERVAL_MS, RECENT_POSTS_FOR_MCP_COMMENT_SWEEP, COMMENT_FAILURE_COOLDOWN_MS, NEW_POST_ALERT_WINDOW_MS, accountCommentFailureUntilByPost;
+var init_civitaiAccountPostsService = __esm({
+  "src/server/services/civitai/civitaiAccountPostsService.ts"() {
+    init_db();
+    init_config();
+    init_civitaiHttpAndParse();
+    init_civitaiCommentsService();
+    init_civitaiCreatorModelsService();
+    REQUEST_TIMEOUT_MS2 = 9e3;
+    MAX_FEED_PAGES = 2;
+    PAGE_LIMIT = 100;
+    POST_COMMENTS_RECHECK_INTERVAL_MS = 5 * 60 * 1e3;
+    RECENT_POSTS_FOR_MCP_COMMENT_SWEEP = 8;
+    COMMENT_FAILURE_COOLDOWN_MS = 10 * 60 * 1e3;
+    NEW_POST_ALERT_WINDOW_MS = 24 * 60 * 60 * 1e3;
+    accountCommentFailureUntilByPost = /* @__PURE__ */ new Map();
+  }
+});
+
 // src/server/services/civitai/civitaiActivitySyncService.ts
 var civitaiActivitySyncService_exports = {};
 __export(civitaiActivitySyncService_exports, {
   CIVITAI_STATS_REFRESH_INTERVAL_MS: () => CIVITAI_STATS_REFRESH_INTERVAL_MS,
+  DEFAULT_POST_STATS_MIN_INTERVAL_MS: () => DEFAULT_POST_STATS_MIN_INTERVAL_MS,
   extractCivitaiPostStats: () => extractCivitaiPostStats,
   listUnseenCivitaiActivity: () => listUnseenCivitaiActivity,
   mapDraftRowToRecord: () => mapDraftRowToRecord,
   markAllCivitaiActivitySeen: () => markAllCivitaiActivitySeen,
+  markCivitaiAccountPostSeen: () => markCivitaiAccountPostSeen,
   markCivitaiActivitySeenForImage: () => markCivitaiActivitySeenForImage,
   startCivitaiActivityScheduler: () => startCivitaiActivityScheduler,
   stopCivitaiActivityScheduler: () => stopCivitaiActivityScheduler,
@@ -15832,7 +16279,7 @@ __export(civitaiActivitySyncService_exports, {
   syncAllCivitaiShareActivity: () => syncAllCivitaiShareActivity,
   syncCivitaiActivityForImage: () => syncCivitaiActivityForImage
 });
-function parseSqliteUtcMs2(raw) {
+function parseSqliteUtcMs3(raw) {
   if (!raw || !String(raw).trim()) return 0;
   const s = String(raw).trim();
   const normalized = s.includes("T") ? s.endsWith("Z") ? s : `${s}Z` : `${s.replace(" ", "T")}Z`;
@@ -15842,7 +16289,7 @@ function parseSqliteUtcMs2(raw) {
 function inferDomainFromDraftUrl(url) {
   return String(url || "").toLowerCase().includes("civitai.red") ? "civitai.red" : "civitai.com";
 }
-function safeParseJsonArray(raw) {
+function safeParseJsonArray2(raw) {
   if (typeof raw !== "string" || !raw.trim()) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -15886,8 +16333,8 @@ function mapDraftRowToRecord(row) {
     hasUnseenActivity,
     statsSyncedAt: row.stats_synced_at ? String(row.stats_synced_at) : null,
     commentsSyncedAt: row.comments_synced_at ? String(row.comments_synced_at) : null,
-    postImages: safeParseJsonArray(row.post_images_json),
-    comments: safeParseJsonArray(row.comments_json),
+    postImages: safeParseJsonArray2(row.post_images_json),
+    comments: safeParseJsonArray2(row.comments_json),
     createdAt: String(row.created_at || "")
   };
 }
@@ -15959,7 +16406,6 @@ function listUnseenCivitaiActivity() {
       ORDER BY d.id DESC
     `
   ).all();
-  if (rows.length === 0) return [];
   const rowsByImageId = /* @__PURE__ */ new Map();
   for (const row of rows) {
     const imgId = Number(row.resolved_image_id);
@@ -15971,13 +16417,35 @@ function listUnseenCivitaiActivity() {
   for (const [imageId, imgRows] of rowsByImageId.entries()) {
     const summary = summarizeCivitaiDraftRows(imgRows);
     if (summary && summary.hasUnseenActivity) {
+      const primary = imgRows[0];
       out.push({
         imageId,
+        civitaiPostId: primary?.civitai_post_id ? Number(primary.civitai_post_id) : void 0,
+        publishedUrl: summary.primaryUrl || null,
+        source: "local_share",
         reactionCount: summary.reactionCount,
         commentCount: summary.commentCount,
         hasUnseenActivity: true
       });
     }
+  }
+  const publishedDraftPostIds = new Set(
+    db.prepare(`SELECT DISTINCT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'`).all().map((r) => Number(r.civitai_post_id))
+  );
+  const accountUnseen = listUnseenAccountCivitaiPosts(publishedDraftPostIds);
+  for (const post of accountUnseen) {
+    out.push({
+      imageId: null,
+      civitaiPostId: post.civitaiPostId,
+      publishedUrl: post.publishedUrl,
+      thumbnailUrl: post.thumbnailUrl,
+      source: "account_post",
+      reactionCount: post.reactionCount,
+      commentCount: post.commentCount,
+      newReactionCount: post.newReactionCount,
+      newCommentCount: post.newCommentCount,
+      hasUnseenActivity: true
+    });
   }
   return out;
 }
@@ -16040,7 +16508,7 @@ async function queryPostStatsAcrossDomains(postId, preferredDomain, fetchFn, exp
   for (const domain of domains) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS2);
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS3);
       const res = await fetchFn(
         `https://${domain}/api/v1/images?postId=${encodeURIComponent(String(postId))}&nsfw=X&limit=20`,
         { headers, signal: controller.signal }
@@ -16101,7 +16569,7 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
     return { ...pi, localImageId };
   });
   const prevComments = Number(sampleDraftRow.comment_count || 0);
-  const prevPostImages = safeParseJsonArray(sampleDraftRow.post_images_json);
+  const prevPostImages = safeParseJsonArray2(sampleDraftRow.post_images_json);
   const prevRestCommentCount = prevPostImages.length > 0 ? prevPostImages.reduce((sum, pi) => sum + Math.max(0, Number(pi.commentCount || 0)), 0) : prevComments;
   let nextCommentCount = Math.max(live.commentCount, prevComments);
   let commentsJsonToSave = null;
@@ -16111,7 +16579,9 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
   const inCommentFailureCooldown = (commentFailureUntilByPost.get(postId) ?? 0) > nowMs;
   const commentCountChanged = live.commentCount !== prevRestCommentCount;
   const missingCachedComments = !sampleDraftRow.comments_synced_at || live.commentCount > 0 && !sampleDraftRow.comments_json;
-  const needsCommentsSync = Boolean(options?.syncComments) && canQueryComments && (options?.forceCommentCheck ? live.commentCount > 0 || commentCountChanged || !sampleDraftRow.comments_synced_at : commentCountChanged || missingCachedComments && !inCommentFailureCooldown);
+  const lastCommentsMs = parseSqliteUtcMs3(sampleDraftRow.comments_synced_at);
+  const periodicCommentCheckDue = Boolean(options?.allowPeriodicCommentCheck) && !inCommentFailureCooldown && lastCommentsMs > 0 && nowMs - lastCommentsMs >= POST_COMMENTS_RECHECK_INTERVAL_MS2;
+  const needsCommentsSync = Boolean(options?.syncComments) && canQueryComments && (options?.forceCommentCheck ? live.commentCount > 0 || commentCountChanged || !sampleDraftRow.comments_synced_at : commentCountChanged || periodicCommentCheckDue || missingCachedComments && !inCommentFailureCooldown);
   if (needsCommentsSync) {
     try {
       const commentResult = await fetchPostCommentsViaMcp({
@@ -16128,10 +16598,10 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
         commentsJsonToSave = JSON.stringify(commentResult.comments);
         nextCommentCount = Math.max(live.commentCount, commentResult.comments.length);
       } else {
-        commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+        commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS2);
       }
     } catch {
-      commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS);
+      commentFailureUntilByPost.set(postId, nowMs + COMMENT_FAILURE_COOLDOWN_MS2);
     }
   }
   const changed = draftRowsForPost.some((row) => {
@@ -16151,6 +16621,8 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
          laugh_count = ?,
          cry_count = ?,
          comment_count = ?,
+         seen_reaction_count = MIN(seen_reaction_count, ?),
+         seen_comment_count = MIN(seen_comment_count, ?),
          post_images_json = ?,
          comments_json = CASE WHEN ? = 1 THEN ? ELSE comments_json END,
          comments_synced_at = CASE WHEN ? = 1 THEN datetime('now') ELSE comments_synced_at END,
@@ -16171,6 +16643,8 @@ async function syncPostIdStats(postId, sampleDraftRow, deps, options) {
         live.reactionBreakdown.likeCount,
         live.reactionBreakdown.laughCount,
         live.reactionBreakdown.cryCount,
+        nextCommentCount,
+        live.reactionCount,
         nextCommentCount,
         postImagesJson,
         shouldUpdateComments ? 1 : 0,
@@ -16204,7 +16678,7 @@ async function syncCivitaiActivityForImage(imageId, options) {
     seenPosts.add(postId);
     const needsBreakdownBackfill = row.status === "published" && Number(row.reaction_count || 0) > 0 && Number(row.heart_count || 0) + Number(row.like_count || 0) + Number(row.laugh_count || 0) + Number(row.cry_count || 0) === 0;
     const needsCommentBackfill = syncComments && row.status === "published" && (!row.comments_synced_at || Number(row.comment_count || 0) > 0 && !row.comments_json);
-    const lastSyncMs = parseSqliteUtcMs2(row.stats_synced_at);
+    const lastSyncMs = parseSqliteUtcMs3(row.stats_synced_at);
     if (!needsBreakdownBackfill && !needsCommentBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
       continue;
     }
@@ -16241,9 +16715,27 @@ function markCivitaiActivitySeenForImage(imageId) {
          )`
   ).run(imageId, imageRow.content_hash, imageId, imageRow.content_hash);
   if (info.changes > 0) {
+    db.prepare(
+      `UPDATE civitai_account_posts
+       SET seen_reaction_count = MAX(seen_reaction_count, reaction_count),
+           seen_comment_count = MAX(seen_comment_count, comment_count)
+       WHERE civitai_post_id IN (
+         SELECT civitai_post_id
+         FROM image_civitai_drafts
+         WHERE (image_id = ? OR (image_content_hash != '' AND image_content_hash = ?))
+           AND status = 'published'
+       )`
+    ).run(imageId, imageRow.content_hash);
     notifyWorkspaceDataChanged();
   }
   return info.changes > 0;
+}
+function markCivitaiAccountPostSeen(postId) {
+  const changed = markAccountCivitaiPostSeen(postId);
+  if (changed) {
+    notifyWorkspaceDataChanged();
+  }
+  return changed;
 }
 function markAllCivitaiActivitySeen() {
   const info = db.prepare(
@@ -16253,10 +16745,12 @@ function markAllCivitaiActivitySeen() {
        WHERE status = 'published'
          AND (reaction_count > seen_reaction_count OR comment_count > seen_comment_count)`
   ).run();
-  if (info.changes > 0) {
+  const accountUpdated = markAllAccountCivitaiPostsSeen();
+  const totalChanges = info.changes + accountUpdated;
+  if (totalChanges > 0) {
     notifyWorkspaceDataChanged();
   }
-  return info.changes;
+  return totalChanges;
 }
 function isCivitaiNotificationsEnabledInDb() {
   try {
@@ -16274,6 +16768,8 @@ async function syncAllCivitaiShareActivity(options) {
   isSyncRunning = true;
   let checkedPosts = 0;
   let changedPosts = 0;
+  let checkedAccountPosts = 0;
+  let changedAccountPosts = 0;
   try {
     const rows = db.prepare("SELECT * FROM image_civitai_drafts ORDER BY id DESC").all();
     const minIntervalMs = options?.minIntervalMs ?? DEFAULT_POST_STATS_MIN_INTERVAL_MS;
@@ -16285,20 +16781,25 @@ async function syncAllCivitaiShareActivity(options) {
     });
     const postDeps = {
       fetchFn: options?.deps?.fetchFn,
-      listCommentsFn: sharedListCommentsFn
+      listCommentsFn: sharedListCommentsFn,
+      whoAmIFn: options?.deps?.whoAmIFn
     };
+    let uniqueDraftIndex = 0;
     for (const row of rows) {
       const postId = Number(row.civitai_post_id);
       if (!postId || seenPosts.has(postId)) continue;
       seenPosts.add(postId);
+      const currentDraftIndex = uniqueDraftIndex;
+      uniqueDraftIndex += 1;
       const needsBreakdownBackfill = row.status === "published" && Number(row.reaction_count || 0) > 0 && Number(row.heart_count || 0) + Number(row.like_count || 0) + Number(row.laugh_count || 0) + Number(row.cry_count || 0) === 0;
-      const lastSyncMs = parseSqliteUtcMs2(row.stats_synced_at);
+      const lastSyncMs = parseSqliteUtcMs3(row.stats_synced_at);
       if (!needsBreakdownBackfill && minIntervalMs > 0 && lastSyncMs > 0 && nowMs - lastSyncMs < minIntervalMs) {
         continue;
       }
       const changed = await syncPostIdStats(postId, row, postDeps, {
         syncComments: true,
-        forceCommentCheck: false
+        forceCommentCheck: false,
+        allowPeriodicCommentCheck: currentDraftIndex < RECENT_DRAFTS_FOR_COMMENT_RECHECK
       });
       checkedPosts += 1;
       if (changed) changedPosts += 1;
@@ -16306,7 +16807,23 @@ async function syncAllCivitaiShareActivity(options) {
         await new Promise((r) => setTimeout(r, 150));
       }
     }
-    if (changedPosts > 0) {
+    const shouldSyncAccountPosts = (options?.includeAccountPosts ?? (!options?.deps?.fetchFn || Boolean(options?.deps?.whoAmIFn))) && isCivitaiNotificationsEnabledInDb();
+    if (shouldSyncAccountPosts) {
+      try {
+        const acctRes = await syncAccountCivitaiPosts({
+          deps: {
+            fetchFn: options?.deps?.fetchFn,
+            listCommentsFn: sharedListCommentsFn,
+            whoAmIFn: options?.deps?.whoAmIFn
+          }
+        });
+        checkedAccountPosts = acctRes.checkedPosts;
+        changedAccountPosts = acctRes.changedPosts;
+      } catch (acctErr) {
+        logger.warn("CivitaiSync", "Failed to sync account-wide Civitai posts", acctErr);
+      }
+    }
+    if (changedPosts > 0 || changedAccountPosts > 0) {
       notifyWorkspaceDataChanged();
     }
     let checkedModels = 0;
@@ -16352,6 +16869,8 @@ async function syncAllCivitaiShareActivity(options) {
     return {
       checkedPosts,
       changedPosts,
+      checkedAccountPosts,
+      changedAccountPosts,
       checkedModels,
       changedModels,
       newlyLinkedModels
@@ -16361,7 +16880,7 @@ async function syncAllCivitaiShareActivity(options) {
   } finally {
     isSyncRunning = false;
   }
-  return { checkedPosts, changedPosts };
+  return { checkedPosts, changedPosts, checkedAccountPosts, changedAccountPosts };
 }
 function startCivitaiActivityScheduler() {
   if (activitySyncTimer) return;
@@ -16385,8 +16904,9 @@ function stopCivitaiActivityScheduler() {
   }
   lastHeavyModelSweepAt = 0;
   commentFailureUntilByPost.clear();
+  clearAccountCivitaiPostsState();
 }
-var CIVITAI_STATS_REFRESH_INTERVAL_MS, DEFAULT_BACKGROUND_INTERVAL_MS, DEFAULT_POST_STATS_MIN_INTERVAL_MS, DEFAULT_INSPECTOR_MIN_INTERVAL_MS, HEAVY_MODEL_SWEEP_INTERVAL_MS, COMMENT_FAILURE_COOLDOWN_MS, REQUEST_TIMEOUT_MS2, activitySyncTimer, activityStartupTimer, isSyncRunning, lastHeavyModelSweepAt, commentFailureUntilByPost;
+var CIVITAI_STATS_REFRESH_INTERVAL_MS, DEFAULT_BACKGROUND_INTERVAL_MS, DEFAULT_POST_STATS_MIN_INTERVAL_MS, DEFAULT_INSPECTOR_MIN_INTERVAL_MS, POST_COMMENTS_RECHECK_INTERVAL_MS2, RECENT_DRAFTS_FOR_COMMENT_RECHECK, HEAVY_MODEL_SWEEP_INTERVAL_MS, COMMENT_FAILURE_COOLDOWN_MS2, REQUEST_TIMEOUT_MS3, activitySyncTimer, activityStartupTimer, isSyncRunning, lastHeavyModelSweepAt, commentFailureUntilByPost;
 var init_civitaiActivitySyncService = __esm({
   "src/server/services/civitai/civitaiActivitySyncService.ts"() {
     init_db();
@@ -16397,13 +16917,16 @@ var init_civitaiActivitySyncService = __esm({
     init_civitaiCommentsService();
     init_civitaiCreatorModelsService();
     init_civitaiModelPerformanceService();
+    init_civitaiAccountPostsService();
     CIVITAI_STATS_REFRESH_INTERVAL_MS = 60 * 1e3;
     DEFAULT_BACKGROUND_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
-    DEFAULT_POST_STATS_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
-    DEFAULT_INSPECTOR_MIN_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
+    DEFAULT_POST_STATS_MIN_INTERVAL_MS = 45 * 1e3;
+    DEFAULT_INSPECTOR_MIN_INTERVAL_MS = 45 * 1e3;
+    POST_COMMENTS_RECHECK_INTERVAL_MS2 = 5 * 60 * 1e3;
+    RECENT_DRAFTS_FOR_COMMENT_RECHECK = 8;
     HEAVY_MODEL_SWEEP_INTERVAL_MS = 10 * 60 * 1e3;
-    COMMENT_FAILURE_COOLDOWN_MS = 10 * 60 * 1e3;
-    REQUEST_TIMEOUT_MS2 = 8e3;
+    COMMENT_FAILURE_COOLDOWN_MS2 = 10 * 60 * 1e3;
+    REQUEST_TIMEOUT_MS3 = 8e3;
     activitySyncTimer = null;
     activityStartupTimer = null;
     isSyncRunning = false;
@@ -18724,6 +19247,15 @@ var init_imagesRoutes = __esm({
     imagesRouter.post("/civitai-share/seen-all", (_req, res) => {
       const updatedCount = markAllCivitaiActivitySeen();
       res.json({ ok: true, updatedCount });
+    });
+    imagesRouter.post("/civitai-share/account-posts/:postId/seen", (req, res) => {
+      const postId = Number(req.params.postId);
+      if (!Number.isInteger(postId) || postId <= 0) {
+        res.status(400).json({ error: "Invalid Civitai post ID" });
+        return;
+      }
+      const updated = markCivitaiAccountPostSeen(postId);
+      res.json({ ok: true, updated });
     });
     imagesRouter.get("/:id", (req, res) => {
       try {
@@ -25843,7 +26375,7 @@ function setAppSetting2(key, value) {
 function clearCivitaiUserProfileCache() {
   cachedProfile = null;
 }
-function toSafeHttpUrl(raw) {
+function toSafeHttpUrl2(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -25859,7 +26391,7 @@ function resolveCivitaiImageUrl(raw, opts) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const direct = toSafeHttpUrl(trimmed);
+  const direct = toSafeHttpUrl2(trimmed);
   if (direct) return direct;
   if (/^[a-zA-Z0-9_-]{12,}$/.test(trimmed)) {
     return opts?.original ? `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/original=true/${encodeURIComponent(trimmed)}` : `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/width=450/${encodeURIComponent(trimmed)}.jpeg`;
@@ -25972,7 +26504,7 @@ function extractLinks(profileObj) {
   const result = [];
   const seen = /* @__PURE__ */ new Set();
   for (const item of rawLinks) {
-    const safeUrl = toSafeHttpUrl(item?.url);
+    const safeUrl = toSafeHttpUrl2(item?.url);
     if (!safeUrl || seen.has(safeUrl)) continue;
     seen.add(safeUrl);
     result.push({

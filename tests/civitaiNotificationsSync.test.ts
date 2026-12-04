@@ -4,9 +4,12 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
 let CIVITAI_STATS_REFRESH_INTERVAL_MS: number;
+let DEFAULT_POST_STATS_MIN_INTERVAL_MS: number;
 let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
 let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
 let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
+let markCivitaiAccountPostSeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiAccountPostSeen;
+let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
 let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 let CivitaiMcpClient: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiMcpClient;
 
@@ -25,9 +28,12 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     ctx = await initTempDb('civitai-notifications-sync');
     ({
       CIVITAI_STATS_REFRESH_INTERVAL_MS,
+      DEFAULT_POST_STATS_MIN_INTERVAL_MS,
       syncAllCivitaiShareActivity,
       listUnseenCivitaiActivity,
       markCivitaiActivitySeenForImage,
+      markCivitaiAccountPostSeen,
+      markAllCivitaiActivitySeen,
       stopCivitaiActivityScheduler,
     } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
     ({ CivitaiMcpClient } = await import('../src/server/services/civitai/civitaiMcpClient.ts'));
@@ -38,8 +44,12 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     ctx.cleanup();
   });
 
-  it('uses a 1-minute default stats refresh interval', () => {
+  it('uses a 1-minute scheduler interval with a shorter per-post cooldown to prevent alternating tick skips', () => {
     assert.equal(CIVITAI_STATS_REFRESH_INTERVAL_MS, 60_000);
+    assert.ok(
+      DEFAULT_POST_STATS_MIN_INTERVAL_MS < CIVITAI_STATS_REFRESH_INTERVAL_MS,
+      'Per-post cooldown must be strictly less than 60s scheduler interval'
+    );
   });
 
   it('aborts hung Civitai MCP requests cleanly on timeout', async () => {
@@ -161,5 +171,122 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
     assert.equal(marked, true);
     unseen = listUnseenCivitaiActivity();
     assert.equal(unseen.length, 0);
+  });
+
+  it('tracks account-wide Civitai posts without flooding on baseline, notifies on new likes/unlikes/relikes, and deduplicates local shares', async () => {
+    let showcaseLikes = 6;
+    let postLevelComments = 0;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('username=maxBedroom') && url.includes('civitai.com')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              // Model upload showcase post (NOT in image_civitai_drafts)
+              {
+                id: 150483569,
+                postId: 32735624,
+                url: 'https://image.civitai.com/test/thumb.jpeg',
+                createdAt: '2026-12-04T13:19:45.325Z',
+                index: 0,
+                stats: { likeCount: showcaseLikes, heartCount: 0, laughCount: 0, cryCount: 0, commentCount: 0 },
+              },
+              // Post already tracked in image_civitai_drafts (from earlier test)
+              {
+                id: 1001,
+                postId: 990101,
+                url: 'https://image.civitai.com/test/local.jpeg',
+                createdAt: '2026-12-04T12:00:00.000Z',
+                index: 0,
+                stats: { likeCount: 10, heartCount: 1, laughCount: 0, cryCount: 0, commentCount: 2 },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('username=maxBedroom') && url.includes('civitai.red')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    };
+
+    const mockListComments = async () =>
+      Array.from({ length: postLevelComments }, (_, i) => ({
+        id: 700 + i,
+        authorUsername: 'fan',
+        authorAvatarUrl: null,
+        content: `Post comment ${i + 1}`,
+        createdAt: '2026-12-04T13:30:00Z',
+        reactionCount: 0,
+        heartCount: 0,
+        parentCommentId: null,
+        depth: 0,
+        isPinned: false,
+      }));
+
+    const deps = {
+      fetchFn: mockFetch,
+      listCommentsFn: mockListComments,
+      whoAmIFn: async () => ({ username: 'maxBedroom' }),
+    };
+
+    // Initial baseline sync seeds existing historical posts as already seen (no flood)
+    const first = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      includeAccountPosts: true,
+      deps,
+    });
+    assert.equal(first.checkedAccountPosts, 2);
+    assert.equal(listUnseenCivitaiActivity().length, 0);
+
+    // Liking the Model Upload showcase photo triggers an account_post notification (and does NOT duplicate 990101)
+    showcaseLikes = 7;
+    const second = await syncAllCivitaiShareActivity({
+      minIntervalMs: 0,
+      includeAccountPosts: true,
+      deps,
+    });
+    assert.equal(second.changedAccountPosts, 1);
+
+    let unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 1);
+    assert.equal(unseen[0].source, 'account_post');
+    assert.equal(unseen[0].imageId, null);
+    assert.equal(unseen[0].civitaiPostId, 32735624);
+    assert.equal(unseen[0].reactionCount, 7);
+    assert.equal(unseen[0].newReactionCount, 1);
+
+    // Marking the account post seen clears it
+    assert.equal(markCivitaiAccountPostSeen(32735624), true);
+    assert.equal(listUnseenCivitaiActivity().length, 0);
+
+    // Unlike (7 -> 6) clamps seen_reaction_count down without false alert, then re-like (6 -> 7) notifies again
+    showcaseLikes = 6;
+    await syncAllCivitaiShareActivity({ minIntervalMs: 0, includeAccountPosts: true, deps });
+    assert.equal(listUnseenCivitaiActivity().length, 0);
+
+    showcaseLikes = 7;
+    await syncAllCivitaiShareActivity({ minIntervalMs: 0, includeAccountPosts: true, deps });
+    unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 1);
+    assert.equal(unseen[0].civitaiPostId, 32735624);
+
+    // Mark-all clears account posts as well
+    assert.ok(markAllCivitaiActivitySeen() >= 1);
+    assert.equal(listUnseenCivitaiActivity().length, 0);
+
+    // Simulate >5m elapsed since comments_synced_at and a new post-level comment (REST commentCount still 0)
+    ctx.db
+      .prepare(`UPDATE civitai_account_posts SET comments_synced_at = datetime('now', '-10 minutes') WHERE civitai_post_id = 32735624`)
+      .run();
+    postLevelComments = 1;
+
+    await syncAllCivitaiShareActivity({ minIntervalMs: 0, includeAccountPosts: true, deps });
+    unseen = listUnseenCivitaiActivity();
+    assert.equal(unseen.length, 1);
+    assert.equal(unseen[0].commentCount, 1);
+    assert.equal(unseen[0].newCommentCount, 1);
   });
 });
