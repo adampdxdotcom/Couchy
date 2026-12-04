@@ -11,7 +11,6 @@ import {
   Loader2,
   Menu,
   MessageSquare,
-  Network,
   Settings,
   Share2,
   Trash2,
@@ -27,7 +26,6 @@ export type WorkspaceTab =
   | 'characters'
   | 'generation'
   | 'loras'
-  | 'workflows'
   | 'civitai'
   | 'system';
 
@@ -133,7 +131,6 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
     { id: 'gallery', label: 'Gallery', icon: Images },
     { id: 'characters', label: 'Characters', icon: Users },
     { id: 'loras', label: 'LoRAs & Models', icon: Layers },
-    { id: 'workflows', label: 'Workflow', icon: Network },
     ...(hasCivitaiKey ? [{ id: 'civitai' as WorkspaceTab, label: 'Civitai', icon: Share2 }] : []),
     { id: 'system', label: 'System', icon: Settings },
   ];

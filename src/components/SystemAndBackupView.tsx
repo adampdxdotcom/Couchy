@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   Database,
+  Network,
   RefreshCw,
   Server,
   Share2,
@@ -13,9 +14,14 @@ import {
 import { api } from '../api/client.ts';
 import { normalizePillTypeSettings } from '../shared/pillSettings.ts';
 import type {
+  AppToastMessage,
+  ImageRecord,
   LmStudioStatus,
+  LoraExplorerItem,
+  ModelInventoryItem,
   PillTypeSettings,
   VisualTaggerStatus,
+  WorkflowLibraryItem,
 } from '../shared/types.ts';
 import type { GenerationReadinessResponse } from '../shared/apiTypes.ts';
 import { WorkspacePreferencesSection } from './system/WorkspacePreferencesSection.tsx';
@@ -30,6 +36,7 @@ import { CollectionsAndScannerSection } from './system/CollectionsAndScannerSect
 import { SystemHelpSection } from './system/SystemHelpSection.tsx';
 import { StatsSection } from './system/StatsSection.tsx';
 import { CivitaiSettingsSection } from './system/CivitaiSettingsSection.tsx';
+import { WorkflowLibraryView } from './WorkflowLibraryView.tsx';
 
 export type SystemSubTab =
   | 'tagger'
@@ -37,6 +44,7 @@ export type SystemSubTab =
   | 'stats'
   | 'lm_studio'
   | 'comfyui'
+  | 'workflow'
   | 'civitai'
   | 'backup'
   | 'scanner'
@@ -53,6 +61,7 @@ const SYSTEM_SUB_TABS: {
   { id: 'stats', label: 'Stats', icon: BarChart3 },
   { id: 'lm_studio', label: 'Agent', icon: Bot },
   { id: 'comfyui', label: 'ComfyUI', icon: Server },
+  { id: 'workflow', label: 'Workflow', icon: Network },
   { id: 'civitai', label: 'Civitai', icon: Share2, requiresCivitaiKey: true },
   { id: 'backup', label: 'Database', icon: Database },
   { id: 'scanner', label: 'Metadata', icon: RefreshCw },
@@ -64,6 +73,13 @@ interface SystemAndBackupViewProps {
   onRefreshAll: () => Promise<void>;
   initialSubTab?: SystemSubTab;
   onReadinessUpdated?: (readiness: GenerationReadinessResponse) => void;
+  workflows: WorkflowLibraryItem[];
+  refreshVersion?: number;
+  models: ModelInventoryItem[];
+  loras: LoraExplorerItem[];
+  checkpoints: string[];
+  onOpenImage: (img: ImageRecord) => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 /**
@@ -75,6 +91,13 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
   onRefreshAll,
   initialSubTab = 'tagger',
   onReadinessUpdated,
+  workflows,
+  refreshVersion = 0,
+  models,
+  loras,
+  checkpoints,
+  onOpenImage,
+  onPushToast,
 }) => {
   const hasCivitaiKey = Boolean(healthData?.config?.hasCivitaiKey);
   const [activeSubTab, setActiveSubTab] = useState<SystemSubTab>(initialSubTab);
@@ -746,6 +769,20 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
             }}
           />
         </div>
+      )}
+
+      {activeSubTab === 'workflow' && (
+        <WorkflowLibraryView
+          embedded
+          workflows={workflows}
+          refreshVersion={refreshVersion}
+          models={models}
+          loras={loras}
+          checkpoints={checkpoints}
+          onRefresh={onRefreshAll}
+          onOpenImage={onOpenImage}
+          onPushToast={onPushToast}
+        />
       )}
 
       {activeSubTab === 'civitai' && hasCivitaiKey && (

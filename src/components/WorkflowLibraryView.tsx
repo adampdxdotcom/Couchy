@@ -1,21 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Code,
   Download,
-  Play,
+  Network,
   RotateCcw,
   Save,
   Sliders,
 } from 'lucide-react';
 import { api } from '../api/client.ts';
-import { renderDependencyLabel } from './GalleryGridView.tsx';
 import type {
   AppToastMessage,
   ImageRecord,
   LoraExplorerItem,
   ModelInventoryItem,
-  ReproductionValidationResult,
   WorkflowLibraryItem,
 } from '../shared/types.ts';
 import {
@@ -25,18 +22,17 @@ import {
   filterClipModels,
   resolveDefaultWorkflow,
 } from '../shared/utils.ts';
-import {
-  WorkflowReproductionHistory,
-  type WorkflowReproJob,
-} from './workflows/WorkflowReproductionHistory.tsx';
 import { ExportPromptModal } from './workflows/WorkflowModals.tsx';
 import { WorkflowGraphInspector } from './workflows/WorkflowGraphInspector.tsx';
+import { WorkflowNodeGraphView } from './workflows/WorkflowNodeGraphView.tsx';
 import {
   applyPowerLoraEntriesToInputs,
   type PowerLoraEntry,
 } from './workflows/PowerLoraLoaderEditor.tsx';
-
 import { useScopedGalleryImages } from '../hooks/useScopedGalleryImages.ts';
+
+// Raw JSON editor is intentionally disabled while disk JSON is the structural source of truth.
+const RAW_JSON_EDITOR_ENABLED = false;
 
 interface WorkflowLibraryViewProps {
   workflows: WorkflowLibraryItem[];
@@ -47,10 +43,12 @@ interface WorkflowLibraryViewProps {
   onRefresh: () => Promise<void>;
   onOpenImage: (img: ImageRecord) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  embedded?: boolean;
 }
 
 /**
- * Orchestrator view for managing, inspecting, and editing ComfyUI workflows.
+ * System workflow inspector and defaults editor supporting structured node settings
+ * and a read-only visual node graph.
  */
 export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
   workflows,
@@ -61,6 +59,7 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
   onRefresh,
   onOpenImage,
   onPushToast,
+  embedded = false,
 }) => {
   const [selectedWfId, setSelectedWfId] = useState<number | null>(null);
   const [selectedWfDetail, setSelectedWfDetail] = useState<any>(null);
@@ -83,8 +82,8 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
     refreshVersion
   );
 
-  // Editor mode: structured graphical settings vs raw JSON
-  const [editorMode, setEditorMode] = useState<'structured' | 'json'>('structured');
+  // Editor mode: structured node settings, read-only node graph, or (disabled) raw JSON
+  const [editorMode, setEditorMode] = useState<'structured' | 'graph' | 'json'>('structured');
   const [nodeSearchFilter, setNodeSearchFilter] = useState('');
 
   // Editable Draft State
@@ -105,10 +104,6 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showExportPromptModal, setShowExportPromptModal] = useState(false);
 
-  // Validation & Test Run state
-  const [validation, setValidation] = useState<ReproductionValidationResult | null>(null);
-  const [reproJobs, setReproJobs] = useState<WorkflowReproJob[]>([]);
-
   // Auto-select default or first workflow on initial load
   useEffect(() => {
     if (selectedWfId === null && workflows.length > 0) {
@@ -125,19 +120,6 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
   const loraOptions = useMemo(() => filterLoraModels(loras, models), [loras, models]);
   const vaeOptions = useMemo(() => filterVaeModels(models), [models]);
   const clipOptions = useMemo(() => filterClipModels(models), [models]);
-
-  const loadJobs = useCallback(async () => {
-    try {
-      const res = await api.listReproductionJobs();
-      setReproJobs((res.items || []) as WorkflowReproJob[]);
-    } catch (err: any) {
-      console.warn('Failed to load reproduction jobs:', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadJobs();
-  }, [loadJobs]);
 
   // Load detailed workflow record when selection changes
   const loadWorkflowDetail = useCallback(async (id: number) => {
@@ -164,7 +146,6 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
       setDraftGraph(parsedGraph);
       setRawJsonText(formattedJson);
       setRawJsonError(null);
-      setValidation(null);
       setStatusMsg(null);
 
       setBaselineSnapshot({
@@ -261,7 +242,7 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
     }
   };
 
-  // Keep structured draftGraph in sync when raw JSON text is edited
+  // Keep structured draftGraph in sync when raw JSON text is edited (retained while JSON tab is disabled)
   const handleRawJsonChange = (val: string) => {
     setRawJsonText(val);
     try {
@@ -275,7 +256,7 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
     }
   };
 
-  // Persist updated workflow settings and JSON graph to server
+  // Persist updated workflow defaults to server
   const handleSaveWorkflow = async (): Promise<boolean> => {
     if (!selectedWfDetail) return false;
     setIsSaving(true);
@@ -305,7 +286,7 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
         visualWorkflowJson: isVisualOnly ? finalJsonString : selectedWfDetail.visual_workflow_json,
       });
 
-      setStatusMsg('Workflow saved successfully!');
+      setStatusMsg('Workflow defaults saved successfully!');
       onPushToast?.(`Saved workflow "${draftName || selectedWfDetail.name}"`, 'success');
       await onRefresh();
       await loadWorkflowDetail(selectedWfDetail.id);
@@ -342,253 +323,219 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
     }
   };
 
-  const handleValidateWorkflow = async (wfId: number) => {
-    try {
-      const res = await api.validateReproduction({ workflowId: wfId });
-      setValidation(res);
-      onPushToast?.(`Validation format: ${res.workflowFormat}`, 'info');
-    } catch (err: any) {
-      onPushToast?.(`Validation error: ${err.message}`, 'error');
-    }
-  };
-
-  const handleSubmitWorkflow = async (wfId: number) => {
-    try {
-      const res = await api.submitReproduction({ workflowId: wfId });
-      onPushToast?.(
-        `Submitted to ComfyUI (Prompt ID: ${res.job?.comfyui_prompt_id || 'queued'})`,
-        'success'
-      );
-      await loadJobs();
-      await onRefresh();
-    } catch (err: any) {
-      onPushToast?.(`Submission failed: ${err.message}`, 'error');
-    }
+  const handleJumpToNodeSettings = (searchQuery: string) => {
+    setNodeSearchFilter(searchQuery);
+    setEditorMode('structured');
   };
 
   const displayWorkflowTitle = (draftName || selectedWfDetail?.name || 'System Workflow')
     .replace(/\s*\(Default\)\s*/gi, '')
     .trim();
 
-  return (
-    <div className="px-6 py-6 max-w-4xl mx-auto space-y-6">
-      {/* Top Header */}
-      <div className="text-center space-y-1">
-        <h1 className="text-xl font-display font-semibold text-zinc-100">System Workflow</h1>
-        <p className="text-xs text-zinc-400">
-          Configure the primary Krea2_turbo workflow nodes, assign diffusion models and LoRAs from
-          discovered local files, or export JSON.
-        </p>
-      </div>
+  const content = (
+    <div className="space-y-5">
+      {!embedded && (
+        <div className="text-center space-y-1">
+          <h1 className="text-xl font-display font-semibold text-zinc-100">System Workflow</h1>
+          <p className="text-xs text-zinc-400">
+            Configure the studio workflow defaults, inspect COUCHY:* node hooks, or export JSON.
+          </p>
+        </div>
+      )}
 
-      {/* Centered Active Workflow Controls */}
-      <div>
-        {selectedWfDetail ? (
-          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-5 text-xs">
-            {/* Action Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-800">
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-base font-display font-semibold text-zinc-100 truncate">
-                    {displayWorkflowTitle}
-                  </h3>
-                  {isDirty && (
-                    <span className="text-[11px] font-medium text-amber-400">
-                      · Unsaved Changes
-                    </span>
-                  )}
-                </div>
-                <p className="text-zinc-400 font-mono text-[11px]">
-                  ID #{selectedWfDetail.id} · SHA256: {selectedWfDetail.workflow_hash.slice(0, 16)}…
-                </p>
+      {selectedWfDetail ? (
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-5 text-xs">
+          {/* Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-800">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-display font-semibold text-zinc-100 truncate">
+                  {displayWorkflowTitle}
+                </h3>
+                {isDirty && (
+                  <span className="text-[11px] font-medium text-amber-400">
+                    &middot; Unsaved Changes
+                  </span>
+                )}
               </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={!isDirty || isSaving}
-                  onClick={handleCancelEdits}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isSaving || Boolean(rawJsonError)}
-                  onClick={handleSaveWorkflow}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isSaving ? 'Saving…' : 'Save'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleExportClick}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export</span>
-                </button>
-              </div>
+              <p className="text-zinc-400 font-mono text-[11px]">
+                ID #{selectedWfDetail.id} &middot; SHA256: {selectedWfDetail.workflow_hash.slice(0, 16)}…
+              </p>
             </div>
 
-            {statusMsg && (
-              <div className="px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-indigo-300 font-mono text-[11px] flex items-center justify-between">
-                <span>{statusMsg}</span>
-                <button
-                  type="button"
-                  onClick={() => setStatusMsg(null)}
-                  className="text-zinc-500 hover:text-zinc-300 cursor-pointer"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!isDirty || isSaving}
+                onClick={handleCancelEdits}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
 
-              {/* Mode Switcher & Test Run */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setEditorMode('structured')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      editorMode === 'structured'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Sliders className="w-3.5 h-3.5" />
-                    <span>Structured Node Settings</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditorMode('json')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      editorMode === 'json'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Code className="w-3.5 h-3.5" />
-                    <span>Raw JSON Editor</span>
-                  </button>
-                </div>
+              <button
+                type="button"
+                disabled={isSaving || Boolean(rawJsonError)}
+                onClick={handleSaveWorkflow}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSaving ? 'Saving…' : 'Save'}</span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleValidateWorkflow(selectedWfDetail.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Play className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Validate & Test Run</span>
-                </button>
-              </div>
-
-              {validation && (
-                <div className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-lg space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-zinc-200">
-                      Format: {validation.workflowFormat}
-                    </span>
-                    {renderDependencyLabel(validation.readinessStatus)}
-                  </div>
-                  {validation.warnings.map((w, idx) => (
-                    <div key={idx} className="text-amber-300 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>{w}</span>
-                    </div>
-                  ))}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={!validation.canSubmit}
-                      onClick={() => handleSubmitWorkflow(selectedWfDetail.id)}
-                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-medium rounded cursor-pointer"
-                    >
-                      Submit to ComfyUI
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Sub-Panel: Structured Node Inspector OR Raw JSON */}
-              {editorMode === 'structured' ? (
-                draftGraph ? (
-                  <WorkflowGraphInspector
-                    draftGraph={draftGraph}
-                    nodeSearchFilter={nodeSearchFilter}
-                    onChangeSearchFilter={setNodeSearchFilter}
-                    diffusionModelOptions={diffusionModelOptions}
-                    loraOptions={loraOptions}
-                    vaeOptions={vaeOptions}
-                    clipOptions={clipOptions}
-                    onNodeFieldChange={handleNodeFieldChange}
-                    onPowerLoraChange={handlePowerLoraChange}
-                    onAddPowerLoraSlot={handleAddPowerLoraSlot}
-                  />
-                ) : (
-                  <p className="text-xs text-zinc-500 italic p-4 text-center">
-                    No structured graph data available for this workflow.
-                  </p>
-                )
-              ) : (
-                /* RAW JSON EDITOR TAB */
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-zinc-300 flex items-center gap-1.5">
-                      <Code className="w-3.5 h-3.5 text-indigo-400" />
-                      <span>Editable Workflow JSON</span>
-                    </span>
-                    {rawJsonError ? (
-                      <span className="text-rose-400 font-mono text-[11px]">{rawJsonError}</span>
-                    ) : (
-                      <span className="text-emerald-400 font-mono text-[11px]">Valid JSON</span>
-                    )}
-                  </div>
-                  <textarea
-                    rows={22}
-                    value={rawJsonText}
-                    onChange={(e) => handleRawJsonChange(e.target.value)}
-                    className="w-full p-3 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              )}
-
-              {/* Associated Images */}
-              <div className="space-y-2 pt-2 border-t border-zinc-800">
-                <span className="font-medium text-zinc-300 block">
-                  Associated Images Using This Workflow
-                </span>
-                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-                  {associatedWorkflowImages.map((img) => (
-                      <div
-                        key={img.id}
-                        onClick={() => onOpenImage(img)}
-                        className="aspect-square bg-zinc-950 border border-zinc-800 rounded overflow-hidden cursor-pointer"
-                      >
-                        <img
-                          src={img.thumbnailUrl}
-                          alt={img.filename}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    ))}
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={handleExportClick}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export</span>
+              </button>
             </div>
-          ) : (
-            <div className="bg-zinc-900/50 border border-zinc-800 rounded-xl p-10 text-center text-xs text-zinc-500">
-              Loading system workflow configuration…
+          </div>
+
+          {statusMsg && (
+            <div className="px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-indigo-300 font-mono text-[11px] flex items-center justify-between">
+              <span>{statusMsg}</span>
+              <button
+                type="button"
+                onClick={() => setStatusMsg(null)}
+                className="text-zinc-500 hover:text-zinc-300 cursor-pointer"
+              >
+                Dismiss
+              </button>
             </div>
           )}
-      </div>
 
-      {/* Historical Execution History Table */}
-      <WorkflowReproductionHistory jobs={reproJobs} onRefresh={loadJobs} />
+          {/* Mode Switcher: Structured Node Settings vs Read-Only Node Graph */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setEditorMode('structured')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  editorMode === 'structured'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Structured Node Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorMode('graph')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  editorMode === 'graph'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Network className="w-3.5 h-3.5" />
+                <span>Node Graph</span>
+              </button>
+              {RAW_JSON_EDITOR_ENABLED && (
+                <button
+                  type="button"
+                  onClick={() => setEditorMode('json')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    editorMode === 'json'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Code className="w-3.5 h-3.5" />
+                  <span>Raw JSON Editor</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Sub-Panel: Structured Node Inspector, Visual Node Graph, or (Disabled) Raw JSON */}
+          {editorMode === 'structured' ? (
+            draftGraph ? (
+              <WorkflowGraphInspector
+                draftGraph={draftGraph}
+                nodeSearchFilter={nodeSearchFilter}
+                onChangeSearchFilter={setNodeSearchFilter}
+                diffusionModelOptions={diffusionModelOptions}
+                loraOptions={loraOptions}
+                vaeOptions={vaeOptions}
+                clipOptions={clipOptions}
+                onNodeFieldChange={handleNodeFieldChange}
+                onPowerLoraChange={handlePowerLoraChange}
+                onAddPowerLoraSlot={handleAddPowerLoraSlot}
+              />
+            ) : (
+              <p className="text-xs text-zinc-500 italic p-4 text-center">
+                No structured graph data available for this workflow.
+              </p>
+            )
+          ) : editorMode === 'graph' ? (
+            draftGraph ? (
+              <WorkflowNodeGraphView
+                graph={draftGraph}
+                onJumpToNodeSettings={handleJumpToNodeSettings}
+              />
+            ) : (
+              <p className="text-xs text-zinc-500 italic p-4 text-center">
+                No graph data available to visualize.
+              </p>
+            )
+          ) : RAW_JSON_EDITOR_ENABLED ? (
+            /* RAW JSON EDITOR TAB (disabled via RAW_JSON_EDITOR_ENABLED flag) */
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-zinc-300 flex items-center gap-1.5">
+                  <Code className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Editable Workflow JSON</span>
+                </span>
+                {rawJsonError ? (
+                  <span className="text-rose-400 font-mono text-[11px]">{rawJsonError}</span>
+                ) : (
+                  <span className="text-emerald-400 font-mono text-[11px]">Valid JSON</span>
+                )}
+              </div>
+              <textarea
+                rows={22}
+                value={rawJsonText}
+                onChange={(e) => handleRawJsonChange(e.target.value)}
+                className="w-full p-3 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          ) : null}
+
+          {/* Associated Images */}
+          {associatedWorkflowImages.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-zinc-800">
+              <span className="font-medium text-zinc-300 block">
+                Associated Images Using This Workflow
+              </span>
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                {associatedWorkflowImages.map((img) => (
+                  <div
+                    key={img.id}
+                    onClick={() => onOpenImage(img)}
+                    className="aspect-square bg-zinc-950 border border-zinc-800 rounded overflow-hidden cursor-pointer"
+                  >
+                    <img
+                      src={img.thumbnailUrl}
+                      alt={img.filename}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-zinc-900/50 border border-zinc-800 rounded-xl p-10 text-center text-xs text-zinc-500">
+          Loading system workflow configuration…
+        </div>
+      )}
 
       {/* Export Unsaved Changes Confirmation Modal */}
       <ExportPromptModal
@@ -609,4 +556,6 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
       />
     </div>
   );
+
+  return embedded ? content : <div className="px-6 py-6 max-w-4xl mx-auto">{content}</div>;
 };

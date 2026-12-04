@@ -15,7 +15,6 @@ import { ImageInspectorDrawer } from './components/ImageInspectorDrawer.tsx';
 import { CharacterExplorerView } from './components/CharacterExplorerView.tsx';
 import { GenerationStudioView } from './components/GenerationStudioView.tsx';
 import { LoraAndModelManagerView } from './components/LoraAndModelManagerView.tsx';
-import { WorkflowLibraryView } from './components/WorkflowLibraryView.tsx';
 import { CivitaiWorkspaceView } from './components/CivitaiWorkspaceView.tsx';
 import { SystemAndBackupView, type SystemSubTab } from './components/SystemAndBackupView.tsx';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
@@ -524,19 +523,6 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'workflows' && (
-          <WorkflowLibraryView
-            workflows={workspace.workflows}
-            refreshVersion={workspace.refreshVersion}
-            models={workspace.models}
-            loras={workspace.visibleLoras}
-            checkpoints={workspace.checkpoints}
-            onRefresh={refreshAll}
-            onOpenImage={(img) => openInspectedImage(img.id, null, img)}
-            onPushToast={toasts.pushToast}
-          />
-        )}
-
         {activeTab === 'civitai' && hasCivitaiKey && (
           <CivitaiWorkspaceView
             characters={workspace.characters}
@@ -557,6 +543,13 @@ export default function App() {
             onRefreshAll={refreshAll}
             initialSubTab={systemSubTab}
             onReadinessUpdated={setReadiness}
+            workflows={workspace.workflows}
+            refreshVersion={workspace.refreshVersion}
+            models={workspace.models}
+            loras={workspace.visibleLoras}
+            checkpoints={workspace.checkpoints}
+            onOpenImage={(img) => openInspectedImage(img.id, null, img)}
+            onPushToast={toasts.pushToast}
           />
         )}
       </main>
