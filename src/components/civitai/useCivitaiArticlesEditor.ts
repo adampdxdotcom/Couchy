@@ -8,7 +8,7 @@ import type {
   CivitaiArticleSummary,
 } from '../../shared/apiTypes.ts';
 
-export type ArticleEditorMode = 'new' | 'edit_existing';
+export type ArticleEditorMode = 'gallery' | 'new' | 'edit_existing';
 
 export interface ArticleSaveResult {
   id: number;
@@ -28,7 +28,7 @@ export interface ArticleInsertImageSignal {
  * gallery image uploads, preserved Civitai block tracking, and draft/publish saves.
  */
 export function useCivitaiArticlesEditor() {
-  const [mode, setMode] = useState<ArticleEditorMode>('new');
+  const [mode, setMode] = useState<ArticleEditorMode>('gallery');
   const [articles, setArticles] = useState<CivitaiArticleSummary[]>([]);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -127,6 +127,7 @@ export function useCivitaiArticlesEditor() {
   const selectArticleToEdit = useCallback(
     (articleId: number | null) => {
       if (articleId) {
+        setMode('edit_existing');
         void loadArticleForEdit(articleId);
       } else {
         setSelectedArticleId(null);
@@ -135,6 +136,19 @@ export function useCivitaiArticlesEditor() {
     },
     [loadArticleForEdit]
   );
+
+  const openNewArticle = useCallback(() => {
+    resetFormForNew();
+    setMode('new');
+  }, [resetFormForNew]);
+
+  const returnToGallery = useCallback(() => {
+    setMode('gallery');
+    setSaveError(null);
+    setSaveResult(null);
+    setInlineUploadError(null);
+    setDetailError(null);
+  }, []);
 
   const handleModeSwitch = useCallback(
     (nextMode: ArticleEditorMode) => {
@@ -145,7 +159,7 @@ export function useCivitaiArticlesEditor() {
       setInlineUploadError(null);
       if (nextMode === 'new') {
         resetFormForNew();
-      } else if (selectedArticleId) {
+      } else if (nextMode === 'edit_existing' && selectedArticleId) {
         void loadArticleForEdit(selectedArticleId);
       }
     },
@@ -302,6 +316,8 @@ export function useCivitaiArticlesEditor() {
     loadArticlesList,
     loadArticleForEdit,
     selectArticleToEdit,
+    openNewArticle,
+    returnToGallery,
     handleModeSwitch,
     clearCoverImage,
     handleGalleryImageSelected,

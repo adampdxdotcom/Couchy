@@ -1,6 +1,7 @@
 import React from 'react';
-import { AlertTriangle, FileText, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, FileText, Plus, RefreshCw } from 'lucide-react';
 import type { CharacterProfile } from '../../shared/types.ts';
+import { CivitaiArticleGalleryGrid } from './CivitaiArticleGalleryGrid.tsx';
 import { CivitaiArticleGalleryPickerModal } from './CivitaiArticleGalleryPickerModal.tsx';
 import { CivitaiArticleSelectorCard } from './CivitaiArticleSelectorCard.tsx';
 import { CivitaiArticleEditorForm } from './CivitaiArticleEditorForm.tsx';
@@ -11,65 +12,71 @@ interface CivitaiArticlesSectionProps {
 }
 
 /**
- * Civitai Articles composer & editor supporting New Article and Edit Existing
- * modes, rich TipTap formatting, inline Couchy gallery image uploads, cover
- * image selection, draft-first publishing, and article engagement stats.
+ * Civitai Articles workspace defaulting to a visual card gallery of existing
+ * Draft and Published articles, with New Article creation and rich-text editing.
  */
 export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ characters }) => {
   const editor = useCivitaiArticlesEditor();
+  const isGallery = editor.mode === 'gallery';
 
   return (
     <section className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
       {/* Header Bar */}
       <div className="px-5 py-3.5 border-b border-zinc-800 bg-zinc-950/60 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center shrink-0">
             <FileText className="w-4 h-4 text-indigo-300" />
           </div>
-          <div>
-            <h3 className="text-sm font-display font-semibold text-zinc-100">Articles</h3>
+          <div className="min-w-0">
+            <h3 className="text-sm font-display font-semibold text-zinc-100">
+              Articles{isGallery && editor.articles.length > 0 ? ` (${editor.articles.length})` : ''}
+            </h3>
             <p className="text-[11px] text-zinc-400">
-              Draft or edit Civitai articles with rich formatting and Couchy gallery images.
+              {editor.mode === 'new'
+                ? 'Draft or publish a new Civitai article with Couchy gallery images.'
+                : editor.mode === 'edit_existing'
+                ? 'Editing an existing Civitai article.'
+                : 'Browse your Civitai articles and drafts, or compose a new one.'}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* New / Edit Existing toggle */}
-          <div className="inline-flex rounded-lg bg-zinc-950 border border-zinc-800 p-0.5">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isGallery && (
             <button
               type="button"
-              onClick={() => editor.handleModeSwitch('new')}
-              className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                editor.mode === 'new'
-                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
-                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-              }`}
+              disabled={editor.isSaving}
+              onClick={editor.returnToGallery}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-200 hover:text-white text-[11px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
             >
-              New Article
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>All Articles</span>
             </button>
-            <button
-              type="button"
-              onClick={() => editor.handleModeSwitch('edit_existing')}
-              className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                editor.mode === 'edit_existing'
-                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
-                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-              }`}
-            >
-              Edit Existing{editor.articles.length > 0 ? ` (${editor.articles.length})` : ''}
-            </button>
-          </div>
+          )}
 
-          <button
-            type="button"
-            disabled={editor.isLoadingList}
-            onClick={() => void editor.loadArticlesList()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${editor.isLoadingList ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+          {isGallery && (
+            <button
+              type="button"
+              disabled={editor.isLoadingList}
+              onClick={() => void editor.loadArticlesList()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${editor.isLoadingList ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          )}
+
+          {editor.mode !== 'new' && (
+            <button
+              type="button"
+              disabled={editor.isSaving}
+              onClick={editor.openNewArticle}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Article</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -80,6 +87,15 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
             <span>{editor.listError}</span>
           </div>
+        )}
+
+        {isGallery && (
+          <CivitaiArticleGalleryGrid
+            articles={editor.articles}
+            isLoading={editor.isLoadingList}
+            onEditArticle={(id) => editor.selectArticleToEdit(id)}
+            onNewArticle={editor.openNewArticle}
+          />
         )}
 
         {editor.mode === 'edit_existing' && (
