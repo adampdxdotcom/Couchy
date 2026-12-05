@@ -255,12 +255,14 @@ export type CivitaiDomain = 'civitai.com' | 'civitai.red';
 
 export type CivitaiShareUploadMode = 'original_png' | 'jpeg_exif';
 
-export type CivitaiPostStatus = 'draft' | 'published';
+export type CivitaiPostStatus = 'draft' | 'scheduled' | 'published';
+export type CivitaiPostPublishMode = 'draft' | 'publish' | 'schedule';
 
 export type CivitaiShareFilterMode =
   | ''
   | 'shared'
   | 'draft'
+  | 'scheduled'
   | 'published'
   | 'has_activity'
   | 'unseen_activity';
@@ -359,6 +361,7 @@ export interface CivitaiShareSummary {
   status: CivitaiPostStatus;
   totalDrafts: number;
   publishedCount: number;
+  scheduledAt?: string | null;
   reactionCount: number;
   reactionBreakdown?: CivitaiReactionBreakdown;
   commentCount: number;
@@ -375,6 +378,7 @@ export interface CivitaiDraftRecord {
   uploadMode: CivitaiShareUploadMode;
   modelVersionId: number | null;
   status: CivitaiPostStatus;
+  scheduledAt?: string | null;
   civitaiImageId: number | null;
   publishedUrl: string | null;
   reactionCount: number;
@@ -496,19 +500,42 @@ export interface CivitaiShareDraftRequest {
   uploadMode?: CivitaiShareUploadMode;
   shareScope?: 'single' | 'stack';
   selectedImageIds?: number[];
+  publishMode?: CivitaiPostPublishMode;
+  scheduledAt?: string | null;
 }
 
 export interface CivitaiShareDraftResponse {
   ok: boolean;
   shareScope?: 'single' | 'stack';
+  publishMode?: CivitaiPostPublishMode;
   postId: number;
   domain: CivitaiDomain;
   draftUrl: string;
+  publishedUrl?: string | null;
+  scheduledAt?: string | null;
+  publishWarning?: string | null;
+  publishFailed?: boolean;
   uploadMode: CivitaiShareUploadMode;
   uploadedCount?: number;
   jpegFallbackCount?: number;
   processingImageIds: number[];
   draft: CivitaiDraftRecord;
+}
+
+export interface CivitaiPostPublishRequest {
+  action: 'publish' | 'schedule';
+  scheduledAt?: string | null;
+}
+
+export interface CivitaiPostPublishResponse {
+  ok: boolean;
+  postId: number;
+  status: 'published' | 'scheduled';
+  publishedAt: string;
+  scheduledAt: string | null;
+  publishedUrl: string | null;
+  draftUrl: string;
+  draft: CivitaiDraftRecord | null;
 }
 
 export interface CivitaiUserProfileBadge {

@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client.ts';
+import {
+  formatDefaultLocalSchedule,
+  formatScheduledLabel,
+  validateLocalScheduleInput,
+} from './CivitaiPostScheduleControls.tsx';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
   CivitaiModelVersionCandidate,
+  CivitaiPostPublishMode,
   CivitaiShareDraftResponse,
   CivitaiShareEligibilityResponse,
   CivitaiShareUploadMode,
@@ -139,7 +145,13 @@ export function useCivitaiDraftForm({
       'civitai.com'
   );
 
+  const [publishMode, setPublishMode] = useState<CivitaiPostPublishMode>('draft');
+  const [scheduledAtLocal, setScheduledAtLocal] = useState<string>(() =>
+    formatDefaultLocalSchedule(60)
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRetryingPublish, setIsRetryingPublish] = useState(false);
+  const [retryPublishError, setRetryPublishError] = useState<string | null>(null);
   const [submitMode, setSubmitMode] = useState<CivitaiShareUploadMode>('original_png');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [needsJpegFallback, setNeedsJpegFallback] = useState(false);
@@ -244,6 +256,16 @@ export function useCivitaiDraftForm({
     setSelectedStackIds(stack.eligibleItems.map((i) => i.imageId));
   };
 
+  const handleChangePublishMode = (nextMode: CivitaiPostPublishMode) => {
+    setPublishMode(nextMode);
+    setErrorMsg(null);
+  };
+
+  const handleChangeScheduledAtLocal = (nextVal: string) => {
+    setScheduledAtLocal(nextVal);
+    setErrorMsg(null);
+  };
+
   const handleSubmitDraft = async (mode: CivitaiShareUploadMode) => {
     if (isSubmitting) return;
     if (shareScope === 'stack' && selectedStackIds.length === 0) {
@@ -251,9 +273,20 @@ export function useCivitaiDraftForm({
       return;
     }
 
+    let validatedScheduledIso: string | null = null;
+    if (publishMode === 'schedule') {
+      const check = validateLocalScheduleInput(scheduledAtLocal);
+      if (!check.ok) {
+        setErrorMsg(check.error);
+        return;
+      }
+      validatedScheduledIso = check.iso;
+    }
+
     setIsSubmitting(true);
     setSubmitMode(mode);
     setErrorMsg(null);
+    setRetryPublishError(null);
     if (mode === 'jpeg_exif') {
       setNeedsJpegFallback(false);
     }
@@ -275,23 +308,37 @@ export function useCivitaiDraftForm({
         uploadMode: mode,
         shareScope,
         selectedImageIds: orderedSelectedIds,
+        publishMode,
+        scheduledAt: validatedScheduledIso,
       });
 
       setCreatedResult(res);
       onDraftCreated(res.draft);
 
-      if (res.shareScope === 'stack') {
-        const count = res.uploadedCount ?? orderedSelectedIds?.length ?? 1;
-        const fb = res.jpegFallbackCount ? ` · ${res.jpegFallbackCount} JPEG+EXIF` : '';
+      const scopeLabel =
+        res.shareScope === 'stack'
+          ? `stack (${res.uploadedCount ?? orderedSelectedIds?.length ?? 1} images${
+              res.jpegFallbackCount ? ` · ${res.jpegFallbackCount} JPEG+EXIF` : ''
+            })`
+          : mode === 'jpeg_exif'
+          ? 'JPEG+EXIF'
+          : 'PNG';
+
+      if (res.publishFailed) {
         onPushToast?.(
-          `Created Civitai stack draft #${res.postId} (${count} images${fb})`,
+          `Saved Civitai draft #${res.postId}, but publishing needs retry.`,
+          'warning'
+        );
+      } else if (res.publishMode === 'publish') {
+        onPushToast?.(`Published Civitai post #${res.postId} (${scopeLabel})`, 'success');
+      } else if (res.publishMode === 'schedule') {
+        const when = formatScheduledLabel(res.scheduledAt);
+        onPushToast?.(
+          `Scheduled Civitai post #${res.postId}${when ? ` for ${when}` : ''}`,
           'success'
         );
       } else {
-        onPushToast?.(
-          `Created Civitai draft #${res.postId} (${mode === 'jpeg_exif' ? 'JPEG+EXIF' : 'PNG'})`,
-          'success'
-        );
+        onPushToast?.(`Created Civitai draft #${res.postId} (${scopeLabel})`, 'success');
       }
     } catch (err: any) {
       const isTooLarge = err?.code === 'PAYLOAD_TOO_LARGE' || err?.status === 413;
@@ -302,10 +349,55 @@ export function useCivitaiDraftForm({
             'Original PNG exceeded Civitai upload size limits. You can retry with high-quality JPEG + EXIF generation parameters.'
         );
       } else {
-        setErrorMsg(err?.message || 'Failed to create Civitai draft.');
+        setErrorMsg(err?.message || 'Failed to share to Civitai.');
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  /** Retries publishing or scheduling an already-uploaded draft post without re-uploading images. */
+  const handleRetryPublishExisting = async (
+    action: 'publish' | 'schedule',
+    scheduledAtIso?: string | null
+  ) => {
+    if (!createdResult || isRetryingPublish) return;
+    setIsRetryingPublish(true);
+    setRetryPublishError(null);
+    try {
+      const res = await api.publishOrScheduleCivitaiPost(createdResult.postId, {
+        action,
+        scheduledAt: action === 'schedule' ? scheduledAtIso ?? null : null,
+      });
+      const updatedDraft = res.draft ?? {
+        ...createdResult.draft,
+        status: res.status,
+        scheduledAt: res.scheduledAt,
+        publishedUrl: res.publishedUrl,
+      };
+      setCreatedResult({
+        ...createdResult,
+        publishMode: action,
+        publishedUrl: res.publishedUrl,
+        scheduledAt: res.scheduledAt,
+        publishFailed: false,
+        publishWarning: undefined,
+        draft: updatedDraft,
+      });
+      onDraftCreated(updatedDraft);
+      if (action === 'publish') {
+        onPushToast?.(`Published Civitai post #${createdResult.postId}`, 'success');
+      } else {
+        const when = formatScheduledLabel(res.scheduledAt);
+        onPushToast?.(
+          `Scheduled Civitai post #${createdResult.postId}${when ? ` for ${when}` : ''}`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      setRetryPublishError(err?.message || 'Failed to update Civitai post publish state.');
+    } finally {
+      setIsRetryingPublish(false);
     }
   };
 
@@ -322,7 +414,11 @@ export function useCivitaiDraftForm({
     setTagInput,
     modelVersionId,
     targetDomain,
+    publishMode,
+    scheduledAtLocal,
     isSubmitting,
+    isRetryingPublish,
+    retryPublishError,
     submitMode,
     errorMsg,
     needsJpegFallback,
@@ -332,10 +428,13 @@ export function useCivitaiDraftForm({
     handleChangeDetail,
     handleChangeModelVersion,
     handleChangeDomain,
+    handleChangePublishMode,
+    handleChangeScheduledAtLocal,
     handleAddTag,
     handleRemoveTag,
     handleToggleStackId,
     handleSelectAllStackIds,
     handleSubmitDraft,
+    handleRetryPublishExisting,
   };
 }

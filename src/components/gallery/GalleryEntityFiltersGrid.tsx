@@ -271,8 +271,9 @@ export const GalleryEntityFiltersGrid: React.FC<GalleryEntityFiltersGridProps> =
               className="w-full px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded text-zinc-200"
             >
               <option value="">All Images (Shared & Unshared)</option>
-              <option value="shared">Shared on Civitai (Draft or Published)</option>
+              <option value="shared">Shared on Civitai (Draft, Scheduled, or Published)</option>
               <option value="draft">Civitai Drafts Only</option>
+              <option value="scheduled">Scheduled on Civitai</option>
               <option value="published">Published on Civitai</option>
               <option value="has_activity">Has Civitai Likes or Comments</option>
               <option value="unseen_activity">New Civitai Activity</option>

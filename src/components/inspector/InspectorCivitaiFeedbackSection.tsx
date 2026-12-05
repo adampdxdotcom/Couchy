@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -8,14 +9,22 @@ import {
   Pin,
   RefreshCw,
 } from 'lucide-react';
+import { api } from '../../api/client.ts';
+import {
+  CivitaiExistingPostPublishBar,
+  formatScheduledLabel,
+} from './CivitaiPostScheduleControls.tsx';
 import type {
   CivitaiCommentRecord,
+  CivitaiPostStatus,
   CivitaiReactionBreakdown,
 } from '../../shared/apiTypes.ts';
 
 interface InspectorCivitaiFeedbackSectionProps {
   activeImageId: number;
-  status: 'draft' | 'published';
+  status: CivitaiPostStatus;
+  primaryPostId?: number | null;
+  scheduledAt?: string | null;
   primaryUrl: string;
   hasUnseenActivity: boolean;
   reactionCount: number;
@@ -25,6 +34,8 @@ interface InspectorCivitaiFeedbackSectionProps {
   hasCivitaiKey: boolean;
   isRefreshing?: boolean;
   onRefresh?: () => void;
+  onPostStatusUpdated?: () => void;
+  onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigateToImage?: (imageId: number) => void;
 }
 
@@ -39,12 +50,15 @@ function formatCommentDate(raw: string | null): string {
 }
 
 /**
- * Desktop-only inspector section displaying the Civitai post status pill, explicit Heart vs. Emoji
- * reaction breakdown, and a collapsible image-linked comment thread below the header action bar.
+ * Inspector section displaying Civitai post status (Published / Scheduled / Draft),
+ * inline Publish Now / Schedule / Reschedule controls for unpublished posts,
+ * Heart vs. Emoji reaction breakdown, and collapsible comment thread.
  */
 export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackSectionProps> = ({
   activeImageId,
   status,
+  primaryPostId = null,
+  scheduledAt = null,
   primaryUrl,
   hasUnseenActivity,
   reactionCount,
@@ -54,26 +68,62 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   hasCivitaiKey,
   isRefreshing = false,
   onRefresh,
+  onPostStatusUpdated,
+  onPushToast,
   onNavigateToImage,
 }) => {
   // Comments start collapsed by default and reset whenever switching images
   const [isCommentsExpanded, setIsCommentsExpanded] = useState(false);
+  const [isUpdatingPublish, setIsUpdatingPublish] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
 
   useEffect(() => {
     setIsCommentsExpanded(false);
-  }, [activeImageId]);
+    setPublishError(null);
+  }, [activeImageId, primaryPostId]);
 
   const { heartCount, likeCount, laughCount, cryCount } = reactionBreakdown;
   const emojiTotal = likeCount + laughCount + cryCount;
   const hasDetailedReactions = heartCount > 0 || emojiTotal > 0;
   const displayedCommentCount = Math.max(commentCount, comments.length);
+  const isUnpublished = status === 'draft' || status === 'scheduled';
+  const canManagePublish = isUnpublished && primaryPostId != null && hasCivitaiKey;
+  const scheduledLabel = status === 'scheduled' ? formatScheduledLabel(scheduledAt) : '';
+
+  const handlePublishAction = async (action: 'publish' | 'schedule', targetIso?: string) => {
+    if (!primaryPostId || isUpdatingPublish) return;
+    setIsUpdatingPublish(true);
+    setPublishError(null);
+    try {
+      const res = await api.publishOrScheduleCivitaiPost(primaryPostId, {
+        action,
+        scheduledAt: action === 'schedule' ? targetIso ?? null : null,
+      });
+      if (action === 'publish') {
+        onPushToast?.(`Published Civitai post #${primaryPostId}`, 'success');
+      } else {
+        const when = formatScheduledLabel(res.scheduledAt);
+        onPushToast?.(
+          `Scheduled Civitai post #${primaryPostId}${when ? ` for ${when}` : ''}`,
+          'success'
+        );
+      }
+      onPostStatusUpdated?.();
+    } catch (err: any) {
+      setPublishError(err?.message || 'Failed to update Civitai post publish state.');
+    } finally {
+      setIsUpdatingPublish(false);
+    }
+  };
 
   return (
     <section
-      aria-label="Civitai Feedback"
-      className="hidden lg:block bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-2.5 min-w-0"
+      aria-label={isUnpublished ? 'Civitai Post' : 'Civitai Feedback'}
+      className={`${
+        isUnpublished ? 'block' : 'hidden lg:block'
+      } bg-zinc-950 border border-zinc-800 rounded-xl p-3 space-y-2.5 min-w-0`}
     >
-      {/* Top row: Published/Draft pill + section label + refresh + collapsible comments toggle */}
+      {/* Top row: Published/Scheduled/Draft pill + section label + refresh + collapsible comments toggle */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <a
@@ -85,17 +135,28 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
                 ? 'bg-amber-500/15 border-amber-500/45 text-amber-200 hover:bg-amber-500/25'
                 : status === 'published'
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25'
+                : status === 'scheduled'
+                ? 'bg-violet-500/15 border-violet-500/40 text-violet-200 hover:bg-violet-500/25'
                 : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
             }`}
-            title={status === 'published' ? 'Open published post on Civitai' : 'Open draft editor on Civitai'}
+            title={
+              status === 'published'
+                ? 'Open published post on Civitai'
+                : status === 'scheduled'
+                ? 'Open scheduled post editor on Civitai'
+                : 'Open draft editor on Civitai'
+            }
           >
             {hasUnseenActivity && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
-            <span>{status === 'published' ? 'Published' : 'Draft'}</span>
+            {status === 'scheduled' && <CalendarClock className="w-3 h-3 shrink-0" />}
+            <span>
+              {status === 'published' ? 'Published' : status === 'scheduled' ? 'Scheduled' : 'Draft'}
+            </span>
             <ExternalLink className="w-2.5 h-2.5 opacity-75" />
           </a>
 
           <span className="text-[11px] font-display font-semibold text-zinc-400 uppercase tracking-wider truncate">
-            Civitai Feedback
+            {isUnpublished ? 'Civitai Post' : 'Civitai Feedback'}
           </span>
         </div>
 
@@ -132,6 +193,27 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
           )}
         </div>
       </div>
+
+      {/* Scheduled date/time summary & inline Publish/Schedule/Reschedule controls for Draft or Scheduled posts */}
+      {isUnpublished && (
+        <div className="space-y-1.5">
+          {status === 'scheduled' && scheduledLabel && (
+            <div className="text-[11px] text-violet-300 font-mono tabular-nums">
+              Scheduled for {scheduledLabel}
+            </div>
+          )}
+          {canManagePublish && (
+            <CivitaiExistingPostPublishBar
+              status={status}
+              scheduledAt={scheduledAt}
+              isBusy={isUpdatingPublish}
+              errorMsg={publishError}
+              onPublishNow={() => void handlePublishAction('publish')}
+              onSchedule={(iso) => void handlePublishAction('schedule', iso)}
+            />
+          )}
+        </div>
+      )}
 
       {/* Reaction Breakdown: explicitly separating Heart reactions vs Emoji reactions */}
       {(hasDetailedReactions || reactionCount > 0) && (

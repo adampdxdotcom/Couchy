@@ -973,24 +973,25 @@ export function collapseSeriesInGalleryPool(pool: ImageRecord[]): ImageRecord[] 
       if (!mergedShareSummary) {
         mergedShareSummary = { ...s };
       } else {
-        const nextStatus =
-          mergedShareSummary.status === 'published' || s.status === 'published'
-            ? 'published'
-            : 'draft';
+        const rank = (status: string) =>
+          status === 'published' ? 3 : status === 'scheduled' ? 2 : 1;
+        const incomingWins = rank(s.status) > rank(mergedShareSummary.status);
+        const nextStatus = incomingWins ? s.status : mergedShareSummary.status;
         mergedShareSummary = {
           status: nextStatus,
+          scheduledAt:
+            nextStatus === 'scheduled'
+              ? incomingWins
+                ? s.scheduledAt ?? null
+                : mergedShareSummary.scheduledAt ?? s.scheduledAt ?? null
+              : null,
           totalDrafts: Math.max(mergedShareSummary.totalDrafts, s.totalDrafts),
           publishedCount: Math.max(mergedShareSummary.publishedCount, s.publishedCount),
           reactionCount: Math.max(mergedShareSummary.reactionCount, s.reactionCount),
           commentCount: Math.max(mergedShareSummary.commentCount, s.commentCount),
           hasActivity: mergedShareSummary.hasActivity || s.hasActivity,
           hasUnseenActivity: mergedShareSummary.hasUnseenActivity || s.hasUnseenActivity,
-          primaryUrl:
-            mergedShareSummary.status === 'published'
-              ? mergedShareSummary.primaryUrl
-              : s.status === 'published'
-              ? s.primaryUrl
-              : mergedShareSummary.primaryUrl,
+          primaryUrl: incomingWins ? s.primaryUrl : mergedShareSummary.primaryUrl,
         };
       }
     }

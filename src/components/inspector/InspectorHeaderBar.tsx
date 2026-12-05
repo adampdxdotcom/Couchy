@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BookmarkPlus,
+  CalendarClock,
   Dices,
   ExternalLink,
   Heart,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { CivitaiShareEligibilityResponse } from '../../shared/apiTypes.ts';
 import type { ImageRecord } from '../../shared/types.ts';
+import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
 import type { InspectorCivitaiVisualState } from './useInspectorCivitaiShare.ts';
 
 interface InspectorHeaderBarProps {
@@ -54,6 +56,9 @@ function getCivitaiShareButtonClass(
     if (visual.status === 'published') {
       return 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300/70 cursor-not-allowed';
     }
+    if (visual.status === 'scheduled') {
+      return 'bg-violet-500/10 border-violet-500/35 text-violet-300/70 cursor-not-allowed';
+    }
     return 'bg-sky-500/10 border-sky-500/35 text-sky-300/70 cursor-not-allowed';
   }
   if (visual.hasUnseenActivity) {
@@ -61,6 +66,9 @@ function getCivitaiShareButtonClass(
   }
   if (visual.status === 'published') {
     return 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer';
+  }
+  if (visual.status === 'scheduled') {
+    return 'bg-violet-500/15 border-violet-500/45 text-violet-300 hover:bg-violet-500/25 cursor-pointer';
   }
   if (visual.hasShare) {
     return 'bg-sky-500/15 border-sky-500/45 text-sky-300 hover:bg-sky-500/25 cursor-pointer';
@@ -75,7 +83,7 @@ function getCivitaiShareButtonTitle(
   status: CivitaiShareEligibilityResponse | null,
   visual: InspectorCivitaiVisualState
 ): string {
-  if (isLoading) return 'Checking Civitai draft sharing eligibility...';
+  if (isLoading) return 'Checking Civitai sharing eligibility...';
   if (!status) return 'Unable to verify Civitai sharing status';
   if (!canOpen) {
     return [...status.reasons, status.stack?.disabledReason].filter(Boolean).join(' ');
@@ -86,13 +94,17 @@ function getCivitaiShareButtonTitle(
   if (visual.status === 'published') {
     return `Published on Civitai (${visual.reactionCount} likes · ${visual.commentCount} comments)`;
   }
+  if (visual.status === 'scheduled') {
+    const when = formatScheduledLabel(visual.scheduledAt);
+    return when ? `Scheduled on Civitai for ${when}` : 'Scheduled on Civitai';
+  }
   if (visual.hasShare) {
-    return `Share on Civitai as Private Draft (${visual.totalDrafts} draft(s) already created)`;
+    return `Share to Civitai (${visual.totalDrafts} draft(s) already created)`;
   }
   if (!status.eligible && status.stack?.eligible) {
-    return `Share stack on Civitai as Private Draft (${status.stack.eligibleCount} eligible images)`;
+    return `Share stack to Civitai (${status.stack.eligibleCount} eligible images)`;
   }
-  return 'Share on Civitai as Private Draft';
+  return 'Share to Civitai (Draft, Publish Now, or Schedule)';
 }
 
 /**
@@ -252,7 +264,7 @@ export const InspectorHeaderBar: React.FC<InspectorHeaderBarProps> = ({
           )}
         </button>
 
-        {/* Civitai Published / Draft External Link Badge */}
+        {/* Civitai Published / Scheduled / Draft External Link Badge */}
         {civitaiVisualState.hasShare && civitaiVisualState.primaryUrl && (
           <a
             href={civitaiVisualState.primaryUrl}
@@ -265,12 +277,20 @@ export const InspectorHeaderBar: React.FC<InspectorHeaderBarProps> = ({
                 ? 'bg-amber-500/15 border-amber-500/45 text-amber-200 hover:bg-amber-500/25'
                 : civitaiVisualState.status === 'published'
                   ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25'
-                  : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
+                  : civitaiVisualState.status === 'scheduled'
+                    ? 'bg-violet-500/15 border-violet-500/40 text-violet-200 hover:bg-violet-500/25'
+                    : 'bg-sky-500/15 border-sky-500/40 text-sky-200 hover:bg-sky-500/25'
             }`}
             title={
               civitaiVisualState.status === 'published'
                 ? 'Open published post on Civitai'
-                : 'Open draft editor on Civitai'
+                : civitaiVisualState.status === 'scheduled'
+                  ? `Scheduled on Civitai${
+                      civitaiVisualState.scheduledAt
+                        ? ` for ${formatScheduledLabel(civitaiVisualState.scheduledAt)}`
+                        : ''
+                    } — click to open editor`
+                  : 'Open draft editor on Civitai'
             }
           >
             {civitaiActivityNotificationsEnabled && civitaiVisualState.hasUnseenActivity && (
@@ -297,6 +317,11 @@ export const InspectorHeaderBar: React.FC<InspectorHeaderBarProps> = ({
                     </span>
                   )}
               </>
+            ) : civitaiVisualState.status === 'scheduled' ? (
+              <span className="inline-flex items-center gap-1">
+                <CalendarClock className="w-3 h-3 shrink-0" />
+                <span>Scheduled</span>
+              </span>
             ) : (
               <span>Draft</span>
             )}

@@ -9,7 +9,9 @@ import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
 
 export interface InspectorCivitaiVisualState {
   hasShare: boolean;
-  status: 'draft' | 'published' | null;
+  status: 'draft' | 'scheduled' | 'published' | null;
+  primaryPostId: number | null;
+  scheduledAt: string | null;
   totalDrafts: number;
   reactionCount: number;
   reactionBreakdown: CivitaiReactionBreakdown;
@@ -154,7 +156,13 @@ export function useInspectorCivitaiShare({
     const summary = activeImage.civitaiShareSummary ?? null;
     if (drafts && drafts.length > 0) {
       const publishedDrafts = drafts.filter((d) => d.status === 'published');
-      const isPublished = publishedDrafts.length > 0;
+      const scheduledDrafts = drafts.filter((d) => d.status === 'scheduled');
+      const resolvedStatus: 'published' | 'scheduled' | 'draft' =
+        publishedDrafts.length > 0
+          ? 'published'
+          : scheduledDrafts.length > 0
+          ? 'scheduled'
+          : 'draft';
       const seenPostIds = new Set<number>();
       const seenCommentKeys = new Set<string>();
       const comments: CivitaiCommentRecord[] = [];
@@ -183,10 +191,12 @@ export function useInspectorCivitaiShare({
           }
         }
       }
-      const primary = publishedDrafts[0] || drafts[0];
+      const primary = publishedDrafts[0] || scheduledDrafts[0] || drafts[0];
       return {
         hasShare: true,
-        status: isPublished ? 'published' : 'draft',
+        status: resolvedStatus,
+        primaryPostId: primary.civitaiPostId ?? null,
+        scheduledAt: resolvedStatus === 'scheduled' ? primary.scheduledAt ?? null : null,
         totalDrafts: drafts.length,
         reactionCount,
         reactionBreakdown: { heartCount, likeCount, laughCount, cryCount },
@@ -201,6 +211,8 @@ export function useInspectorCivitaiShare({
       return {
         hasShare: true,
         status: summary.status,
+        primaryPostId: null,
+        scheduledAt: summary.scheduledAt ?? null,
         totalDrafts: summary.totalDrafts,
         reactionCount: summary.reactionCount,
         reactionBreakdown: summary.reactionBreakdown ?? emptyBreakdown,
@@ -214,6 +226,8 @@ export function useInspectorCivitaiShare({
     return {
       hasShare: false,
       status: null,
+      primaryPostId: null,
+      scheduledAt: null,
       totalDrafts: 0,
       reactionCount: 0,
       reactionBreakdown: emptyBreakdown,

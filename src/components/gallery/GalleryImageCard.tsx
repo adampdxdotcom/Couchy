@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CalendarClock,
   CheckSquare,
   Dices,
   Download,
@@ -73,15 +74,48 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
     const confirmedChars = img.characters.filter((c) => c.status === 'confirmed');
     const suggestedChars = img.characters.filter((c) => c.status === 'suggested');
     const shareSummary = img.civitaiShareSummary ?? null;
+    const showCivitaiScheduled = Boolean(shareSummary && shareSummary.status === 'scheduled');
     const showCivitaiReactions = Boolean(
       civitaiActivityNotificationsEnabled &&
         shareSummary &&
         shareSummary.status === 'published' &&
         (shareSummary.reactionCount > 0 || shareSummary.commentCount > 0)
     );
+    const showCivitaiIndicator = showCivitaiReactions || showCivitaiScheduled;
 
     const renderCivitaiCounters = () => {
-      if (!showCivitaiReactions || !shareSummary) return null;
+      if (!shareSummary) return null;
+      if (showCivitaiScheduled) {
+        const when = shareSummary.scheduledAt
+          ? new Date(shareSummary.scheduledAt).toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })
+          : '';
+        const titleText = when ? `Scheduled on Civitai for ${when}` : 'Scheduled on Civitai';
+        const badgeClass =
+          'inline-flex items-center gap-1 text-[11px] text-violet-400 hover:text-violet-300 transition-colors';
+        return shareSummary.primaryUrl ? (
+          <a
+            href={shareSummary.primaryUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            title={titleText}
+            aria-label={titleText}
+            className={badgeClass}
+          >
+            <CalendarClock className="w-3.5 h-3.5" />
+          </a>
+        ) : (
+          <span title={titleText} aria-label={titleText} className={badgeClass}>
+            <CalendarClock className="w-3.5 h-3.5" />
+          </span>
+        );
+      }
+      if (!showCivitaiReactions) return null;
       const titleText = `${
         shareSummary.hasUnseenActivity ? 'New Civitai activity' : 'Civitai post activity'
       }: ${shareSummary.reactionCount} reactions · ${shareSummary.commentCount} comments`;
@@ -129,7 +163,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
     const showFooterRatings =
       confirmedChars.length === 0 &&
       suggestedChars.length === 0 &&
-      (showCivitaiReactions || img.rating > 0);
+      (showCivitaiIndicator || img.rating > 0);
 
     return (
       <article
@@ -359,7 +393,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
                     </button>
                   )}
                 </div>
-                {(showCivitaiReactions || img.rating > 0) && (
+                {(showCivitaiIndicator || img.rating > 0) && (
                   <div className="flex items-center gap-2 shrink-0">
                     {renderCivitaiCounters()}
                     {img.rating > 0 && (

@@ -59,6 +59,8 @@ import type {
   CivitaiModelUploadRequest,
   CivitaiMyUploadModelItem,
   CivitaiPerformancePeriod,
+  CivitaiPostPublishRequest,
+  CivitaiPostPublishResponse,
   CivitaiPublishActionRequest,
   CivitaiShareDraftRequest,
   CivitaiShareDraftResponse,
@@ -247,6 +249,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  publishOrScheduleCivitaiPost: (postId: number, payload: CivitaiPostPublishRequest) =>
+    requestJson<CivitaiPostPublishResponse>(
+      `/api/images/civitai-posts/${encodeURIComponent(String(postId))}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   markImageCivitaiShareSeen: (id: number) =>
     requestJson<{ ok: boolean; updated: boolean }>(`/api/images/${id}/civitai-share/seen`, {

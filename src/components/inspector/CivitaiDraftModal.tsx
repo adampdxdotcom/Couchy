@@ -1,7 +1,21 @@
 import React from 'react';
-import { CheckCircle2, ExternalLink, Loader2, Share2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  Send,
+  Share2,
+  X,
+} from 'lucide-react';
 import { CivitaiStackSelector } from './CivitaiStackSelector.tsx';
 import { CivitaiDraftFormFields } from './CivitaiDraftFormFields.tsx';
+import {
+  CivitaiExistingPostPublishBar,
+  CivitaiPublishModeSelector,
+  formatScheduledLabel,
+} from './CivitaiPostScheduleControls.tsx';
 import { useCivitaiDraftForm } from './useCivitaiDraftForm.ts';
 import type {
   CivitaiDraftRecord,
@@ -42,13 +56,21 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
     onPushToast,
   });
 
-  const { stack, shareScope, selectedStackIds, isSubmitting, createdResult } = draftForm;
+  const { stack, shareScope, selectedStackIds, isSubmitting, createdResult, publishMode } = draftForm;
+  const isBusy = isSubmitting || draftForm.isRetryingPublish;
+
+  const headerSubtitle =
+    publishMode === 'publish'
+      ? 'Uploads your image(s) and publishes directly on your Civitai account.'
+      : publishMode === 'schedule'
+      ? 'Uploads your image(s) and schedules them for automatic Civitai publication.'
+      : 'Saves a private draft on your Civitai account so you can review before publishing.';
 
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => {
-        if (!isSubmitting) onClose();
+        if (!isBusy) onClose();
       }}
     >
       <div
@@ -66,11 +88,9 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
               className="text-sm font-display font-semibold text-zinc-100 flex items-center gap-2"
             >
               <Share2 className="w-4 h-4 text-indigo-400 shrink-0" />
-              <span>Share to Civitai (Private Draft Only)</span>
+              <span>Share to Civitai</span>
             </h2>
-            <p className="text-[11px] text-zinc-400 mt-0.5">
-              Creates a private draft on your Civitai account. Set mature ratings and publish on Civitai.
-            </p>
+            <p className="text-[11px] text-zinc-400 mt-0.5">{headerSubtitle}</p>
           </div>
           <button
             type="button"
@@ -192,84 +212,172 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
             </div>
           )}
 
-          {/* Success State vs. Editable Draft Form */}
+          {/* Success / Fallback Result State vs. Editable Share Form */}
           {createdResult ? (
-            <div className="bg-emerald-950/35 border border-emerald-500/40 rounded-xl p-4 space-y-3">
-              <div className="flex items-start gap-2.5 text-emerald-200">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <div className="font-semibold text-zinc-100 font-mono tabular-nums">
-                    {createdResult.shareScope === 'stack'
-                      ? `Draft #${createdResult.postId} created (${createdResult.uploadedCount ?? 1} images${
-                          createdResult.jpegFallbackCount
-                            ? ` · ${createdResult.jpegFallbackCount} converted to JPEG+EXIF`
-                            : ''
-                        })`
-                      : `Draft #${createdResult.postId} created (${
-                          createdResult.uploadMode === 'jpeg_exif' ? 'JPEG + EXIF' : 'Original PNG'
-                        })`}
+            (() => {
+              const isPublished = !createdResult.publishFailed && createdResult.publishMode === 'publish';
+              const isScheduled = !createdResult.publishFailed && createdResult.publishMode === 'schedule';
+              const isWarning = Boolean(createdResult.publishFailed);
+              const altDomain =
+                createdResult.domain === 'civitai.red' ? 'civitai.com' : 'civitai.red';
+              const primaryHref =
+                isPublished && createdResult.publishedUrl
+                  ? createdResult.publishedUrl
+                  : createdResult.draftUrl;
+              const altHref = isPublished
+                ? `https://${altDomain}/posts/${createdResult.postId}`
+                : `https://${altDomain}/posts/${createdResult.postId}/edit`;
+              const uploadDetail =
+                createdResult.shareScope === 'stack'
+                  ? `${createdResult.uploadedCount ?? 1} images${
+                      createdResult.jpegFallbackCount
+                        ? ` · ${createdResult.jpegFallbackCount} converted to JPEG+EXIF`
+                        : ''
+                    }`
+                  : createdResult.uploadMode === 'jpeg_exif'
+                  ? 'JPEG + EXIF'
+                  : 'Original PNG';
+
+              const cardTone = isWarning
+                ? 'bg-amber-950/35 border-amber-500/45'
+                : isScheduled
+                ? 'bg-violet-950/35 border-violet-500/45'
+                : 'bg-emerald-950/35 border-emerald-500/40';
+
+              const headline = isWarning
+                ? `Saved as Draft #${createdResult.postId} (${uploadDetail})`
+                : isPublished
+                ? `Post #${createdResult.postId} published (${uploadDetail})`
+                : isScheduled
+                ? `Post #${createdResult.postId} scheduled (${uploadDetail})`
+                : `Draft #${createdResult.postId} created (${uploadDetail})`;
+
+              return (
+                <div className={`border rounded-xl p-4 space-y-3 ${cardTone}`}>
+                  <div className="flex items-start gap-2.5">
+                    {isWarning ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    ) : isScheduled ? (
+                      <CalendarClock className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-semibold text-zinc-100 font-mono tabular-nums">
+                        {headline}
+                      </div>
+                      <p className="text-[11px] text-zinc-300 leading-relaxed">
+                        {isWarning
+                          ? createdResult.publishWarning
+                          : isPublished
+                          ? 'Your post is live on Civitai. Reactions and comments will sync into Couchy automatically.'
+                          : isScheduled
+                          ? `Scheduled to publish automatically on ${
+                              formatScheduledLabel(createdResult.scheduledAt) || 'your chosen time'
+                            }. You can reschedule or publish now anytime from the Inspector.`
+                          : 'Civitai scans new uploads briefly before previewing them in your draft. Review mature rating and tags on Civitai, or publish/schedule anytime from the Inspector.'}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-zinc-300">
-                    Civitai scans new uploads briefly before previewing them in your draft. Review mature rating and tags on Civitai before publishing.
-                  </p>
+
+                  {/* Retry Publish/Schedule in-place without re-uploading images */}
+                  {isWarning && (
+                    <div className="bg-zinc-950/70 border border-zinc-800 rounded-lg px-3 py-2 space-y-1">
+                      <div className="text-[11px] font-medium text-zinc-300">
+                        Retry on Draft #{createdResult.postId} (no re-upload needed):
+                      </div>
+                      <CivitaiExistingPostPublishBar
+                        status="draft"
+                        isBusy={draftForm.isRetryingPublish}
+                        errorMsg={draftForm.retryPublishError}
+                        onPublishNow={() => void draftForm.handleRetryPublishExisting('publish')}
+                        onSchedule={(iso) =>
+                          void draftForm.handleRetryPublishExisting('schedule', iso)
+                        }
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <a
+                      href={primaryHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium whitespace-nowrap"
+                    >
+                      <span>
+                        {isPublished
+                          ? `View Published Post (${createdResult.domain})`
+                          : `Open Post Editor (${createdResult.domain})`}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    {isPublished && (
+                      <a
+                        href={createdResult.draftUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"
+                      >
+                        <span>Edit Post</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <a
+                      href={altHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"
+                      title="Open on the alternate Civitai domain"
+                    >
+                      <span>Try {altDomain}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={draftForm.isRetryingPublish}
+                      onClick={onClose}
+                      className="px-4 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Done
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <a
-                  href={createdResult.draftUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium whitespace-nowrap"
-                >
-                  <span>Open Draft Editor ({createdResult.domain})</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-                <a
-                  href={`https://${
-                    createdResult.domain === 'civitai.red' ? 'civitai.com' : 'civitai.red'
-                  }/posts/${createdResult.postId}/edit`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"
-                  title="Open the draft editor on the alternate Civitai domain"
-                >
-                  <span>
-                    Try {createdResult.domain === 'civitai.red' ? 'civitai.com' : 'civitai.red'}
-                  </span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-200 cursor-pointer whitespace-nowrap"
-                >
-                  Done
-                </button>
-              </div>
-            </div>
+              );
+            })()
           ) : (
-            <CivitaiDraftFormFields
-              shareScope={shareScope}
-              title={draftForm.title}
-              detail={draftForm.detail}
-              tags={draftForm.tags}
-              tagInput={draftForm.tagInput}
-              modelVersionId={draftForm.modelVersionId}
-              targetDomain={draftForm.targetDomain}
-              activeCandidates={draftForm.activeCandidates}
-              existingDrafts={eligibility.existingDrafts}
-              isSubmitting={isSubmitting}
-              errorMsg={draftForm.errorMsg}
-              needsJpegFallback={draftForm.needsJpegFallback}
-              onChangeTitle={draftForm.handleChangeTitle}
-              onChangeDetail={draftForm.handleChangeDetail}
-              onChangeModelVersion={draftForm.handleChangeModelVersion}
-              onChangeDomain={draftForm.handleChangeDomain}
-              onChangeTagInput={draftForm.setTagInput}
-              onAddTag={draftForm.handleAddTag}
-              onRemoveTag={draftForm.handleRemoveTag}
-              onRetryJpegFallback={() => void draftForm.handleSubmitDraft('jpeg_exif')}
-            />
+            <>
+              <CivitaiPublishModeSelector
+                publishMode={publishMode}
+                scheduledAtLocal={draftForm.scheduledAtLocal}
+                disabled={isSubmitting}
+                onChangePublishMode={draftForm.handleChangePublishMode}
+                onChangeScheduledAtLocal={draftForm.handleChangeScheduledAtLocal}
+              />
+
+              <CivitaiDraftFormFields
+                shareScope={shareScope}
+                title={draftForm.title}
+                detail={draftForm.detail}
+                tags={draftForm.tags}
+                tagInput={draftForm.tagInput}
+                modelVersionId={draftForm.modelVersionId}
+                targetDomain={draftForm.targetDomain}
+                activeCandidates={draftForm.activeCandidates}
+                existingDrafts={eligibility.existingDrafts}
+                isSubmitting={isSubmitting}
+                errorMsg={draftForm.errorMsg}
+                needsJpegFallback={draftForm.needsJpegFallback}
+                onChangeTitle={draftForm.handleChangeTitle}
+                onChangeDetail={draftForm.handleChangeDetail}
+                onChangeModelVersion={draftForm.handleChangeModelVersion}
+                onChangeDomain={draftForm.handleChangeDomain}
+                onChangeTagInput={draftForm.setTagInput}
+                onAddTag={draftForm.handleAddTag}
+                onRemoveTag={draftForm.handleRemoveTag}
+                onRetryJpegFallback={() => void draftForm.handleSubmitDraft('jpeg_exif')}
+              />
+            </>
           )}
         </div>
 
@@ -290,13 +398,27 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                 isSubmitting || (shareScope === 'stack' && selectedStackIds.length === 0)
               }
               onClick={() => void draftForm.handleSubmitDraft('original_png')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-white font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                publishMode === 'publish'
+                  ? 'bg-emerald-600 hover:bg-emerald-500'
+                  : publishMode === 'schedule'
+                  ? 'bg-violet-600 hover:bg-violet-500'
+                  : 'bg-indigo-600 hover:bg-indigo-500'
+              }`}
             >
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
-                    {shareScope === 'stack'
+                    {publishMode === 'publish'
+                      ? shareScope === 'stack'
+                        ? `Uploading ${selectedStackIds.length} images & publishing...`
+                        : 'Uploading & Publishing...'
+                      : publishMode === 'schedule'
+                      ? shareScope === 'stack'
+                        ? `Uploading ${selectedStackIds.length} images & scheduling...`
+                        : 'Uploading & Scheduling...'
+                      : shareScope === 'stack'
                       ? `Uploading ${selectedStackIds.length} images & creating draft...`
                       : draftForm.submitMode === 'jpeg_exif'
                       ? 'Converting & Uploading JPEG...'
@@ -305,9 +427,23 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                 </>
               ) : (
                 <>
-                  <Share2 className="w-3.5 h-3.5" />
+                  {publishMode === 'publish' ? (
+                    <Send className="w-3.5 h-3.5" />
+                  ) : publishMode === 'schedule' ? (
+                    <CalendarClock className="w-3.5 h-3.5" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5" />
+                  )}
                   <span>
-                    {shareScope === 'stack'
+                    {publishMode === 'publish'
+                      ? shareScope === 'stack'
+                        ? `Publish Stack (${selectedStackIds.length})`
+                        : 'Publish Now on Civitai'
+                      : publishMode === 'schedule'
+                      ? shareScope === 'stack'
+                        ? `Schedule Stack (${selectedStackIds.length})`
+                        : 'Schedule Post on Civitai'
+                      : shareScope === 'stack'
                       ? `Create Stack Draft (${selectedStackIds.length})`
                       : 'Create Draft on Civitai'}
                   </span>

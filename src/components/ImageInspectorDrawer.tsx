@@ -201,11 +201,15 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
 
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
 
+  const isManageableUnpublishedPost = Boolean(
+    (civitaiVisualState.status === 'draft' || civitaiVisualState.status === 'scheduled') &&
+      civitaiVisualState.primaryPostId != null
+  );
+
   const showDesktopFeedbackSection = Boolean(
-    civitaiActivityNotificationsEnabled &&
-      civitaiVisualState.hasShare &&
+    civitaiVisualState.hasShare &&
       civitaiVisualState.primaryUrl &&
-      hasCivitaiFeedback
+      (isManageableUnpublishedPost || (civitaiActivityNotificationsEnabled && hasCivitaiFeedback))
   );
 
   const nextUserPresetName = useMemo(() => resolveNextUserPresetName(presets), [presets]);
@@ -340,6 +344,8 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                   <InspectorCivitaiFeedbackSection
                     activeImageId={activeImage.id}
                     status={civitaiVisualState.status}
+                    primaryPostId={civitaiVisualState.primaryPostId}
+                    scheduledAt={civitaiVisualState.scheduledAt}
                     primaryUrl={civitaiVisualState.primaryUrl}
                     hasUnseenActivity={civitaiVisualState.hasUnseenActivity}
                     reactionCount={civitaiVisualState.reactionCount}
@@ -349,6 +355,11 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                     hasCivitaiKey={Boolean(civitaiShareStatus?.hasCivitaiKey)}
                     isRefreshing={isRefreshingFeedback}
                     onRefresh={() => void handleRefreshCivitaiFeedback()}
+                    onPostStatusUpdated={() => {
+                      void refreshCivitaiShareStatus();
+                      void onUpdated();
+                    }}
+                    onPushToast={onPushToast}
                     onNavigateToImage={(targetId) => {
                       const isSameSeries = (activeImage.seriesItems || []).some(
                         (s) => s.imageId === targetId

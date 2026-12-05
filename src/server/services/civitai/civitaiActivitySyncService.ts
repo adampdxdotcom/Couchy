@@ -79,7 +79,12 @@ function safeParseJsonArray<T>(raw: unknown): T[] {
  * Maps a raw `image_civitai_drafts` SQLite row into a typed `CivitaiDraftRecord`.
  */
 export function mapDraftRowToRecord(row: any): CivitaiDraftRecord {
-  const status = row.status === 'published' ? 'published' : 'draft';
+  const status =
+    row.status === 'published'
+      ? 'published'
+      : row.status === 'scheduled'
+      ? 'scheduled'
+      : 'draft';
   const heartCount = Math.max(0, Number(row.heart_count || 0));
   const likeCount = Math.max(0, Number(row.like_count || 0));
   const laughCount = Math.max(0, Number(row.laugh_count || 0));
@@ -106,6 +111,7 @@ export function mapDraftRowToRecord(row: any): CivitaiDraftRecord {
     uploadMode: row.upload_mode === 'jpeg_exif' ? 'jpeg_exif' : 'original_png',
     modelVersionId: row.model_version_id ?? null,
     status,
+    scheduledAt: row.scheduled_at ? String(row.scheduled_at) : null,
     civitaiImageId: row.civitai_image_id ? Number(row.civitai_image_id) : null,
     publishedUrl: row.published_url ? String(row.published_url) : null,
     reactionCount,
@@ -130,7 +136,13 @@ export function summarizeCivitaiDraftRows(rows: any[]): CivitaiShareSummary | nu
 
   const sorted = [...rows].sort((a, b) => Number(b.id) - Number(a.id));
   const publishedRows = sorted.filter((r) => r.status === 'published');
-  const status = publishedRows.length > 0 ? 'published' : 'draft';
+  const scheduledRows = sorted.filter((r) => r.status === 'scheduled');
+  const status =
+    publishedRows.length > 0
+      ? 'published'
+      : scheduledRows.length > 0
+      ? 'scheduled'
+      : 'draft';
 
   // Deduplicate by civitai_post_id so re-logged rows for the same post do not double-count stats
   const seenPostIds = new Set<number>();
@@ -162,11 +174,14 @@ export function summarizeCivitaiDraftRows(rows: any[]): CivitaiShareSummary | nu
     }
   }
 
-  const primaryRow = publishedRows[0] || sorted[0];
+  const primaryRow = publishedRows[0] || scheduledRows[0] || sorted[0];
   const primaryUrl = String(primaryRow.published_url || primaryRow.draft_url || '');
+  const scheduledAt =
+    status === 'scheduled' && primaryRow.scheduled_at ? String(primaryRow.scheduled_at) : null;
 
   return {
     status,
+    scheduledAt,
     totalDrafts: sorted.length,
     publishedCount: publishedRows.length,
     reactionCount,
@@ -554,6 +569,7 @@ async function syncPostIdStats(
   const updateRowStmt = db.prepare(
     `UPDATE image_civitai_drafts
      SET status = 'published',
+         scheduled_at = NULL,
          civitai_image_id = COALESCE(?, civitai_image_id),
          published_url = ?,
          reaction_count = ?,

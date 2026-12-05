@@ -151,6 +151,7 @@ export function queryGalleryImagesPage(filters: GalleryQueryPageParams): Gallery
       if (!s) return false;
       if (mode === 'shared') return true;
       if (mode === 'draft') return s.status === 'draft';
+      if (mode === 'scheduled') return s.status === 'scheduled';
       if (mode === 'published') return s.status === 'published';
       if (mode === 'has_activity') return s.hasActivity;
       if (mode === 'unseen_activity') return s.hasUnseenActivity;

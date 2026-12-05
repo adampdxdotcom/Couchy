@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, ExternalLink, Plus, X } from 'lucide-react';
+import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -207,16 +208,27 @@ export const CivitaiDraftFormFields: React.FC<CivitaiDraftFormFieldsProps> = ({
               const targetUrl = d.publishedUrl || d.draftUrl;
               const domainLabel = targetUrl.includes('civitai.red') ? 'civitai.red' : 'civitai.com';
               const isPub = d.status === 'published';
+              const isScheduled = d.status === 'scheduled';
+              const schedLabel = isScheduled ? formatScheduledLabel(d.scheduledAt) : '';
               return (
                 <div
                   key={d.id}
                   className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5"
                 >
                   <span className="truncate font-mono tabular-nums">
-                    <span className={isPub ? 'text-emerald-400' : 'text-sky-400'}>
-                      {isPub ? 'Published' : 'Draft'}
+                    <span
+                      className={
+                        isPub
+                          ? 'text-emerald-400'
+                          : isScheduled
+                          ? 'text-violet-400'
+                          : 'text-sky-400'
+                      }
+                    >
+                      {isPub ? 'Published' : isScheduled ? 'Scheduled' : 'Draft'}
                     </span>{' '}
                     · Post #{d.civitaiPostId} · {domainLabel}
+                    {isScheduled && schedLabel ? ` · ${schedLabel}` : ''}
                     {isPub && (d.reactionCount > 0 || d.commentCount > 0)
                       ? ` · ${d.reactionCount} likes · ${d.commentCount} comments`
                       : ''}

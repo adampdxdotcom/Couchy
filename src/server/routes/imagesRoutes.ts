@@ -39,7 +39,14 @@ import {
   shareImageAsCivitaiDraft,
 } from '../services/civitai/civitaiDraftShareService.ts';
 import { CivitaiPayloadTooLargeError } from '../services/civitai/civitaiMcpClient.ts';
-import type { CivitaiShareDraftRequest } from '../../shared/apiTypes.ts';
+import {
+  CivitaiPostPublishValidationError,
+  publishOrScheduleCivitaiPost,
+} from '../services/civitai/civitaiPostPublishService.ts';
+import type {
+  CivitaiPostPublishRequest,
+  CivitaiShareDraftRequest,
+} from '../../shared/apiTypes.ts';
 import type { GalleryFilterState } from '../../shared/types.ts';
 
 export const imagesRouter = Router();
@@ -591,7 +598,7 @@ imagesRouter.post('/:id/civitai-share/seen', (req, res) => {
 
 /**
  * POST /api/images/:id/civitai-share
- * Creates a private draft post (`publish: false`) on Civitai via deterministic MCP HTTP calls.
+ * Creates a private draft post (`publish: false`) on Civitai via MCP, optionally publishing or scheduling it.
  */
 imagesRouter.post('/:id/civitai-share', async (req, res) => {
   try {
@@ -610,6 +617,38 @@ imagesRouter.post('/:id/civitai-share', async (req, res) => {
       return;
     }
     res.status(502).json({ error: err?.message || 'Failed to create Civitai draft post' });
+  }
+});
+
+/**
+ * POST /api/images/civitai-posts/:postId/publish
+ * Publishes immediately or schedules/reschedules an existing Civitai draft or scheduled post.
+ */
+imagesRouter.post('/civitai-posts/:postId/publish', async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    if (!Number.isInteger(postId) || postId <= 0) {
+      res.status(400).json({ error: 'Invalid Civitai post ID' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<CivitaiPostPublishRequest>;
+    const action = body.action === 'schedule' ? 'schedule' : body.action === 'publish' ? 'publish' : null;
+    if (!action) {
+      res.status(400).json({ error: 'action must be "publish" or "schedule"' });
+      return;
+    }
+    const result = await publishOrScheduleCivitaiPost({
+      postId,
+      action,
+      scheduledAt: body.scheduledAt ?? null,
+    });
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof CivitaiPostPublishValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: err?.message || 'Failed to update Civitai post publish schedule' });
   }
 });
 

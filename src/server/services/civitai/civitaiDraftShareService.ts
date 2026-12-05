@@ -11,15 +11,24 @@ import {
   CivitaiPayloadTooLargeError,
   type CivitaiMcpClientDeps,
 } from './civitaiMcpClient.ts';
+import {
+  CivitaiPostPublishValidationError,
+  publishOrScheduleCivitaiPost,
+  validatePostScheduleTimestamp,
+  type CivitaiPostPublishDeps,
+} from './civitaiPostPublishService.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
   CivitaiModelVersionCandidate,
+  CivitaiPostPublishMode,
   CivitaiShareDraftRequest,
   CivitaiShareDraftResponse,
   CivitaiShareStackItem,
   CivitaiShareUploadMode,
 } from '../../../shared/apiTypes.ts';
+
+export type CivitaiDraftShareDeps = CivitaiMcpClientDeps & CivitaiPostPublishDeps;
 
 export class CivitaiShareValidationError extends Error {
   constructor(message: string) {
@@ -109,20 +118,107 @@ function resolveSelectedStackItems(
   return selected;
 }
 
+function resolvePublishIntent(request: CivitaiShareDraftRequest): {
+  publishMode: CivitaiPostPublishMode;
+  scheduledAt: string | null;
+} {
+  const publishMode: CivitaiPostPublishMode =
+    request.publishMode === 'publish'
+      ? 'publish'
+      : request.publishMode === 'schedule'
+      ? 'schedule'
+      : 'draft';
+
+  if (publishMode === 'schedule') {
+    try {
+      return {
+        publishMode,
+        scheduledAt: validatePostScheduleTimestamp(request.scheduledAt),
+      };
+    } catch (err: any) {
+      if (err instanceof CivitaiPostPublishValidationError) {
+        throw new CivitaiShareValidationError(err.message);
+      }
+      throw err;
+    }
+  }
+
+  return { publishMode, scheduledAt: null };
+}
+
+/**
+ * Transitions a freshly saved draft post to Published or Scheduled when requested.
+ * Never throws after upload — if scanning or `post.update` fails, keeps the saved draft intact.
+ */
+async function finalizeDraftPublishState(params: {
+  postId: number;
+  domain: CivitaiDomain;
+  publishMode: CivitaiPostPublishMode;
+  scheduledAt: string | null;
+  fallbackDraft: CivitaiDraftRecord;
+  deps?: CivitaiDraftShareDeps;
+}): Promise<{
+  publishMode: CivitaiPostPublishMode;
+  draft: CivitaiDraftRecord;
+  publishedUrl: string | null;
+  scheduledAt: string | null;
+  publishFailed?: boolean;
+  publishWarning?: string;
+}> {
+  if (params.publishMode === 'draft') {
+    return {
+      publishMode: 'draft',
+      draft: params.fallbackDraft,
+      publishedUrl: null,
+      scheduledAt: null,
+    };
+  }
+
+  try {
+    const published = await publishOrScheduleCivitaiPost({
+      postId: params.postId,
+      action: params.publishMode,
+      scheduledAt: params.scheduledAt,
+      domain: params.domain,
+      deps: params.deps,
+    });
+    return {
+      publishMode: params.publishMode,
+      draft: published.draft ?? params.fallbackDraft,
+      publishedUrl: published.publishedUrl,
+      scheduledAt: published.scheduledAt,
+    };
+  } catch (err: any) {
+    return {
+      publishMode: 'draft',
+      draft: params.fallbackDraft,
+      publishedUrl: null,
+      scheduledAt: null,
+      publishFailed: true,
+      publishWarning:
+        err?.message ||
+        'Your image was saved as a private Civitai draft, but publishing could not be completed automatically.',
+    };
+  }
+}
+
 /**
  * Validates server-side eligibility, prepares per-image bytes (`original_png` or `jpeg_exif`),
- * creates a private single- or multi-image draft (`publish: false`) on Civitai via MCP, and logs SQLite rows.
+ * creates a private draft (`publish: false`) on Civitai via MCP, logs SQLite rows, and optionally
+ * publishes or schedules the post via `post.update`.
  */
 export async function shareImageAsCivitaiDraft(
   imageId: number,
   request: CivitaiShareDraftRequest = {},
-  deps?: CivitaiMcpClientDeps
+  deps?: CivitaiDraftShareDeps
 ): Promise<CivitaiShareDraftResponse> {
+  // Validate schedule timestamp before touching Civitai APIs or uploading image bytes
+  const publishIntent = resolvePublishIntent(request);
   const shareScope: 'single' | 'stack' = request.shareScope === 'stack' ? 'stack' : 'single';
   const eligibility = await evaluateCivitaiShareEligibility(imageId);
 
   if (shareScope === 'stack') {
-    return shareStackAsCivitaiDraft(eligibility, request, deps);
+    return shareStackAsCivitaiDraft(eligibility, request, publishIntent, deps);
   }
 
   if (!eligibility.eligible) {
@@ -221,7 +317,15 @@ export async function shareImageAsCivitaiDraft(
     .prepare('SELECT * FROM image_civitai_drafts WHERE id = ?')
     .get(Number(insertInfo.lastInsertRowid)) as any;
 
-  const draft: CivitaiDraftRecord = mapDraftRowToRecord(row);
+  const savedDraft: CivitaiDraftRecord = mapDraftRowToRecord(row);
+  const finalized = await finalizeDraftPublishState({
+    postId: created.postId,
+    domain: resolvedDomain,
+    publishMode: publishIntent.publishMode,
+    scheduledAt: publishIntent.scheduledAt,
+    fallbackDraft: savedDraft,
+    deps,
+  });
 
   return {
     ok: true,
@@ -229,18 +333,24 @@ export async function shareImageAsCivitaiDraft(
     postId: created.postId,
     domain: resolvedDomain,
     draftUrl,
+    publishedUrl: finalized.publishedUrl,
+    scheduledAt: finalized.scheduledAt,
+    publishMode: finalized.publishMode,
+    publishFailed: finalized.publishFailed,
+    publishWarning: finalized.publishWarning,
     uploadMode,
     uploadedCount: 1,
     jpegFallbackCount: uploadMode === 'jpeg_exif' ? 1 : 0,
     processingImageIds: created.processingImageIds,
-    draft,
+    draft: finalized.draft,
   };
 }
 
 async function shareStackAsCivitaiDraft(
   eligibility: Awaited<ReturnType<typeof evaluateCivitaiShareEligibility>>,
   request: CivitaiShareDraftRequest,
-  deps?: CivitaiMcpClientDeps
+  publishIntent: { publishMode: CivitaiPostPublishMode; scheduledAt: string | null },
+  deps?: CivitaiDraftShareDeps
 ): Promise<CivitaiShareDraftResponse> {
   const stack = eligibility.stack;
   if (!stack) {
@@ -403,16 +513,31 @@ async function shareStackAsCivitaiDraft(
   const summaryMode: CivitaiShareUploadMode =
     jpegFallbackCount === uploadedEntries.length ? 'jpeg_exif' : initialMode;
 
+  const savedDraft = mapDraftRowToRecord(row);
+  const finalized = await finalizeDraftPublishState({
+    postId: created.postId,
+    domain: resolvedDomain,
+    publishMode: publishIntent.publishMode,
+    scheduledAt: publishIntent.scheduledAt,
+    fallbackDraft: savedDraft,
+    deps,
+  });
+
   return {
     ok: true,
     shareScope: 'stack',
     postId: created.postId,
     domain: resolvedDomain,
     draftUrl,
+    publishedUrl: finalized.publishedUrl,
+    scheduledAt: finalized.scheduledAt,
+    publishMode: finalized.publishMode,
+    publishFailed: finalized.publishFailed,
+    publishWarning: finalized.publishWarning,
     uploadMode: summaryMode,
     uploadedCount: uploadedEntries.length,
     jpegFallbackCount,
     processingImageIds: created.processingImageIds,
-    draft: mapDraftRowToRecord(row),
+    draft: finalized.draft,
   };
 }
