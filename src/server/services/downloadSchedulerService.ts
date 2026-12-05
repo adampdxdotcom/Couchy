@@ -25,6 +25,7 @@ const RETRY_DELAY_MS = 5 * 60_000;
 
 let isProcessingDueJobs = false;
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let initialSchedulerTimeout: ReturnType<typeof setTimeout> | null = null;
 
 function parseJobPayload(raw: string | null | undefined): ScheduledDownloadPayload {
   if (!raw) {
@@ -385,11 +386,26 @@ export async function rescheduleFailedDownload(
  */
 export function startDownloadScheduler(): ReturnType<typeof setInterval> {
   if (schedulerTimer) return schedulerTimer;
-  setTimeout(() => {
+  initialSchedulerTimeout = setTimeout(() => {
+    initialSchedulerTimeout = null;
     processDueScheduledDownloads().catch(() => {});
   }, 3000);
   schedulerTimer = setInterval(() => {
     processDueScheduledDownloads().catch(() => {});
   }, SCHEDULER_INTERVAL_MS);
   return schedulerTimer;
+}
+
+/**
+ * Stops scheduled download polling timers during graceful shutdown.
+ */
+export function stopDownloadScheduler(): void {
+  if (initialSchedulerTimeout) {
+    clearTimeout(initialSchedulerTimeout);
+    initialSchedulerTimeout = null;
+  }
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
 }

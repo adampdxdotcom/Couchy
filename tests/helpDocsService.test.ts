@@ -22,7 +22,7 @@ describe('helpDocsService modular User Manual', () => {
       payload.chapters?.map((c) => c.filename),
       [...MANUAL_CHAPTER_FILES]
     );
-    assert.ok(payload.markdown.startsWith('# Couchy User Manual'));
+    assert.ok(payload.markdown.startsWith('# Couchy v1.0 Beta User Manual'));
     assert.ok(payload.sections.length > MANUAL_CHAPTER_FILES.length);
 
     // Every section ID must be unique so DOM anchor jumps are deterministic

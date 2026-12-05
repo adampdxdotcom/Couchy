@@ -31,4 +31,5 @@ export {
   getActiveScanStatus,
   runDirectoryScan,
   startFilesystemWatcher,
+  stopFilesystemWatcher,
 } from './scanner/directoryScanService.ts';

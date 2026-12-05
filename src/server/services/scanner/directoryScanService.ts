@@ -185,3 +185,13 @@ export function startFilesystemWatcher(): void {
     invalidateStorageUsageStatsCache();
   });
 }
+
+/**
+ * Closes the active ComfyUI output filesystem watcher during graceful shutdown.
+ */
+export async function stopFilesystemWatcher(): Promise<void> {
+  if (!fsWatcher) return;
+  const active = fsWatcher;
+  fsWatcher = null;
+  await active.close().catch(() => {});
+}

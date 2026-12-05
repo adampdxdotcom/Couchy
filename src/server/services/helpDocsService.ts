@@ -48,7 +48,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['env', 'environment', 'variable', 'variables', 'port', 'api', 'key', 'token'],
   ['agent', 'prompt', 'prompts', 'concept', 'batch', 'expand', 'expansion', 'preset'],
   ['lora', 'loras', 'civitai', 'huggingface', 'download', 'downloader', 'early', 'access'],
-  ['civitai', 'reactions', 'comments', 'buzz', 'draft', 'publish', 'notifications', 'stats', 'link'],
+  ['civitai', 'reactions', 'comments', 'buzz', 'draft', 'publish', 'schedule', 'scheduled', 'article', 'articles', 'notifications', 'stats', 'link'],
   ['character', 'characters', 'portrait', 'physical', 'personality', 'analyze', 'bio', 'face'],
   ['split', 'compare', 'loupe', 'zoom', 'stack', 'series', 'branch', 'iterate', 'inspo'],
   ['tagger', 'wd14', 'onnx', 'interrogate', 'interrogation', 'vision'],
@@ -76,7 +76,7 @@ export function slugifyHeading(raw: string): string {
 
 /**
  * Shifts Markdown heading levels down by one outside fenced code blocks
- * so each standalone chapter (`# Title`) stitches cleanly under `# Couchy User Manual`.
+ * so each standalone chapter (`# Title`) stitches cleanly under `# Couchy v1.0 Beta User Manual`.
  */
 export function shiftChapterHeadings(markdown: string): string {
   const lines = markdown.split(/\r?\n/);
@@ -202,10 +202,11 @@ function loadStitchedManualFromDocs(docsDir: string): {
   const chapterFiles = listManualChapterFiles(docsDir);
   if (chapterFiles.length === 0) return null;
 
-  const chunks: string[] = ['# Couchy User Manual'];
+  const manualTitle = 'Couchy v1.0 Beta User Manual';
+  const chunks: string[] = [`# ${manualTitle}`];
   const chapters: HelpDocChapterSummary[] = [];
   const chapterByAnchor = new Map<string, { slug: string; title: string }>();
-  const slugCounts = new Map<string, number>([['couchy-user-manual', 1]]);
+  const slugCounts = new Map<string, number>([[slugifyHeading(manualTitle), 1]]);
   let latestMtimeMs = 0;
 
   for (const filename of chapterFiles) {

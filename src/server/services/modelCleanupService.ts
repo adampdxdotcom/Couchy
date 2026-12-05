@@ -397,3 +397,13 @@ export function startModelCleanupScheduler(): ReturnType<typeof setInterval> {
   }, CLEANUP_TICK_MS);
   return cleanupTimer;
 }
+
+/**
+ * Stops the background model cleanup interval during graceful shutdown.
+ */
+export function stopModelCleanupScheduler(): void {
+  if (cleanupTimer) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = null;
+  }
+}

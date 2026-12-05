@@ -3,10 +3,17 @@ import compression from 'compression';
 import path from 'path';
 import { appConfig } from './src/server/config.ts';
 import { logger } from './src/server/logger.ts';
+import {
+  apiErrorHandler,
+  securityHeadersMiddleware,
+} from './src/server/middleware/httpHardening.ts';
 
 async function startServer() {
   const outerApp = express();
   const innerApp = express();
+  outerApp.disable('x-powered-by');
+  innerApp.disable('x-powered-by');
+  innerApp.use(securityHeadersMiddleware);
   // Compress JSON/text API responses >= 1 KB (already-compressed WebP/PNG/ZIP streams are auto-skipped)
   innerApp.use(compression({ threshold: 1024 }));
   innerApp.use(express.json({ limit: '25mb' }));
@@ -31,6 +38,7 @@ async function startServer() {
       { civitaiModelsRouter },
       { civitaiArticlesRouter },
       { notifyWorkspaceDataChanged },
+      { restoreScheduledBackupsFromSettings },
       viteInstance,
     ] = await Promise.all([
       import('./src/server/db.ts'),
@@ -46,6 +54,7 @@ async function startServer() {
       import('./src/server/routes/civitaiModelsRoutes.ts'),
       import('./src/server/routes/civitaiArticlesRoutes.ts'),
       import('./src/server/services/comfyuiLiveMonitor.ts'),
+      import('./src/server/services/backupService.ts'),
       process.env.NODE_ENV !== 'production'
         ? import('vite').then(({ createServer: createViteServer }) =>
             createViteServer({
@@ -61,6 +70,7 @@ async function startServer() {
 
     runMigrations();
     syncEnvAdminBootstrap();
+    restoreScheduledBackupsFromSettings();
 
     // Read-only POST endpoints that must not bump workspaceVersion (e.g. gallery queries, auth)
     const readOnlyApiPostPaths = new Set([
@@ -121,6 +131,9 @@ async function startServer() {
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
+
+    // Final error middleware prevents Express from leaking raw HTML stack traces
+    innerApp.use(apiErrorHandler);
   })();
 
   // Queue incoming HTTP requests cleanly until routes and Vite middlewares finish mounting
@@ -132,6 +145,7 @@ async function startServer() {
       next(err);
     }
   });
+  outerApp.use(apiErrorHandler);
 
   const httpServer = outerApp.listen(appConfig.port, '0.0.0.0', () => {
     logger.info('Server', `Couchy listening on http://0.0.0.0:${appConfig.port}`);
@@ -213,8 +227,17 @@ async function startServer() {
     process.exit(1);
   });
 
-  const shutdown = async () => {
-    if (reconcileTimer) clearInterval(reconcileTimer);
+  let isShuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    logger.info('Server', `Received ${signal}, shutting down cleanly...`);
+
+    if (reconcileTimer) {
+      clearInterval(reconcileTimer);
+      reconcileTimer = null;
+    }
+
     await Promise.all([
       import('./src/server/services/civitai/civitaiActivitySyncService.ts')
         .then((m) => m.stopCivitaiActivityScheduler())
@@ -225,15 +248,50 @@ async function startServer() {
       import('./src/server/services/liveMonitor/comfyuiTransportMonitor.ts')
         .then((m) => m.stopComfyUiWsMonitor())
         .catch(() => {}),
+      import('./src/server/services/scannerService.ts')
+        .then((m) => m.stopFilesystemWatcher())
+        .catch(() => {}),
+      import('./src/server/services/downloadSchedulerService.ts')
+        .then((m) => m.stopDownloadScheduler())
+        .catch(() => {}),
+      import('./src/server/services/modelCleanupService.ts')
+        .then((m) => m.stopModelCleanupScheduler())
+        .catch(() => {}),
+      import('./src/server/services/characterDownloadAutomationService.ts')
+        .then((m) => m.stopLoraHeadshotWatcher())
+        .catch(() => {}),
+      import('./src/server/services/backupService.ts')
+        .then((m) => m.stopScheduledBackups())
+        .catch(() => {}),
     ]);
-    httpServer.close();
+
+    // Stop accepting new HTTP connections and wait briefly for in-flight requests to drain
+    await new Promise<void>((resolve) => {
+      const forceTimeout = setTimeout(resolve, 5000);
+      httpServer.close(() => {
+        clearTimeout(forceTimeout);
+        resolve();
+      });
+      if (typeof httpServer.closeIdleConnections === 'function') {
+        httpServer.closeIdleConnections();
+      }
+    });
+
     if (viteServer) {
       await viteServer.close().catch(() => {});
     }
+
+    // Close SQLite cleanly so WAL checkpoints before container exit
+    await import('./src/server/db.ts')
+      .then(({ db }) => {
+        if (db.open) db.close();
+      })
+      .catch(() => {});
+
     process.exit(0);
   };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

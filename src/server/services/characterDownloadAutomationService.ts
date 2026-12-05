@@ -27,6 +27,7 @@ import {
 
 const WATCHER_INTERVAL_MS = 15_000;
 let watcherTimer: ReturnType<typeof setInterval> | null = null;
+let initialWatcherTimeout: ReturnType<typeof setTimeout> | null = null;
 let isProcessingTasks = false;
 
 interface PendingLoraTaskRow {
@@ -537,7 +538,8 @@ export function startLoraHeadshotWatcher(): ReturnType<typeof setInterval> {
      WHERE status = 'submitting'`
   ).run();
 
-  setTimeout(() => {
+  initialWatcherTimeout = setTimeout(() => {
+    initialWatcherTimeout = null;
     processPendingLoraHeadshotTasks().catch(() => {});
   }, 5000);
 
@@ -546,4 +548,18 @@ export function startLoraHeadshotWatcher(): ReturnType<typeof setInterval> {
   }, WATCHER_INTERVAL_MS);
 
   return watcherTimer;
+}
+
+/**
+ * Stops the LoRA headshot automation watcher during graceful shutdown.
+ */
+export function stopLoraHeadshotWatcher(): void {
+  if (initialWatcherTimeout) {
+    clearTimeout(initialWatcherTimeout);
+    initialWatcherTimeout = null;
+  }
+  if (watcherTimer) {
+    clearInterval(watcherTimer);
+    watcherTimer = null;
+  }
 }

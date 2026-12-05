@@ -173,7 +173,7 @@ export class CivitaiMcpClient {
       params: {
         protocolVersion: '2025-03-26',
         capabilities: {},
-        clientInfo: { name: 'couchy', version: '0.1.0' },
+        clientInfo: { name: 'couchy', version: '1.0.0-beta.1' },
       },
     });
     await this.postJsonRpc({

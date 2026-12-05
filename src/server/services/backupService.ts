@@ -2,8 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
+import { logger } from '../logger.ts';
+import { getNumberSetting, setSetting } from './settingsService.ts';
 
-let backupTimer: NodeJS.Timeout | null = null;
+export const SCHEDULED_BACKUP_HOURS_SETTING_KEY = 'scheduled_backup_hours';
+export const MAX_SCHEDULED_BACKUPS = 10;
+const SCHEDULED_BACKUP_FILE_RE = /^gallery-backup-scheduled-.*\.db$/;
+
+let backupTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Creates a safe SQLite binary backup in BACKUP_PATH and runs PRAGMA integrity_check.
@@ -25,6 +31,10 @@ export async function createDatabaseBackup(label = 'manual'): Promise<{
   const stat = fs.statSync(destPath);
   const integrityRow = db.pragma('integrity_check', { simple: true });
 
+  if (safeLabel === 'scheduled') {
+    pruneScheduledBackups();
+  }
+
   return {
     filename,
     filePath: destPath,
@@ -32,6 +42,33 @@ export async function createDatabaseBackup(label = 'manual'): Promise<{
     createdAt: new Date().toISOString(),
     integrityOk: integrityRow === 'ok',
   };
+}
+
+/**
+ * Deletes oldest scheduled SQLite snapshots beyond `maxKeep`, leaving manual backups and JSON exports untouched.
+ */
+export function pruneScheduledBackups(maxKeep = MAX_SCHEDULED_BACKUPS): string[] {
+  if (maxKeep < 1 || !fs.existsSync(appConfig.backupPath)) return [];
+  const entries = fs
+    .readdirSync(appConfig.backupPath)
+    .filter((f) => SCHEDULED_BACKUP_FILE_RE.test(f))
+    .map((filename) => {
+      const fullPath = path.join(appConfig.backupPath, filename);
+      const stat = fs.statSync(fullPath);
+      return { filename, fullPath, mtimeMs: stat.mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.filename.localeCompare(a.filename));
+
+  const removed: string[] = [];
+  for (const stale of entries.slice(maxKeep)) {
+    try {
+      fs.unlinkSync(stale.fullPath);
+      removed.push(stale.filename);
+    } catch (err) {
+      logger.warn('Backups', `Failed to remove rotated backup ${stale.filename}: ${String(err)}`);
+    }
+  }
+  return removed;
 }
 
 export function listDatabaseBackups() {
@@ -232,17 +269,47 @@ export function restoreUserAnnotationsJson(payload: any): { restoredCounts: Reco
   return { restoredCounts: counts };
 }
 
-export function configureScheduledBackups(hours: number): void {
-  appConfig.scheduledBackupHours = hours;
+export function configureScheduledBackups(
+  hours: number,
+  options?: { persist?: boolean }
+): number {
+  const normalized =
+    Number.isFinite(hours) && hours > 0 ? Math.min(500, hours) : 0;
+  appConfig.scheduledBackupHours = normalized;
+  if (options?.persist !== false) {
+    setSetting(SCHEDULED_BACKUP_HOURS_SETTING_KEY, String(normalized));
+  }
   if (backupTimer) {
     clearInterval(backupTimer);
     backupTimer = null;
   }
-  if (hours > 0) {
+  if (normalized > 0) {
     backupTimer = setInterval(() => {
       createDatabaseBackup('scheduled').catch((err) =>
-        console.error('Scheduled backup failed:', err)
+        logger.error('Backups', 'Scheduled backup failed', err)
       );
-    }, hours * 3600 * 1000);
+    }, normalized * 3600 * 1000);
+  }
+  return normalized;
+}
+
+/**
+ * Restores persisted scheduled backup interval from `app_settings` on server startup.
+ */
+export function restoreScheduledBackupsFromSettings(): number {
+  const savedHours = getNumberSetting(
+    SCHEDULED_BACKUP_HOURS_SETTING_KEY,
+    appConfig.scheduledBackupHours
+  );
+  return configureScheduledBackups(savedHours, { persist: false });
+}
+
+/**
+ * Stops the scheduled backup timer during graceful server shutdown without altering saved settings.
+ */
+export function stopScheduledBackups(): void {
+  if (backupTimer) {
+    clearInterval(backupTimer);
+    backupTimer = null;
   }
 }
