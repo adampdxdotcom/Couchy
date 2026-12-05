@@ -10,7 +10,7 @@
 
 ## System Administration & In-App Help
 
-The **System** workspace includes six top workspace preference switches—**Save Uploaded Prompt Images (1MP)**, **Save Civitai Import Images (1MP)** (controlling **Quick Gen Box** `Inspo` Step 1 archiving), **Share 0-Character Images (Civitai)** *(**Off** by default)*, **Civitai Activity Notifications** *(**On** by default)*, **Insert Couchy Metadata on Export** *(**Off** by default)*, and **Insert Civitai Metadata on Export** *(**Off** by default)*—alongside 8 tabs:
+The **System** workspace includes six top workspace preference switches—**Save Uploaded Prompt Images (1MP)**, **Save Civitai Import Images (1MP)** (controlling **Quick Gen Box** `Inspo` Step 1 archiving), **Share 0-Character Images (Civitai)** *(**Off** by default)*, **Civitai Activity Notifications** *(**On** by default)*, **Insert Couchy Metadata on Export** *(**Off** by default)*, and **Insert Civitai Metadata on Export** *(**Off** by default)*—alongside 8 core tabs (plus an **Account** tab when login is enabled via `AUTH_ENABLED=true`):
 
 1. **Search**: Enable/disable local visual keyword tagging, switch **CPU vs. NVIDIA GPU**, adjust confidence threshold, and **Pause / Resume**, **Scan Unindexed**, or **Rescan All**.
 2. **Quick Gen & Pills**: Toggle the **Quick Gen Box**, **Gallery Pill Colors**, and per-type `@mention` insertion rules (Characters, Base Models, LoRAs).
@@ -20,6 +20,7 @@ The **System** workspace includes six top workspace preference switches—**Save
 6. **Database**: Create integrity-verified SQLite backups and export/import portable JSON annotation backups.
 7. **Metadata**: Run **Incremental Scan** or **Rebuild Machine Metadata** (re-parses embedded PNG metadata while preserving all user annotations) and review **Scan History**.
 8. **Help**: Live searchable User Manual stitched from `docs/*.md` with chapter-grouped section jumps, reload, code-block copy buttons, and a conditional **Ask the Docs** sidebar when the Local LLM is online.
+9. **Account** *(visible when `AUTH_ENABLED=true`)*: Displays your signed-in username and role, lets you update your password, revoke sessions on other devices, or sign out (also reachable from the top-right status dropdown).
 
 ## Export Metadata Switches (Downloads & ZIP)
 

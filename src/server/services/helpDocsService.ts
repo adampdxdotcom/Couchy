@@ -54,6 +54,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['tagger', 'wd14', 'onnx', 'interrogate', 'interrogation', 'vision'],
   ['workflow', 'workflows', 'krea', 'node', 'mapper', 'resolution', 'upscale'],
   ['backup', 'backups', 'restore', 'database', 'sqlite', 'annotations'],
+  ['auth', 'authentication', 'login', 'logout', 'user', 'users', 'account', 'accounts', 'password', 'security', 'session', 'sessions', 'cookie', 'cookies', 'admin'],
   ['troubleshoot', 'troubleshooting', 'progress', 'percentage', 'percentages', 'percent', 'websocket', 'pending', 'stuck', 'restart'],
 ];
 

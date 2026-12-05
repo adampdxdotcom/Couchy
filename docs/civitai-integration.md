@@ -2,6 +2,8 @@
 
 Couchy connects to both **`civitai.com`** and **`civitai.red`** using a hybrid of Civitai's public/authenticated REST APIs, **Civitai MCP** (`whoami`, `upload_image`, `create_post`, and `list_comments`), and Civitai's authenticated **tRPC** / multipart upload endpoints for model releases, editing, and articles. All API requests run server-side using your optional `CIVITAI_API_KEY` in `.env`—your key is never sent to the browser.
 
+The Civitai integration allows you to track model performance over time. Currently, there is no way to download historical data for models, so tracking only begins once you have the integration enabled and models in you library uploaded to Civitai.
+
 ## The On / Off Switch (`Civitai Activity Notifications`)
 
 You can toggle live Civitai engagement tracking globally at any time under **System &rarr; Civitai Activity Notifications** *(**On** by default)*:

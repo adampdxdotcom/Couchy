@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { BookOpen, Check, Copy, Loader2, RefreshCw, Search } from 'lucide-react';
+import { Check, Copy, Loader2 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type {
   HelpDocChapterSummary,
@@ -10,6 +10,8 @@ import type {
 } from '../../shared/types.ts';
 import { copyTextToClipboard } from '../../shared/utils.ts';
 import { HelpDocsChatPanel } from './HelpDocsChatPanel.tsx';
+import { HelpManualSearchBar } from './HelpManualSearchBar.tsx';
+import { parseManualSectionsWithBody } from './helpManualSearch.ts';
 
 interface SystemHelpSectionProps {
   lmStatus: LmStudioStatus | null;
@@ -126,7 +128,7 @@ const ReadmeMarkdownArticle = React.memo<{
         h1: ({ children }) => (
           <h1
             id={nextHeadingId(children)}
-            className="scroll-mt-20 text-2xl font-display font-bold text-zinc-100 pb-3 border-b border-zinc-800 mb-4"
+            className="scroll-mt-44 sm:scroll-mt-36 text-2xl font-display font-bold text-zinc-100 pb-3 border-b border-zinc-800 mb-4"
           >
             {children}
           </h1>
@@ -134,7 +136,7 @@ const ReadmeMarkdownArticle = React.memo<{
         h2: ({ children }) => (
           <h2
             id={nextHeadingId(children)}
-            className="scroll-mt-20 text-lg font-display font-semibold text-zinc-100 mt-8 mb-3 pb-2 border-b border-zinc-800/80"
+            className="scroll-mt-44 sm:scroll-mt-36 text-lg font-display font-semibold text-zinc-100 mt-8 mb-3 pb-2 border-b border-zinc-800/80"
           >
             {children}
           </h2>
@@ -142,7 +144,7 @@ const ReadmeMarkdownArticle = React.memo<{
         h3: ({ children }) => (
           <h3
             id={nextHeadingId(children)}
-            className="scroll-mt-20 text-sm font-display font-semibold text-indigo-300 mt-6 mb-2"
+            className="scroll-mt-44 sm:scroll-mt-36 text-sm font-display font-semibold text-indigo-300 mt-6 mb-2"
           >
             {children}
           </h3>
@@ -150,7 +152,7 @@ const ReadmeMarkdownArticle = React.memo<{
         h4: ({ children }) => (
           <h4
             id={nextHeadingId(children)}
-            className="scroll-mt-20 text-xs font-display font-semibold uppercase tracking-wider text-zinc-200 mt-5 mb-2"
+            className="scroll-mt-44 sm:scroll-mt-36 text-xs font-display font-semibold uppercase tracking-wider text-zinc-200 mt-5 mb-2"
           >
             {children}
           </h4>
@@ -254,7 +256,6 @@ export const SystemHelpSection: React.FC<SystemHelpSectionProps> = ({ lmStatus }
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [sectionFilter, setSectionFilter] = useState('');
   const articleRef = useRef<HTMLDivElement | null>(null);
 
   const loadManual = useCallback(async () => {
@@ -288,122 +289,25 @@ export const SystemHelpSection: React.FC<SystemHelpSectionProps> = ({ lmStatus }
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
 
-  const filteredSections = useMemo(() => {
-    const q = sectionFilter.trim().toLowerCase();
-    if (!q) return sections;
-    return sections.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        (s.parentTitle || '').toLowerCase().includes(q) ||
-        (s.chapterTitle || '').toLowerCase().includes(q)
-    );
-  }, [sections, sectionFilter]);
-
-  const groupedSections = useMemo(() => {
-    if (chapters.length === 0) return null;
-    const groups: Array<{ chapterTitle: string; items: HelpDocSectionSummary[] }> = [];
-    const bySlug = new Map<string, HelpDocSectionSummary[]>();
-
-    for (const sec of filteredSections) {
-      const key = sec.chapterSlug || '__other';
-      const bucket = bySlug.get(key);
-      if (bucket) bucket.push(sec);
-      else bySlug.set(key, [sec]);
-    }
-
-    for (const ch of chapters) {
-      const items = bySlug.get(ch.slug);
-      if (items && items.length > 0) {
-        groups.push({ chapterTitle: ch.title, items });
-        bySlug.delete(ch.slug);
-      }
-    }
-    for (const items of bySlug.values()) {
-      if (items.length > 0) {
-        groups.push({ chapterTitle: items[0].chapterTitle || 'Manual', items });
-      }
-    }
-    return groups;
-  }, [chapters, filteredSections]);
+  const indexedSections = useMemo(
+    () => parseManualSectionsWithBody(markdown, sections),
+    [markdown, sections]
+  );
 
   const showHelpChat = Boolean(lmStatus?.online);
 
   return (
     <div className="space-y-4">
-      {/* Top Help Controls Bar */}
-      <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <BookOpen className="w-4 h-4 text-indigo-400 shrink-0" />
-          <div>
-            <h2 className="text-sm font-display font-semibold text-zinc-100">
-              Couchy User Manual &amp; Quick Reference
-            </h2>
-            <p className="text-[11px] text-zinc-400">
-              {docSource === 'docs' && chapters.length > 0 ? (
-                <>
-                  Rendered live from <code className="text-zinc-300">docs/</code> · {chapters.length}{' '}
-                  chapters
-                </>
-              ) : (
-                <>
-                  Rendered live from <code className="text-zinc-300">README.md</code>
-                </>
-              )}
-              {updatedAt ? ` · Updated ${new Date(updatedAt).toLocaleDateString()}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          <div className="relative flex-1 sm:w-56">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={sectionFilter}
-              onChange={(e) => setSectionFilter(e.target.value)}
-              placeholder="Filter sections..."
-              className="w-full pl-8 pr-2.5 py-1.5 bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-lg text-xs text-zinc-200 focus:outline-none"
-            />
-          </div>
-
-          <select
-            value=""
-            onChange={(e) => {
-              if (e.target.value) jumpToSection(e.target.value);
-            }}
-            className="px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-300 max-w-[240px]"
-            aria-label="Jump to documentation section"
-          >
-            <option value="">Jump to section...</option>
-            {groupedSections
-              ? groupedSections.map((group) => (
-                  <optgroup key={group.chapterTitle} label={group.chapterTitle}>
-                    {group.items.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.level === 3 ? `↳ ${sec.title}` : sec.title}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))
-              : filteredSections.map((sec) => (
-                  <option key={sec.id} value={sec.id}>
-                    {sec.level === 3 ? `  ↳ ${sec.title}` : sec.title}
-                  </option>
-                ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => void loadManual()}
-            disabled={isLoading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 rounded-lg cursor-pointer"
-            title="Reload documentation from disk"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Reload</span>
-          </button>
-        </div>
-      </section>
+      {/* Sticky Top Help Controls Bar with Unified Search & Jump Combobox */}
+      <HelpManualSearchBar
+        docSource={docSource}
+        chapters={chapters}
+        indexedSections={indexedSections}
+        updatedAt={updatedAt}
+        isLoading={isLoading}
+        onJumpToSection={jumpToSection}
+        onReload={() => void loadManual()}
+      />
 
       {/* Main Content + Conditional LLM Docs Assistant */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

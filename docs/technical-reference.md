@@ -112,6 +112,19 @@ couchy_downloads:
 | `AUTH_ADMIN_USERNAME` | *(Optional)* | Admin username used with `AUTH_ADMIN_PASSWORD` bootstrap (defaults to `admin` when password is set) |
 | `AUTH_ADMIN_PASSWORD` | *(Optional)* | Optional startup bootstrap/reset password (min 8 chars); leave blank for one-time browser setup |
 
+## Authentication, User Accounts & Security
+
+Couchy includes an optional single-admin login system built on SQLite `users` (with a `role` column ready for future multi-user permissions) and `user_sessions` tables.
+
+- **Off by Default (`AUTH_ENABLED=false`)**: Existing local and trusted-LAN installs continue working without a login screen.
+- **Enabling Login (`AUTH_ENABLED=true`)**:
+  - **First-Visit Setup (Default)**: Leave `AUTH_ADMIN_PASSWORD` blank in `.env` and restart Couchy. Your first visit opens a one-time **Create Admin Account** screen that locks immediately once claimed.
+  - **`.env` Bootstrap / Password Reset**: Set `AUTH_ADMIN_USERNAME` (defaults to `admin`) and `AUTH_ADMIN_PASSWORD` (at least 8 characters) in `.env` and restart to pre-seed the admin account or reset a forgotten password.
+- **Sessions & Browser Cookies**: Passwords are stored as salted `scrypt` hashes, and signed-in browsers receive a **30-day `HttpOnly` `couchy_session` cookie** whose SHA-256 hash is verified on every request. Over HTTPS (reverse proxy or tunnel) the cookie is marked `Secure`, and cross-site mutation requests are blocked.
+- **User Account Controls**: When signed in, your username replaces the idle status label in the top-right status dropdown with **Account** and **Sign Out** shortcuts. Open **System &rarr; Account** to change your password, sign out other devices, or sign out of the current browser.
+- **Docker Healthcheck**: While signed out with `AUTH_ENABLED=true`, `GET /api/health` returns only `{ "status": "ok", "authEnabled": true }` so Docker healthchecks keep passing without exposing library counts or paths.
+- **Non-Destructive Toggle**: Setting `AUTH_ENABLED=false` restores open access without deleting any user accounts or library data; re-enabling `AUTH_ENABLED=true` later restores login with your existing account intact.
+
 ## Customizing Agent Prompts
 
 If you edit prompts under **System &rarr; Agent**, keep these built-in contracts in mind:
