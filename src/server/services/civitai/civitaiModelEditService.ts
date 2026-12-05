@@ -14,6 +14,7 @@ import {
   type CivitaiTrpcClientDeps,
 } from './civitaiTrpcClient.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
+import { recordCivitaiModelStatusChange } from './civitaiAutoShareService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
 import {
   buildCivitaiPaidAccessPayload,
@@ -617,6 +618,24 @@ export async function updateCivitaiExistingModel(
     warnings.push(
       'Model and version changes were saved, but this version has no sample post yet. Select at least one sample image to create a post.'
     );
+  }
+
+  const effectiveLifecycleStatus =
+    resolvedVersionStatus === 'Draft' || resolvedVersionStatus === 'Scheduled'
+      ? resolvedVersionStatus
+      : resolvedModelStatus === 'Published' ||
+          resolvedModelStatus === 'Scheduled' ||
+          resolvedModelStatus === 'Draft'
+        ? resolvedModelStatus
+        : null;
+  if (effectiveLifecycleStatus) {
+    recordCivitaiModelStatusChange({
+      civitaiModelId: modelId,
+      civitaiVersionId: versionId,
+      nextStatus: effectiveLifecycleStatus,
+      onlyOnTransitionFromNonPublished: true,
+      reason: 'edit-published',
+    });
   }
 
   clearCivitaiUserProfileCache();

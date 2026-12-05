@@ -122,7 +122,9 @@ export async function finalizeCompletedModelDownload(
         };
         const cacheKey = `m${savedRow.id}_${meta.civitaiVersionId || actualHash.slice(0, 10).toLowerCase()}`;
         const cachedPreviews = await cacheModelPreviewImages(cacheKey, meta.previewImages);
-        applyCivitaiEnrichmentToModel(savedRow.id, meta, cachedPreviews);
+        applyCivitaiEnrichmentToModel(savedRow.id, meta, cachedPreviews, {
+          civitaiModelStatus: 'Published',
+        });
       } else {
         await fetchAndEnrichModelFromCivitai(savedRow.id);
       }

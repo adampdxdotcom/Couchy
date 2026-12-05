@@ -28,6 +28,10 @@ import {
   parseCivitaiCommentsJson,
   parseCivitaiStatsJson,
 } from './civitaiModelStatsHelper.ts';
+import {
+  autoEnableCivitaiShareForModel,
+  resolveCivitaiModelLiveStatus,
+} from './civitaiAutoShareService.ts';
 import type {
   CivitaiCommentRecord,
   CivitaiModelStatsSummary,
@@ -484,6 +488,7 @@ export async function autoMatchOwnCivitaiUploads(options?: {
       isOwnUpload: true,
       stats,
       overwriteCivitaiLink: wasUnlinked,
+      civitaiModelStatus: resolveCivitaiModelLiveStatus(matched.modelObj, matched.versionObj),
     });
 
     if (wasUnlinked) {
@@ -654,6 +659,8 @@ export async function syncLinkedModelsCivitaiStats(options?: {
 
     const nextStatsJson = JSON.stringify(stats);
     const nextCommentsJson = JSON.stringify(nextComments);
+    const liveStatus = resolveCivitaiModelLiveStatus(modelObj, versionObj);
+    const prevStatus = String(row.civitai_model_status || '').trim().toLowerCase();
     const statsChanged = nextStatsJson !== (row.civitai_stats_json || null);
     const creatorChanged =
       creator !== (row.civitai_creator_username || null) ||
@@ -663,6 +670,7 @@ export async function syncLinkedModelsCivitaiStats(options?: {
       `UPDATE models
        SET civitai_id = COALESCE(?, civitai_id),
            civitai_version_id = COALESCE(?, civitai_version_id),
+           civitai_model_status = COALESCE(?, civitai_model_status),
            civitai_creator_username = COALESCE(?, civitai_creator_username),
            is_own_civitai_upload = CASE WHEN ? = 1 THEN 1 ELSE is_own_civitai_upload END,
            civitai_stats_json = ?,
@@ -672,6 +680,7 @@ export async function syncLinkedModelsCivitaiStats(options?: {
     ).run(
       effectiveModelId ? String(effectiveModelId) : null,
       versionObj?.id ? String(versionObj.id) : null,
+      liveStatus,
       creator,
       isOwn ? 1 : 0,
       nextStatsJson,
@@ -679,6 +688,17 @@ export async function syncLinkedModelsCivitaiStats(options?: {
       nextCommentsJson,
       row.id
     );
+
+    // Only auto-enable when a previously Draft/Scheduled release transitions live (no one-time sweep on legacy rows)
+    if (liveStatus === 'Published' && (prevStatus === 'draft' || prevStatus === 'scheduled')) {
+      autoEnableCivitaiShareForModel({
+        modelId: row.id,
+        civitaiModelId: effectiveModelId,
+        civitaiVersionId: versionObj?.id,
+        filename: row.filename,
+        reason: 'scheduled-went-live',
+      });
+    }
 
     if (statsChanged || commentsChanged || creatorChanged) {
       changedModels++;

@@ -5,6 +5,7 @@ import { appConfig } from '../../config.ts';
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { listMyCivitaiUploads } from './civitaiCreatorModelsService.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
+import { recordCivitaiModelStatusChange } from './civitaiAutoShareService.ts';
 import type {
   CivitaiCommercialUseOption,
   CivitaiDraftModelItem,
@@ -386,9 +387,16 @@ export async function publishOrRescheduleCivitaiModel(
       scheduledDateIso ? { id: versionId, publishedAt: scheduledDateIso } : { id: versionId },
       superjsonMeta
     );
+    const nextVersionStatus = scheduledDateIso ? 'Scheduled' : 'Published';
+    recordCivitaiModelStatusChange({
+      civitaiModelId: modelId,
+      civitaiVersionId: versionId,
+      nextStatus: nextVersionStatus,
+      reason: 'draft-version-published',
+    });
     clearCivitaiUserProfileCache();
     return {
-      status: scheduledDateIso ? 'Scheduled' : 'Published',
+      status: nextVersionStatus,
       publishedAt: scheduledDateIso ?? new Date().toISOString(),
       url: `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`,
     };
@@ -407,10 +415,16 @@ export async function publishOrRescheduleCivitaiModel(
     },
     superjsonMeta
   );
+  const nextModelStatus = scheduledDateIso ? 'Scheduled' : 'Published';
+  recordCivitaiModelStatusChange({
+    civitaiModelId: modelId,
+    nextStatus: nextModelStatus,
+    reason: 'draft-model-published',
+  });
   clearCivitaiUserProfileCache();
 
   return {
-    status: scheduledDateIso ? 'Scheduled' : 'Published',
+    status: nextModelStatus,
     publishedAt: scheduledDateIso ?? new Date().toISOString(),
     url: `https://civitai.com/models/${modelId}`,
   };

@@ -23,6 +23,11 @@ import {
   extractCivitaiModelStats,
   parseCivitaiLinkInput,
 } from './civitaiModelStatsHelper.ts';
+import {
+  autoEnableCivitaiShareForModel,
+  resolveCivitaiModelLiveStatus,
+  type CivitaiModelLifecycleStatus,
+} from './civitaiAutoShareService.ts';
 import type { CivitaiModelStatsSummary } from '../../../shared/apiTypes.ts';
 import type {
   ExternalModelFileOption,
@@ -204,12 +209,13 @@ export function applyCivitaiEnrichmentToModel(
     isOwnUpload?: boolean;
     stats?: CivitaiModelStatsSummary | null;
     overwriteCivitaiLink?: boolean;
+    civitaiModelStatus?: CivitaiModelLifecycleStatus | null;
   }
 ): { filledTriggerWord: boolean; filledDefaultStrength: boolean } {
   const existing = db
     .prepare(
       `SELECT id, filename, trigger_word, default_model_strength, civitai_id, civitai_version_id,
-              civitai_url, base_model, recommended_weight, civitai_description, preview_images_json
+              civitai_url, civitai_model_status, base_model, recommended_weight, civitai_description, preview_images_json
        FROM models WHERE id = ?`
     )
     .get(modelId) as any;
@@ -247,12 +253,16 @@ export function applyCivitaiEnrichmentToModel(
 
   const statsJson = extraMeta?.stats ? JSON.stringify(extraMeta.stats) : null;
   const overwrite = extraMeta?.overwriteCivitaiLink ? 1 : 0;
+  const wasUnlinked = !existing.civitai_id && !existing.civitai_version_id && !existing.civitai_url;
+  const prevStatus = String(existing.civitai_model_status || '').trim().toLowerCase();
+  const nextCivitaiStatus = extraMeta?.civitaiModelStatus ?? null;
 
   db.prepare(
     `UPDATE models
      SET civitai_id = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE COALESCE(?, civitai_id) END,
          civitai_version_id = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE COALESCE(?, civitai_version_id) END,
          civitai_url = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE COALESCE(?, civitai_url) END,
+         civitai_model_status = COALESCE(?, civitai_model_status),
          hf_repo_id = COALESCE(?, hf_repo_id),
          download_url = COALESCE(download_url, ?),
          base_model = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE COALESCE(?, base_model) END,
@@ -280,6 +290,7 @@ export function applyCivitaiEnrichmentToModel(
     meta.civitaiUrl,
     meta.civitaiUrl,
     meta.civitaiUrl,
+    nextCivitaiStatus,
     extraMeta?.hfRepoId || null,
     extraMeta?.downloadUrl || null,
     overwrite,
@@ -302,6 +313,21 @@ export function applyCivitaiEnrichmentToModel(
   );
 
   propagateModelLinkToCharacters(modelId, existing.filename, nextTriggerWord);
+
+  // Auto-enable character sharing when a LoRA newly links to a live Civitai model or goes live from Draft/Scheduled
+  const becameLive =
+    nextCivitaiStatus === 'Published' &&
+    (wasUnlinked || prevStatus === 'draft' || prevStatus === 'scheduled');
+  if (becameLive) {
+    autoEnableCivitaiShareForModel({
+      modelId,
+      civitaiModelId: meta.civitaiId,
+      civitaiVersionId: meta.civitaiVersionId,
+      filename: existing.filename,
+      reason: wasUnlinked ? 'civitai-newly-linked' : 'civitai-went-live',
+    });
+  }
+
   invalidateInstalledModelsCache();
   return { filledTriggerWord, filledDefaultStrength };
 }
@@ -545,6 +571,7 @@ export async function fetchAndEnrichModelFromCivitai(
       isOwnUpload,
       stats,
       overwriteCivitaiLink: isExplicitLink,
+      civitaiModelStatus: resolveCivitaiModelLiveStatus(modelObj, versionObj),
     }
   );
 

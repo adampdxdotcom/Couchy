@@ -31,6 +31,7 @@ import {
   parseOptionalEpochs,
 } from './civitaiModelOptions.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
+import { autoEnableCivitaiShareForModel } from './civitaiAutoShareService.ts';
 import { sanitizeArticleHtml } from './civitaiArticleHtmlPreservation.ts';
 import { CIVITAI_MAX_POST_IMAGES } from './civitaiShareStackEligibility.ts';
 import type { CivitaiShareUploadMode } from '../../../shared/apiTypes.ts';
@@ -781,6 +782,7 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
        SET civitai_id = ?,
            civitai_version_id = ?,
            civitai_url = ?,
+           civitai_model_status = ?,
            base_model = COALESCE(?, base_model),
            is_own_civitai_upload = 1
        WHERE id = ?`
@@ -788,9 +790,18 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
       String(job.createdModelId),
       String(job.createdVersionId),
       modelUrl,
+      finalStatus,
       request.baseModel,
       request.localModelId
     );
+    if (finalStatus === 'Published') {
+      autoEnableCivitaiShareForModel({
+        modelId: request.localModelId,
+        civitaiModelId: job.createdModelId,
+        civitaiVersionId: job.createdVersionId,
+        reason: 'upload-published',
+      });
+    }
     clearCivitaiUserProfileCache();
 
     setStepStatus(

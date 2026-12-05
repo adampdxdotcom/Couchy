@@ -5,6 +5,7 @@ import { syncModelInventory } from './modelInventoryService.ts';
 import { runAssistedCharacterIdentificationForAll } from './characterService.ts';
 import { copyImageMetadataToDerivedImage } from './scannerService.ts';
 import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichmentService.ts';
+import { autoEnableCivitaiShareForCharacterIfModelLive } from './civitai/civitaiAutoShareService.ts';
 import {
   COUCHY_COMFY_CLIENT_ID,
   invalidateComfyQueueCache,
@@ -101,6 +102,7 @@ function createOrLinkCharacterForDownloadedLora(params: {
        END`
   ).run(charRow.id, modelRow?.id ?? null, cleanFilename, modelRow?.sha256_hash ?? null, cleanTrigger);
 
+  autoEnableCivitaiShareForCharacterIfModelLive(charRow.id, modelRow?.id ?? null, cleanFilename);
   runAssistedCharacterIdentificationForAll();
   notifyImageIndexed();
   return charRow.id;

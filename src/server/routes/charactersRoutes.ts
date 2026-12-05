@@ -19,6 +19,7 @@ import { analyzeCharacterPortraitPhysicalTraits } from '../services/llm/llmImage
 import { matchFaceToCharacter } from '../services/faceRecognitionService.ts';
 import { resolveImageDiskPath } from '../services/scannerService.ts';
 import { invalidateInstalledModelsCache } from '../services/civitai/civitaiModelEnrichmentService.ts';
+import { autoEnableCivitaiShareForCharacterIfModelLive } from '../services/civitai/civitaiAutoShareService.ts';
 import { normalizePortraitCrop } from '../../shared/utils.ts';
 import type { PortraitCrop } from '../../shared/types.ts';
 import { getErrorCode, getErrorMessage } from '../utils/httpError.ts';
@@ -35,6 +36,7 @@ interface CharacterDbRow {
   portrait_content_hash: string | null;
   portrait_crop_json: string | null;
   allow_civitai_share?: number;
+  civitai_share_manual_off?: number;
 }
 
 interface CharacterWriteBody {
@@ -230,9 +232,17 @@ const updateCharacterHandler = (req: Request, res: Response) => {
           : 0
         : Number(existing.allow_civitai_share ?? 0);
 
+    // Remember explicit manual Off toggles so automatic Civitai syncs never override user intent
+    const nextManualOff =
+      allowCivitaiShare !== undefined
+        ? allowCivitaiShare
+          ? 0
+          : 1
+        : Number(existing.civitai_share_manual_off ?? 0);
+
     db.prepare(
       `UPDATE characters
-       SET name = ?, description = ?, physical_description = ?, notes = ?, portrait_image_id = ?, portrait_content_hash = ?, portrait_crop_json = ?, allow_civitai_share = ?,
+       SET name = ?, description = ?, physical_description = ?, notes = ?, portrait_image_id = ?, portrait_content_hash = ?, portrait_crop_json = ?, allow_civitai_share = ?, civitai_share_manual_off = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -246,6 +256,7 @@ const updateCharacterHandler = (req: Request, res: Response) => {
       portraitHash,
       nextPortraitCropJson,
       nextAllowCivitaiShare,
+      nextManualOff,
       charId
     );
 
@@ -546,6 +557,7 @@ charactersRouter.post('/:id/loras', (req, res) => {
       notes || ''
     );
 
+    autoEnableCivitaiShareForCharacterIfModelLive(charId, resolvedModelId, cleanName);
     runAssistedCharacterIdentificationForAll();
     res.json({ character: getCharacterProfileById(charId) });
   } catch (err: unknown) {
