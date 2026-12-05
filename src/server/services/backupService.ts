@@ -91,13 +91,13 @@ export function listDatabaseBackups() {
 
 /**
  * Exports all user-created annotations (ratings, favorites, notes, tags, collections,
- * saved searches, saved workflows, and character profiles/aliases/links) independently
- * of machine-derived metadata.
+ * saved searches, saved workflows, Series Stacks, LoRA Presets, and character profiles/links)
+ * independently of machine-derived metadata.
  */
 export function exportUserAnnotationsJson() {
   return {
     exportedAt: new Date().toISOString(),
-    version: 1,
+    version: 2,
     ratings: db.prepare('SELECT * FROM ratings').all(),
     tags: db.prepare('SELECT * FROM tags').all(),
     imageTags: db.prepare('SELECT * FROM image_tags').all(),
@@ -111,20 +111,41 @@ export function exportUserAnnotationsJson() {
     imageCharacters: db.prepare('SELECT * FROM image_characters').all(),
     characterTags: db.prepare('SELECT * FROM character_tags').all(),
     characterCollections: db.prepare('SELECT * FROM character_collections').all(),
+    loraPresets: db.prepare('SELECT * FROM lora_presets').all(),
+    loraPresetItems: db.prepare('SELECT * FROM lora_preset_items').all(),
+    imageSeries: db
+      .prepare(
+        `SELECT s.id, s.poster_image_id, img.content_hash AS poster_content_hash,
+                s.series_kind, s.created_at, s.updated_at
+         FROM image_series s
+         LEFT JOIN images img ON img.id = s.poster_image_id`
+      )
+      .all(),
+    imageSeriesItems: db
+      .prepare(
+        `SELECT si.series_id, si.image_id, img.content_hash AS image_content_hash,
+                si.step_order, si.chat_snapshot_json, si.created_at
+         FROM image_series_items si
+         JOIN images img ON img.id = si.image_id`
+      )
+      .all(),
   };
 }
 
 /**
- * Restores user annotations from an exported JSON payload without losing or altering image files.
+ * Restores user annotations from an exported JSON payload (v1 or v2) without losing or altering image files.
  */
 export function restoreUserAnnotationsJson(payload: any): { restoredCounts: Record<string, number> } {
   const counts: Record<string, number> = {
     ratings: 0,
     tags: 0,
     collections: 0,
+    savedSearches: 0,
     characters: 0,
     imageCharacters: 0,
     savedWorkflows: 0,
+    loraPresets: 0,
+    imageSeries: 0,
   };
 
   const tx = db.transaction(() => {
@@ -198,16 +219,40 @@ export function restoreUserAnnotationsJson(payload: any): { restoredCounts: Reco
       counts.savedWorkflows++;
     }
 
+    for (const ss of payload.savedSearches || []) {
+      if (!ss?.name) continue;
+      db.prepare(
+        `INSERT INTO saved_searches (name, query_string, filter_json, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET
+           query_string = excluded.query_string,
+           filter_json = excluded.filter_json`
+      ).run(
+        ss.name,
+        ss.query_string || '',
+        ss.filter_json || '{}',
+        ss.created_at || new Date().toISOString()
+      );
+      counts.savedSearches++;
+    }
+
     for (const ch of payload.characters || []) {
       db.prepare(
-        `INSERT INTO characters (id, name, description, physical_description, notes, portrait_content_hash, portrait_crop_json, is_retired, retired_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO characters (
+           id, name, description, physical_description, notes,
+           portrait_content_hash, portrait_crop_json,
+           allow_civitai_share, civitai_share_manual_off,
+           is_retired, retired_at, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(name) DO UPDATE SET
            description = excluded.description,
            physical_description = COALESCE(NULLIF(excluded.physical_description, ''), characters.physical_description),
            notes = excluded.notes,
            portrait_content_hash = COALESCE(excluded.portrait_content_hash, characters.portrait_content_hash),
            portrait_crop_json = COALESCE(excluded.portrait_crop_json, characters.portrait_crop_json),
+           allow_civitai_share = excluded.allow_civitai_share,
+           civitai_share_manual_off = excluded.civitai_share_manual_off,
            is_retired = excluded.is_retired,
            retired_at = excluded.retired_at`
       ).run(
@@ -218,6 +263,8 @@ export function restoreUserAnnotationsJson(payload: any): { restoredCounts: Reco
         ch.notes || '',
         ch.portrait_content_hash || null,
         ch.portrait_crop_json || null,
+        ch.allow_civitai_share ? 1 : 0,
+        ch.civitai_share_manual_off ? 1 : 0,
         ch.is_retired ? 1 : 0,
         ch.retired_at || null,
         ch.created_at || new Date().toISOString(),
@@ -262,6 +309,112 @@ export function restoreUserAnnotationsJson(payload: any): { restoredCounts: Reco
         ic.appearance_label || null
       );
       counts.imageCharacters++;
+    }
+
+    for (const ct of payload.characterTags || []) {
+      db.prepare(
+        'INSERT OR IGNORE INTO character_tags (character_id, tag_id) VALUES (?, ?)'
+      ).run(ct.character_id, ct.tag_id);
+    }
+
+    for (const cc of payload.characterCollections || []) {
+      db.prepare(
+        'INSERT OR IGNORE INTO character_collections (character_id, collection_id) VALUES (?, ?)'
+      ).run(cc.character_id, cc.collection_id);
+    }
+
+    for (const preset of payload.loraPresets || []) {
+      db.prepare(
+        `INSERT INTO lora_presets (
+           id, name, nickname, user_description, agent_description,
+           pill_color, checkpoint_name, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           nickname = excluded.nickname,
+           user_description = excluded.user_description,
+           agent_description = excluded.agent_description,
+           pill_color = excluded.pill_color,
+           checkpoint_name = excluded.checkpoint_name,
+           updated_at = excluded.updated_at`
+      ).run(
+        preset.id,
+        preset.name,
+        preset.nickname || '',
+        preset.user_description || '',
+        preset.agent_description || '',
+        preset.pill_color || 'fuchsia',
+        preset.checkpoint_name || null,
+        preset.created_at || new Date().toISOString(),
+        preset.updated_at || new Date().toISOString()
+      );
+      counts.loraPresets++;
+    }
+
+    for (const item of payload.loraPresetItems || []) {
+      db.prepare(
+        `INSERT OR REPLACE INTO lora_preset_items
+          (preset_id, lora_name, model_strength, clip_strength, sort_order)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        item.preset_id,
+        item.lora_name,
+        item.model_strength ?? 1.0,
+        item.clip_strength ?? 1.0,
+        item.sort_order ?? 0
+      );
+    }
+
+    const resolveImageId = (contentHash?: string | null, fallbackId?: number | null): number | null => {
+      if (contentHash) {
+        const byHash = db
+          .prepare('SELECT id FROM images WHERE content_hash = ? LIMIT 1')
+          .get(contentHash) as { id: number } | undefined;
+        if (byHash) return byHash.id;
+      }
+      if (fallbackId != null) {
+        const byId = db.prepare('SELECT id FROM images WHERE id = ? LIMIT 1').get(fallbackId) as
+          | { id: number }
+          | undefined;
+        if (byId) return byId.id;
+      }
+      return null;
+    };
+
+    for (const series of payload.imageSeries || []) {
+      const posterId = resolveImageId(series.poster_content_hash, series.poster_image_id);
+      db.prepare(
+        `INSERT INTO image_series (id, poster_image_id, series_kind, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           poster_image_id = COALESCE(excluded.poster_image_id, image_series.poster_image_id),
+           series_kind = excluded.series_kind,
+           updated_at = excluded.updated_at`
+      ).run(
+        series.id,
+        posterId,
+        series.series_kind || 'iterative',
+        series.created_at || new Date().toISOString(),
+        series.updated_at || new Date().toISOString()
+      );
+      counts.imageSeries++;
+    }
+
+    for (const si of payload.imageSeriesItems || []) {
+      const imageId = resolveImageId(si.image_content_hash, si.image_id);
+      if (imageId == null) continue;
+      db.prepare(
+        `INSERT OR REPLACE INTO image_series_items
+          (series_id, image_id, step_order, chat_snapshot_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        si.series_id,
+        imageId,
+        si.step_order ?? 0,
+        si.chat_snapshot_json || null,
+        si.created_at || new Date().toISOString()
+      );
     }
   });
 

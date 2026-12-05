@@ -6,9 +6,9 @@ Copy `docker-compose.yml.example` to `docker-compose.yml` and point the left-han
 
 ```yaml
 services:
-  comfyui-gallery:
+  couchy:
     build: .
-    container_name: comfyui-gallery
+    container_name: couchy
     restart: unless-stopped
     user: "${UID:-1000}:${GID:-1000}"
     security_opt:

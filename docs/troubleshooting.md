@@ -10,7 +10,7 @@
 - **Solution**: Wait until ComfyUI is fully started and idle, then restart the Couchy container to establish a fresh WebSocket connection:
 
 ```bash
-docker compose restart comfyui-gallery
+docker compose restart couchy
 ```
 
 Run a new render from Couchy to confirm that live percentages have returned.

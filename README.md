@@ -80,7 +80,7 @@ Edit `.env` to match your ComfyUI/LLM URLs and optional API keys, and update the
 docker compose up -d --build
 ```
 
-Open `http://localhost:9980` in your browser (or inspect logs with `docker compose logs -f comfyui-gallery`).
+Open `http://localhost:9980` in your browser (or inspect logs with `docker compose logs -f couchy`).
 
 ---
 
