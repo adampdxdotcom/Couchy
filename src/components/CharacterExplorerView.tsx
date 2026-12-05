@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.ts';
 import { useScopedGalleryImages } from '../hooks/useScopedGalleryImages.ts';
 import type {
@@ -77,7 +77,14 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
 }) => {
   const [internalCharId, setInternalCharId] = useState<number | null>(null);
   const selectedCharId = controlledCharId !== undefined ? controlledCharId : internalCharId;
+  const rosterScrollYRef = useRef<number | null>(null);
+  const prevCharIdRef = useRef<number | null>(selectedCharId);
+
   const setSelectedCharId = (nextId: number | null) => {
+    // Capture roster scroll position right before entering a character profile
+    if (selectedCharId === null && nextId !== null) {
+      rosterScrollYRef.current = window.scrollY;
+    }
     setInternalCharId(nextId);
     onSelectCharacterId?.(nextId);
   };
@@ -89,6 +96,28 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [selectedSuggestedIds, setSelectedSuggestedIds] = useState<Set<number>>(new Set());
+
+  // Snap to top when opening/switching character profiles; restore roster position when returning
+  useLayoutEffect(() => {
+    const prevId = prevCharIdRef.current;
+    prevCharIdRef.current = selectedCharId;
+
+    if (selectedCharId !== null) {
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    if (prevId !== null) {
+      const savedY = rosterScrollYRef.current;
+      rosterScrollYRef.current = null;
+      const targetY = savedY ?? 0;
+      window.scrollTo(0, targetY);
+      if (targetY > 0) {
+        const rafId = window.requestAnimationFrame(() => window.scrollTo(0, targetY));
+        return () => window.cancelAnimationFrame(rafId);
+      }
+    }
+  }, [selectedCharId]);
 
   useEffect(() => {
     setOptimisticPortrait(null);
@@ -288,7 +317,6 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
           onRefresh={onRefresh}
           onSelectCharacter={(friendId) => {
             setSelectedCharId(friendId);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onFilterGalleryByAddon={(charId, filter) => onFilterGalleryByCharacter(charId, filter)}
           onLaunchNewImage={onLaunchNewImage}
