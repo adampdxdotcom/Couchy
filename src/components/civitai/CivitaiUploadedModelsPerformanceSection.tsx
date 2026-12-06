@@ -39,8 +39,8 @@ function formatCompact(val: number): string {
 
 /**
  * Full-width Model Stats panel for the Civitai right workspace:
- * selected model stats + D/W/M/Y trend chart on top, 1-row horizontal model
- * filmstrip scroller directly underneath, and version breakdown below.
+ * selected model stats + D/W/M/Y trend chart on top, and a 6-column,
+ * 2-row vertically scrollable model grid directly underneath.
  */
 export const CivitaiUploadedModelsPerformanceSection: React.FC<
   CivitaiUploadedModelsPerformanceSectionProps
@@ -52,8 +52,9 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [chartRefreshToken, setChartRefreshToken] = useState<number>(0);
+  const [cardRowHeight, setCardRowHeight] = useState<number | null>(null);
 
-  const stripRef = useRef<HTMLDivElement | null>(null);
+  const firstCardRef = useRef<HTMLButtonElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const charactersById = useMemo(
@@ -129,6 +130,32 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
     [filteredItems, selectedModel]
   );
 
+  const selectedBaseModels = useMemo(() => {
+    if (!selectedModel) return '';
+    const unique = Array.from(
+      new Set(
+        selectedModel.versions
+          .map((v) => v.baseModel?.trim())
+          .filter((b): b is string => Boolean(b))
+      )
+    );
+    return unique.join(' / ');
+  }, [selectedModel]);
+
+  // Measure a single card's height so the 2-row scroll cap stays exact across viewport widths.
+  useEffect(() => {
+    const node = firstCardRef.current;
+    if (!node) return;
+    const measure = () => {
+      const h = node.getBoundingClientRect().height;
+      if (h > 0) setCardRowHeight(Math.ceil(h));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [filteredItems.length]);
+
   const selectByOffset = (delta: -1 | 1) => {
     if (filteredItems.length <= 1) return;
     const baseIdx = activeIndex >= 0 ? activeIndex : 0;
@@ -138,13 +165,8 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
     setSelectedId(nextItem.civitaiId);
     cardRefs.current.get(nextItem.civitaiId)?.scrollIntoView({
       behavior: 'smooth',
-      inline: 'nearest',
       block: 'nearest',
     });
-  };
-
-  const scrollStripBy = (deltaPx: number) => {
-    stripRef.current?.scrollBy({ left: deltaPx, behavior: 'smooth' });
   };
 
   const renderThumbnail = (item: CivitaiUploadedModelPerformanceItem, className: string) => {
@@ -239,6 +261,12 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
                   </span>
                   <span aria-hidden="true" className="text-zinc-600">·</span>
                   <span>{selectedModel.type}</span>
+                  {selectedBaseModels && (
+                    <>
+                      <span aria-hidden="true" className="text-zinc-600">·</span>
+                      <span>{selectedBaseModels}</span>
+                    </>
+                  )}
                   <span aria-hidden="true" className="text-zinc-600">·</span>
                   <span>
                     {selectedModel.versions.length}{' '}
@@ -429,7 +457,7 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
         </div>
       )}
 
-      {/* 2. One-Picture-Tall Horizontal Model Filmstrip Scroller */}
+      {/* 2. 6-Column, 2-Row Vertically Scrollable Model Grid */}
       <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
@@ -442,39 +470,18 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            {items.length > 4 && (
-              <div className="relative w-44 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter models…"
-                  className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-indigo-500/60 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500"
-                />
-              </div>
-            )}
-
-            <div className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => scrollStripBy(-360)}
-                title="Scroll models left"
-                className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollStripBy(360)}
-                title="Scroll models right"
-                className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+          {items.length > 4 && (
+            <div className="relative w-44 sm:w-56">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter models…"
+                className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-indigo-500/60 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500"
+              />
             </div>
-          </div>
+          )}
         </div>
 
         {filteredItems.length === 0 ? (
@@ -483,21 +490,33 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
           </div>
         ) : (
           <div
-            ref={stripRef}
-            className="flex flex-nowrap gap-2.5 overflow-x-auto pb-1.5 scroll-smooth"
+            style={
+              cardRowHeight
+                ? {
+                    // 2 full rows + 10px gap + 4px ring padding (+ subtle 14px peek when > 2 rows)
+                    maxHeight:
+                      cardRowHeight * 2 +
+                      10 +
+                      4 +
+                      (filteredItems.length > 12 ? 14 : 0),
+                  }
+                : undefined
+            }
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 overflow-y-auto p-0.5 pr-1 max-h-[560px]"
           >
-            {filteredItems.map((item) => {
+            {filteredItems.map((item, idx) => {
               const isSelected = selectedModel?.civitaiId === item.civitaiId;
               return (
                 <button
                   key={item.civitaiId}
                   ref={(el) => {
+                    if (idx === 0) firstCardRef.current = el;
                     if (el) cardRefs.current.set(item.civitaiId, el);
                     else cardRefs.current.delete(item.civitaiId);
                   }}
                   type="button"
                   onClick={() => setSelectedId(item.civitaiId)}
-                  className={`group w-36 sm:w-40 shrink-0 text-left rounded-lg overflow-hidden border transition-colors cursor-pointer ${
+                  className={`group w-full min-w-0 text-left rounded-lg overflow-hidden border transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-zinc-950 border-indigo-500 ring-1 ring-indigo-500/40'
                       : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600'
@@ -539,55 +558,6 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
           </div>
         )}
       </div>
-
-      {/* 3. Selected Model Versions Table */}
-      {selectedModel && selectedModel.versions.length > 0 && (
-        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2">
-          <div className="text-[11px] font-medium text-zinc-400">
-            Versions ({selectedModel.versions.length})
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[11px]">
-              <thead>
-                <tr className="border-b border-zinc-800/80 text-zinc-500">
-                  <th className="py-1.5 pr-3 font-medium">Version</th>
-                  <th className="py-1.5 pr-3 font-medium">Base Model</th>
-                  <th className="py-1.5 pr-3 font-medium text-right">Downloads</th>
-                  <th className="py-1.5 pr-2 font-medium text-right">Thumbs Up</th>
-                  <th className="py-1.5 w-6" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/60">
-                {selectedModel.versions.map((ver) => (
-                  <tr key={ver.versionId} className="text-zinc-200">
-                    <td className="py-1.5 pr-3 font-medium truncate max-w-[240px]">
-                      {ver.versionName}
-                    </td>
-                    <td className="py-1.5 pr-3 text-zinc-400">{ver.baseModel || '—'}</td>
-                    <td className="py-1.5 pr-3 text-right font-mono tabular-nums">
-                      {ver.downloadCount.toLocaleString()}
-                    </td>
-                    <td className="py-1.5 pr-2 text-right font-mono tabular-nums text-emerald-300">
-                      {ver.thumbsUpCount.toLocaleString()}
-                    </td>
-                    <td className="py-1.5 text-right">
-                      <a
-                        href={ver.civitaiUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="Open version on Civitai"
-                        className="inline-flex text-zinc-500 hover:text-zinc-200"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </section>
   );
 };
