@@ -8,6 +8,7 @@ import {
   fetchRawCivitaiLeaderboardDataBothDomains,
   type DualDomainRawLeaderboardResult,
 } from './civitaiLeaderboardRanks.ts';
+import { recordCivitaiCreatorProfileSnapshots } from './civitaiCreatorGrowthService.ts';
 import type {
   CivitaiUserProfileBadge,
   CivitaiUserProfileLink,
@@ -641,6 +642,14 @@ export async function getCivitaiUserProfile(options?: {
     couchySummary,
     eligibleCharacterStats,
   };
+
+  if (connected) {
+    try {
+      recordCivitaiCreatorProfileSnapshots(response, response.syncedAt);
+    } catch {
+      // Non-fatal if snapshot persistence fails
+    }
+  }
 
   if (!options?.deps && connected) {
     cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: response };

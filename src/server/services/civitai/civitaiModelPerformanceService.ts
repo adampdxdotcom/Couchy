@@ -341,6 +341,7 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
       type: item.type,
       civitaiUrl: item.civitaiUrl,
       previewUrl: item.previewUrl,
+      publishedAt: item.publishedAt ?? null,
       linkedCharacter,
       localModelIds: Array.from(localIds),
       stats: {

@@ -40,9 +40,9 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Civitai Workspace Tab (Profile Rail, Model Upload, Model Stats & Articles)
+## Civitai Workspace Tab (Profile Rail, Model Upload, Model Stats, Growth & Articles)
 
-When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a three-tab workspace (**Model Upload**, **Model Stats**, **Articles**) on the right (remembering your last-used tab while defaulting to **Model Upload**):
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a four-tab workspace (**Model Upload**, **Model Stats**, **Growth**, **Articles**) on the right (remembering your last-used tab while defaulting to **Model Upload**):
 
 ### Left Rail: Creator Profile
 Displays your connected Civitai account summary—compact cover banner, avatar, bio, social links, and **Refresh / Profile / Account** actions—ordered with:
@@ -63,7 +63,14 @@ Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and
 - **Top Panel (Selected Model Stats & D/W/M/Y Trends)**: Displays separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Generations / Buzz Tipped**, and a full-width **D / W / M / Y** trend chart (**Growth (+)** and **Total** toggles) backed by local SQLite snapshots (`civitai_model_metric_snapshots`). Includes quick **Prev / Next** stepping and **Sync Stats**.
 - **Uploaded Models Filmstrip Scroller**: Directly below the chart, browse **all models uploaded to your Civitai account** (both character-linked and standalone) in a single-row horizontal scroller with inline search filtering and left/right scroll buttons, followed by the selected model's per-version breakdown table.
 
-### Tab 3: Articles (Visual Card Gallery & Editor)
+### Tab 3: Growth (Creator Growth, Leaderboard History & Release Drop Overlays)
+Analyze how each model release affects your overall Civitai account performance over **D / W / M / Y** windows in either **Growth (+)** or **Total** mode:
+
+- **Tracked Account Metrics**: Toggleable KPI cards and chart chips for **Leaderboard Placement** (inverted rank axis with `#1` at the top, board selector across both `civitai.com` and `civitai.red`, and clean gaps on unranked days), **Followers**, **Downloads**, **Generations**, and **Total Models**—backed by local deduplicated SQLite snapshots (`civitai_creator_metric_snapshots` and `civitai_leaderboard_snapshots`).
+- **Model Release Drop Markers**: Vertical dashed markers pinpoint when each model published on Civitai; hover to inspect the drop or click any marker to toggle its download overlay.
+- **Overlay Model Downloads (Up to 3)**: Overlay up to 3 models' individual download curves directly onto the overarching chart using the searchable picker below the graph to compare launches side by side.
+
+### Tab 4: Articles (Visual Card Gallery & Editor)
 Browse, draft, and edit Civitai articles directly from Couchy using the same rich-text editor:
 
 - **Card Gallery Default View**: Opens to a visual card grid of your Civitai articles displaying each article's featured cover image, **All / Draft / Published** status filters, live engagement stats (**Views**, **Reactions**, **Comments**, **Saves**, and **Buzz Tipped**), inline **Edit** and external **Civitai** actions, and a **New Article** button in the header (with an **All Articles** button to return to the gallery when editing).

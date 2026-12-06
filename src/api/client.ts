@@ -48,6 +48,7 @@ import type {
   CivitaiArticleUpsertRequest,
   CivitaiArticleUpsertResponse,
   CivitaiCommentRecord,
+  CivitaiCreatorGrowthResponse,
   CivitaiDraftModelItem,
   CivitaiModelEditDetailsResponse,
   CivitaiModelPerformanceHistoryResponse,
@@ -1195,6 +1196,23 @@ export const api = {
     requestJson<CivitaiModelPerformanceHistoryResponse>(
       `/api/civitai/models/${encodeURIComponent(civitaiModelId)}/history?period=${encodeURIComponent(period)}`
     ),
+
+  getCivitaiCreatorGrowth: (params: {
+    period: CivitaiPerformancePeriod;
+    leaderboardKey?: string | null;
+    overlayModelIds?: string[];
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.leaderboardKey) qs.set('leaderboardKey', params.leaderboardKey);
+    if (params.overlayModelIds && params.overlayModelIds.length > 0) {
+      qs.set('overlayModelIds', params.overlayModelIds.slice(0, 3).join(','));
+    }
+    if (params.refresh) qs.set('refresh', '1');
+    return requestJson<CivitaiCreatorGrowthResponse>(
+      `/api/civitai/models/growth?${qs.toString()}`
+    );
+  },
 
   getCivitaiModelEditDetails: (civitaiModelId: number, versionId?: number | null) => {
     const qs = versionId ? `?versionId=${encodeURIComponent(String(versionId))}` : '';

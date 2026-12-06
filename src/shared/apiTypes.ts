@@ -345,6 +345,7 @@ export interface CivitaiMyUploadModelItem {
   domain: CivitaiDomain;
   civitaiUrl: string;
   previewUrl: string | null;
+  publishedAt?: string | null;
   stats: {
     downloadCount: number;
     thumbsUpCount: number;

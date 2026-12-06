@@ -277,6 +277,21 @@ function mapRawUploadsWithLocalLinks(
       Number(mStats.collectedCount ?? mStats.favoriteCount ?? 0)
     );
     const generationCount = Math.max(0, Number(mStats.generationCount ?? 0));
+
+    // Resolve earliest publish date across model and versions for accurate launch drop markers
+    const publishCandidates: number[] = [];
+    for (const rawTs of [
+      model?.publishedAt,
+      model?.createdAt,
+      ...rawVersions.map((v: any) => v?.publishedAt ?? v?.createdAt),
+    ]) {
+      if (typeof rawTs !== 'string' || !rawTs.trim()) continue;
+      const ms = Date.parse(rawTs);
+      if (Number.isFinite(ms) && ms > 0) publishCandidates.push(ms);
+    }
+    const publishedAt =
+      publishCandidates.length > 0 ? new Date(Math.min(...publishCandidates)).toISOString() : null;
+
     return {
       civitaiId: modelId,
       name: String(model.name || `Model #${modelId}`),
@@ -285,6 +300,7 @@ function mapRawUploadsWithLocalLinks(
       domain,
       civitaiUrl: buildCivitaiUrl(modelId, null, domain) || `https://${domain}/models/${modelId}`,
       previewUrl,
+      publishedAt,
       stats: {
         downloadCount: stats.downloadCount,
         thumbsUpCount: stats.thumbsUpCount,

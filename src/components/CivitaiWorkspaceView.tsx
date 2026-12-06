@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BarChart3, FileText, Upload } from 'lucide-react';
+import { BarChart3, FileText, TrendingUp, Upload } from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
@@ -7,9 +7,10 @@ import type { CivitaiDraftModelItem } from '../shared/civitaiUploadTypes.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
 import { CivitaiUploadedModelsPerformanceSection } from './civitai/CivitaiUploadedModelsPerformanceSection.tsx';
+import { CivitaiGrowthSection } from './civitai/CivitaiGrowthSection.tsx';
 import { CivitaiArticlesSection } from './civitai/CivitaiArticlesSection.tsx';
 
-type CivitaiWorkspaceSubTab = 'upload' | 'stats' | 'articles';
+type CivitaiWorkspaceSubTab = 'upload' | 'stats' | 'growth' | 'articles';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
 const STATS_AUTO_REFRESH_INTERVAL_MS = 60_000;
@@ -21,13 +22,16 @@ const WORKSPACE_TABS: Array<{
 }> = [
   { id: 'upload', label: 'Model Upload', Icon: Upload },
   { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
+  { id: 'growth', label: 'Growth', Icon: TrendingUp },
   { id: 'articles', label: 'Articles', Icon: FileText },
 ];
 
 function readInitialTab(): CivitaiWorkspaceSubTab {
   try {
     const saved = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-    if (saved === 'upload' || saved === 'stats' || saved === 'articles') return saved;
+    if (saved === 'upload' || saved === 'stats' || saved === 'growth' || saved === 'articles') {
+      return saved;
+    }
   } catch {
     // ignore storage access errors
   }
@@ -183,6 +187,13 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
               refreshToken={performanceRefreshToken}
               silentRefreshToken={silentStatsRefreshToken}
               onOpenCharacter={onOpenCharacter}
+            />
+          </div>
+
+          <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
+            <CivitaiGrowthSection
+              refreshToken={performanceRefreshToken}
+              silentRefreshToken={silentStatsRefreshToken}
             />
           </div>
 

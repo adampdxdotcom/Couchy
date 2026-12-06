@@ -16,6 +16,11 @@ import {
   getCivitaiUploadedModelsPerformance,
 } from '../services/civitai/civitaiModelPerformanceService.ts';
 import {
+  getCivitaiCreatorGrowthHistory,
+  recordCivitaiCreatorProfileSnapshots,
+} from '../services/civitai/civitaiCreatorGrowthService.ts';
+import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
+import {
   CivitaiModelEditValidationError,
   getCivitaiModelEditDetails,
   updateCivitaiExistingModel,
@@ -41,6 +46,54 @@ civitaiModelsRouter.get('/performance', async (req, res) => {
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai model performance') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/growth?period=day|week|month|year&leaderboardKey=...&overlayModelIds=1,2,3&refresh=0
+ * Returns creator-wide growth & leaderboard placement history overlaid with model release drop markers
+ * and up to 3 overlaid models' download trends.
+ */
+civitaiModelsRouter.get('/growth', async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const rawPeriod = String(req.query.period || 'month').toLowerCase() as CivitaiPerformancePeriod;
+    const period: CivitaiPerformancePeriod = VALID_PERIODS.has(rawPeriod) ? rawPeriod : 'month';
+    const leaderboardKey =
+      typeof req.query.leaderboardKey === 'string' ? req.query.leaderboardKey.trim() : null;
+    const rawOverlay =
+      typeof req.query.overlayModelIds === 'string' ? req.query.overlayModelIds : '';
+    const overlayModelIds = rawOverlay
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const [profile, performance] = await Promise.all([
+      getCivitaiUserProfile({ forceRefresh }),
+      getCivitaiUploadedModelsPerformance({ forceRefresh }).catch(() => ({
+        hasCivitaiKey: false,
+        username: null,
+        syncedAt: new Date().toISOString(),
+        items: [],
+      })),
+    ]);
+
+    // Ensure cached profiles seed an initial baseline snapshot if history tables are empty
+    if (profile.connected) {
+      recordCivitaiCreatorProfileSnapshots(profile, profile.syncedAt || new Date().toISOString());
+    }
+
+    const growth = getCivitaiCreatorGrowthHistory({
+      hasCivitaiKey: profile.hasCivitaiKey,
+      username: profile.username ?? performance.username,
+      period,
+      leaderboardKey,
+      overlayModelIds,
+      models: performance.items,
+    });
+    res.json(growth);
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai growth analytics') });
   }
 });
 
