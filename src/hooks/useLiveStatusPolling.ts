@@ -76,9 +76,44 @@ export function useLiveStatusPolling({
     charactersRef.current = characters;
   }, [characters]);
 
+  const syncLmStudioSummary = useCallback(
+    (summary: ComfyUiLiveStatus['lmStudioStatus']) => {
+      if (!summary) return;
+      const nextOnline = Boolean(summary.online);
+      setLmStudioStatus((prev) =>
+        prev.online === nextOnline &&
+        prev.selectedModel === (summary.selectedModel || '') &&
+        prev.baseUrl === (summary.baseUrl || '')
+          ? prev
+          : {
+              online: nextOnline,
+              selectedModel: summary.selectedModel || '',
+              baseUrl: summary.baseUrl || '',
+            }
+      );
+
+      const prevOnline = prevLmStudioOnlineRef.current;
+      if (prevOnline !== null) {
+        if (prevOnline === true && !nextOnline) {
+          pushToast('Local LLM Offline', 'warning');
+        } else if (prevOnline === false && nextOnline) {
+          pushToast('Local LLM Reconnected', 'success');
+        }
+      }
+      prevLmStudioOnlineRef.current = nextOnline;
+    },
+    [pushToast]
+  );
+
   const refreshComfyStatus = useCallback(() => {
-    api.getComfyUiLiveStatus().then(setComfyStatus).catch(() => {});
-  }, []);
+    api
+      .getComfyUiLiveStatus()
+      .then((status) => {
+        setComfyStatus(status);
+        syncLmStudioSummary(status.lmStudioStatus);
+      })
+      .catch(() => {});
+  }, [syncLmStudioSummary]);
 
   /** Immediately cancels an active ghost job or multi-shot batch and removes it optimistically. */
   const cancelGhostJob = useCallback(
@@ -128,6 +163,7 @@ export function useLiveStatusPolling({
         const status = await api.getComfyUiLiveStatus();
         if (cancelled) return;
         setComfyStatus(status);
+        syncLmStudioSummary(status.lmStudioStatus);
 
         // Surface ComfyUI execution failures and auto-restore failed Conversation turns
         if (status.lastError && status.lastError.id !== lastSeenErrorIdRef.current) {
@@ -242,7 +278,7 @@ export function useLiveStatusPolling({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [pushToast, onRefreshWorkspace, setQuickGenPrefill]);
+  }, [pushToast, onRefreshWorkspace, setQuickGenPrefill, syncLmStudioSummary]);
 
   // Clear "Couchy (Done)" and refresh stale workspace data when returning to a backgrounded tab or device
   useEffect(() => {
@@ -285,53 +321,7 @@ export function useLiveStatusPolling({
     }
   }, [comfyStatus, hasUnseenCompletion]);
 
-  // Poll LM Studio connection every 15s; alert on state transitions after initial check
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const pollLmStudio = async () => {
-      try {
-        const res = await api.getLmStudioStatus();
-        if (cancelled) return;
-
-        setLmStudioStatus({
-          online: Boolean(res.online),
-          selectedModel: res.selectedModel || '',
-          baseUrl: res.baseUrl || '',
-        });
-
-        const prev = prevLmStudioOnlineRef.current;
-        if (prev !== null) {
-          if (prev === true && !res.online) {
-            pushToast('Local LLM Offline', 'warning');
-          } else if (prev === false && res.online) {
-            pushToast('Local LLM Reconnected', 'success');
-          }
-        }
-        prevLmStudioOnlineRef.current = Boolean(res.online);
-      } catch {
-        if (cancelled) return;
-        const prev = prevLmStudioOnlineRef.current;
-        if (prev !== null && prev === true) {
-          pushToast('Local LLM Offline', 'warning');
-        }
-        prevLmStudioOnlineRef.current = false;
-        setLmStudioStatus((prevStatus) => ({ ...prevStatus, online: false }));
-      } finally {
-        if (!cancelled) {
-          timer = setTimeout(pollLmStudio, 15000);
-        }
-      }
-    };
-
-    // Defer initial Local LLM probe briefly so initial gallery & settings requests are not queued behind it
-    timer = setTimeout(pollLmStudio, 500);
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [pushToast]);
+  // Note: Local LLM status is piggybacked from /api/comfyui/live-status using a 60s shared backend cache.
 
   // Filter out ghost cards once their indexed image (or stacked iteration) exists in visibleImages
   const activeGhostItems = useMemo(() => {

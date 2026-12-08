@@ -6,17 +6,21 @@ import {
   validateWorkflowReproduction,
 } from '../services/comfyuiService.ts';
 import { cancelComfyUiJob, getComfyUiLiveStatus } from '../services/comfyuiLiveMonitor.ts';
+import { getCachedLmStudioStatusSummary } from '../services/llm/llmClientService.ts';
 
 export const comfyuiRouter = Router();
 
 /**
  * GET /api/comfyui/live-status
- * Returns real-time ComfyUI queue counts and active job step percentage.
+ * Returns real-time ComfyUI queue counts, active job step percentage, and cached Local LLM summary.
  */
 comfyuiRouter.get('/comfyui/live-status', async (_req, res) => {
   try {
     const status = await getComfyUiLiveStatus();
-    res.json(status);
+    res.json({
+      ...status,
+      lmStudioStatus: getCachedLmStudioStatusSummary(),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to read ComfyUI live status' });
   }

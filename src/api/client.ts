@@ -841,10 +841,13 @@ export const api = {
       { method: 'DELETE' }
     ),
 
-  getLmStudioStatus: (baseUrl?: string) =>
-    requestJson<LmStudioStatus>(
-      `/api/generation/lmstudio/status${baseUrl ? `?baseUrl=${encodeURIComponent(baseUrl)}` : ''}`
-    ),
+  getLmStudioStatus: (baseUrl?: string, options?: { forceRefresh?: boolean }) => {
+    const params = new URLSearchParams();
+    if (baseUrl) params.set('baseUrl', baseUrl);
+    if (options?.forceRefresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return requestJson<LmStudioStatus>(`/api/generation/lmstudio/status${qs ? `?${qs}` : ''}`);
+  },
 
   updateLmStudioConfig: (payload: {
     baseUrl?: string;

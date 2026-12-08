@@ -249,7 +249,7 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
     setIsTestingLm(true);
     setAgentFeedback(null);
     try {
-      const status = await api.getLmStudioStatus(lmUrlInput);
+      const status = await api.getLmStudioStatus(lmUrlInput, { forceRefresh: true });
       setLmStatus(status);
       if (status.selectedModel) setLmModelInput(status.selectedModel);
       setAgentFeedback(

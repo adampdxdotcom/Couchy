@@ -1,6 +1,10 @@
 import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
-import type { LmStudioGuidingTemplate, LmStudioStatus } from '../../../shared/types.ts';
+import type {
+  LmStudioGuidingTemplate,
+  LmStudioLiveStatusSummary,
+  LmStudioStatus,
+} from '../../../shared/types.ts';
 import {
   DEFAULT_CONVERSATION_SYSTEM_PROMPT,
   DEFAULT_BATCH_EXPANSION_PROMPT,
@@ -8,13 +12,31 @@ import {
 
 export { DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT };
 
-const LM_STATUS_CACHE_TTL_MS = 5000;
+const LM_STATUS_CACHE_TTL_MS = 60_000;
+const LM_PROVIDER_CACHE_TTL_MS = 15 * 60_000;
 const lmStatusCache = new Map<string, { expiresAt: number; status: LmStudioStatus }>();
 const lmStatusInFlight = new Map<string, Promise<LmStudioStatus>>();
+const detectedProviderCache = new Map<
+  string,
+  { provider: NonNullable<LmStudioStatus['detectedProvider']>; expiresAt: number }
+>();
+let lastDefaultLmSummary: LmStudioLiveStatusSummary | null = null;
+
+function buildLmStatusCacheKey(
+  baseUrl: string,
+  selectedModel: string,
+  followLoadedModel: boolean
+): string {
+  return `${baseUrl}|${selectedModel}|${followLoadedModel ? '1' : '0'}`;
+}
 
 /** Clears cached Local LLM health probes (called after settings or template edits). */
-export function invalidateLmStudioStatusCache(): void {
+export function invalidateLmStudioStatusCache(options?: { clearProvider?: boolean }): void {
   lmStatusCache.clear();
+  if (options?.clearProvider) {
+    detectedProviderCache.clear();
+    lastDefaultLmSummary = null;
+  }
 }
 
 function mapGuidingRow(row: any): LmStudioGuidingTemplate {
@@ -200,7 +222,7 @@ export function updateLmStudioSettings(payload: {
   );
 
   appConfig.lmStudioUrl = nextUrl;
-  invalidateLmStudioStatusCache();
+  invalidateLmStudioStatusCache({ clearProvider: nextUrl !== current.baseUrl });
   return {
     baseUrl: nextUrl,
     selectedModel: nextModel,
@@ -285,16 +307,7 @@ export async function postChatCompletion(params: {
  * Queries server-specific runtime endpoints to detect which chat/vision model(s)
  * are actively loaded in memory right now (LM Studio, Ollama, or OpenAI-compatible servers).
  */
-async function detectLoadedServerModels(
-  baseUrl: string,
-  availableModels: string[]
-): Promise<{
-  loadedModels: string[];
-  detectedProvider: LmStudioStatus['detectedProvider'];
-}> {
-  const rootUrl = baseUrl.replace(/\/v1\/?$/, '');
-
-  // 1. Try LM Studio native /api/v0/models
+async function probeLmStudioLoadedModels(rootUrl: string): Promise<string[] | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
@@ -303,30 +316,26 @@ async function detectLoadedServerModels(
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (res.ok) {
-      const payload = (await res.json()) as {
-        data?: Array<{ id?: string; state?: string; type?: string }>;
-      };
-      if (Array.isArray(payload?.data)) {
-        const loadedModels = payload.data
-          .filter(
-            (m) =>
-              Boolean(m?.id) &&
-              m?.state === 'loaded' &&
-              String(m?.type || '').toLowerCase() !== 'embeddings'
-          )
-          .map((m) => String(m.id));
-        return {
-          loadedModels: Array.from(new Set(loadedModels)),
-          detectedProvider: 'lmstudio',
-        };
-      }
-    }
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      data?: Array<{ id?: string; state?: string; type?: string }>;
+    };
+    if (!Array.isArray(payload?.data)) return null;
+    const loadedModels = payload.data
+      .filter(
+        (m) =>
+          Boolean(m?.id) &&
+          m?.state === 'loaded' &&
+          String(m?.type || '').toLowerCase() !== 'embeddings'
+      )
+      .map((m) => String(m.id));
+    return Array.from(new Set(loadedModels));
   } catch {
-    // Not LM Studio or endpoint unavailable; try Ollama next
+    return null;
   }
+}
 
-  // 2. Try Ollama native /api/ps
+async function probeOllamaLoadedModels(rootUrl: string): Promise<string[] | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
@@ -335,42 +344,118 @@ async function detectLoadedServerModels(
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (res.ok) {
-      const payload = (await res.json()) as {
-        models?: Array<{ name?: string; model?: string }>;
-      };
-      if (Array.isArray(payload?.models)) {
-        const loadedModels = payload.models
-          .map((m) => (m?.model || m?.name || '').trim())
-          .filter(Boolean);
-        return {
-          loadedModels: Array.from(new Set(loadedModels)),
-          detectedProvider: 'ollama',
-        };
-      }
-    }
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      models?: Array<{ name?: string; model?: string }>;
+    };
+    if (!Array.isArray(payload?.models)) return null;
+    const loadedModels = payload.models
+      .map((m) => (m?.model || m?.name || '').trim())
+      .filter(Boolean);
+    return Array.from(new Set(loadedModels));
   } catch {
-    // Generic OpenAI-compatible server
+    return null;
+  }
+}
+
+/**
+ * Detects which models are currently loaded in VRAM using the provider-specific endpoint,
+ * caching the server type per rootUrl so non-matching endpoints aren't re-probed every cycle.
+ */
+async function detectLoadedServerModels(
+  baseUrl: string,
+  availableModels: string[],
+  forceRefresh = false
+): Promise<{
+  loadedModels: string[];
+  detectedProvider: NonNullable<LmStudioStatus['detectedProvider']>;
+}> {
+  const rootUrl = baseUrl.replace(/\/v1\/?$/, '');
+  const now = Date.now();
+  const cachedProvider = !forceRefresh ? detectedProviderCache.get(rootUrl) : undefined;
+
+  if (cachedProvider && cachedProvider.expiresAt > now) {
+    if (cachedProvider.provider === 'lmstudio') {
+      const loaded = await probeLmStudioLoadedModels(rootUrl);
+      if (loaded !== null) return { loadedModels: loaded, detectedProvider: 'lmstudio' };
+    } else if (cachedProvider.provider === 'ollama') {
+      const loaded = await probeOllamaLoadedModels(rootUrl);
+      if (loaded !== null) return { loadedModels: loaded, detectedProvider: 'ollama' };
+    } else {
+      return {
+        loadedModels: availableModels.length === 1 ? [availableModels[0]] : [],
+        detectedProvider: availableModels.length === 1 ? 'openai_single' : 'openai_multi',
+      };
+    }
   }
 
-  if (availableModels.length === 1) {
+  // 1. Try LM Studio native /api/v0/models
+  const lmLoaded = await probeLmStudioLoadedModels(rootUrl);
+  if (lmLoaded !== null) {
+    detectedProviderCache.set(rootUrl, {
+      provider: 'lmstudio',
+      expiresAt: now + LM_PROVIDER_CACHE_TTL_MS,
+    });
+    return { loadedModels: lmLoaded, detectedProvider: 'lmstudio' };
+  }
+
+  // 2. Try Ollama native /api/ps
+  const ollamaLoaded = await probeOllamaLoadedModels(rootUrl);
+  if (ollamaLoaded !== null) {
+    detectedProviderCache.set(rootUrl, {
+      provider: 'ollama',
+      expiresAt: now + LM_PROVIDER_CACHE_TTL_MS,
+    });
+    return { loadedModels: ollamaLoaded, detectedProvider: 'ollama' };
+  }
+
+  const fallbackProvider: NonNullable<LmStudioStatus['detectedProvider']> =
+    availableModels.length === 1 ? 'openai_single' : 'openai_multi';
+  detectedProviderCache.set(rootUrl, {
+    provider: fallbackProvider,
+    expiresAt: now + LM_PROVIDER_CACHE_TTL_MS,
+  });
+  return {
+    loadedModels: availableModels.length === 1 ? [availableModels[0]] : [],
+    detectedProvider: fallbackProvider,
+  };
+}
+
+/**
+ * Returns the latest cached Local LLM summary immediately without blocking the caller,
+ * triggering at most one background refresh every 60s when a client checks live status.
+ */
+export function getCachedLmStudioStatusSummary(): LmStudioLiveStatusSummary | null {
+  const settings = getLmStudioSettings();
+  const baseUrl = settings.baseUrl.replace(/\/+$/, '');
+  const cacheKey = buildLmStatusCacheKey(baseUrl, settings.selectedModel, settings.followLoadedModel);
+  const cached = lmStatusCache.get(cacheKey);
+  const now = Date.now();
+
+  if ((!cached || cached.expiresAt <= now) && !lmStatusInFlight.has(cacheKey)) {
+    void checkLmStudioStatus().catch(() => {});
+  }
+
+  if (cached) {
     return {
-      loadedModels: [availableModels[0]],
-      detectedProvider: 'openai_single',
+      online: cached.status.online,
+      selectedModel: cached.status.selectedModel || '',
+      baseUrl: cached.status.baseUrl || baseUrl,
     };
   }
 
-  return {
-    loadedModels: [],
-    detectedProvider: 'openai_multi',
-  };
+  if (lastDefaultLmSummary && lastDefaultLmSummary.baseUrl === baseUrl) {
+    return lastDefaultLmSummary;
+  }
+
+  return null;
 }
 
 /**
  * Checks connectivity to Local LLM (/v1/models), detects currently loaded models,
  * resolves the active model (auto-following loaded models unless manually pinned),
- * and returns guiding templates. Coalesces concurrent requests and caches results for 5s
- * so simultaneous startup probes (/readiness + /lmstudio/status) share one network check.
+ * and returns guiding templates. Coalesces concurrent requests and caches results for 60s
+ * so all browser tabs share a single backend check per minute.
  */
 export async function checkLmStudioStatus(
   customBaseUrl?: string,
@@ -379,7 +464,8 @@ export async function checkLmStudioStatus(
   const settings = getLmStudioSettings();
   const baseUrl = (customBaseUrl || settings.baseUrl).replace(/\/+$/, '');
   const forceRefresh = Boolean(options?.forceRefresh);
-  const cacheKey = `${baseUrl}|${settings.selectedModel}|${settings.followLoadedModel ? '1' : '0'}`;
+  const cacheKey = buildLmStatusCacheKey(baseUrl, settings.selectedModel, settings.followLoadedModel);
+  const isDefaultUrl = !customBaseUrl || baseUrl === settings.baseUrl.replace(/\/+$/, '');
 
   if (!forceRefresh) {
     const cached = lmStatusCache.get(cacheKey);
@@ -392,12 +478,25 @@ export async function checkLmStudioStatus(
     }
   }
 
-  const probePromise = runLmStudioStatusProbe(baseUrl, customBaseUrl, settings)
+  const probePromise = runLmStudioStatusProbe(baseUrl, customBaseUrl, settings, forceRefresh)
     .then((status) => {
-      lmStatusCache.set(cacheKey, {
-        expiresAt: Date.now() + LM_STATUS_CACHE_TTL_MS,
-        status,
-      });
+      const expiresAt = Date.now() + LM_STATUS_CACHE_TTL_MS;
+      lmStatusCache.set(cacheKey, { expiresAt, status });
+      const resolvedKey = buildLmStatusCacheKey(
+        baseUrl,
+        status.selectedModel,
+        status.followLoadedModel
+      );
+      if (resolvedKey !== cacheKey) {
+        lmStatusCache.set(resolvedKey, { expiresAt, status });
+      }
+      if (isDefaultUrl) {
+        lastDefaultLmSummary = {
+          online: status.online,
+          selectedModel: status.selectedModel || '',
+          baseUrl: status.baseUrl || baseUrl,
+        };
+      }
       return status;
     })
     .finally(() => {
@@ -415,7 +514,8 @@ export async function checkLmStudioStatus(
 async function runLmStudioStatusProbe(
   baseUrl: string,
   customBaseUrl: string | undefined,
-  settings: ReturnType<typeof getLmStudioSettings>
+  settings: ReturnType<typeof getLmStudioSettings>,
+  forceRefresh: boolean
 ): Promise<LmStudioStatus> {
   const guidingTemplates = listLmStudioGuidingTemplates();
   const modelsEndpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
@@ -440,7 +540,8 @@ async function runLmStudioStatusProbe(
 
     const { loadedModels, detectedProvider } = await detectLoadedServerModels(
       baseUrl,
-      availableModels
+      availableModels,
+      forceRefresh
     );
 
     const savedIsAvailable =

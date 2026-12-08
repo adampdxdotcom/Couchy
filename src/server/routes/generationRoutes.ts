@@ -175,7 +175,8 @@ generationRouter.delete('/templates/:id', (req, res) => {
  */
 generationRouter.get('/lmstudio/status', async (req, res) => {
   const customUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl : undefined;
-  const status = await checkLmStudioStatus(customUrl);
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const status = await checkLmStudioStatus(customUrl, { forceRefresh });
   res.json(status);
 });
 

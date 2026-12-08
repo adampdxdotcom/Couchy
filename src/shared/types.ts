@@ -774,6 +774,12 @@ export interface ComfyUiExecutionErrorNotice {
   } | null;
 }
 
+export interface LmStudioLiveStatusSummary {
+  online: boolean;
+  selectedModel: string;
+  baseUrl: string;
+}
+
 export interface ComfyUiLiveStatus {
   online: boolean;
   runningCount: number;
@@ -788,6 +794,7 @@ export interface ComfyUiLiveStatus {
   workspaceVersion?: number;
   ghostItems?: QueuedGhostCardItem[];
   lastError?: ComfyUiExecutionErrorNotice | null;
+  lmStudioStatus?: LmStudioLiveStatusSummary | null;
 }
 
 export interface AppToastMessage {
