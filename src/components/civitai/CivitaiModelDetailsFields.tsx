@@ -290,26 +290,40 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
             <div className="md:col-span-5">
               <div className="text-[11px] text-zinc-400 mb-1.5">Content Flags</div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-300">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <label
+                  className={`inline-flex items-center gap-1.5 ${
+                    disabled || form.availability === 'Private'
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
                     disabled={disabled || form.availability === 'Private'}
                     checked={form.nsfw}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextNsfw = e.target.checked;
                       onPatch({
-                        nsfw: e.target.checked,
-                        sfwOnly: e.target.checked ? false : form.sfwOnly,
-                      })
-                    }
+                        nsfw: nextNsfw,
+                        ...(nextNsfw ? { sfwOnly: false, poi: false, minor: false } : {}),
+                      });
+                    }}
                     className="accent-indigo-500"
                   />
                   <span>NSFW / Mature</span>
                 </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <label
+                  title={form.nsfw ? 'Locked when NSFW / Mature is enabled' : undefined}
+                  className={`inline-flex items-center gap-1.5 ${
+                    disabled || form.availability === 'Private' || form.nsfw
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    disabled={disabled || form.availability === 'Private'}
-                    checked={form.sfwOnly}
+                    disabled={disabled || form.availability === 'Private' || form.nsfw}
+                    checked={!form.nsfw && form.sfwOnly}
                     onChange={(e) =>
                       onPatch({
                         sfwOnly: e.target.checked,
@@ -320,21 +334,31 @@ export const CivitaiModelDetailsFields: React.FC<CivitaiModelDetailsFieldsProps>
                   />
                   <span>SFW Only</span>
                 </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <label
+                  title={form.nsfw ? 'Locked when NSFW / Mature is enabled' : undefined}
+                  className={`inline-flex items-center gap-1.5 ${
+                    disabled || form.nsfw ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    disabled={disabled}
-                    checked={form.poi}
+                    disabled={disabled || form.nsfw}
+                    checked={!form.nsfw && form.poi}
                     onChange={(e) => onPatch({ poi: e.target.checked })}
                     className="accent-indigo-500"
                   />
                   <span>Depicts real person (POI)</span>
                 </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <label
+                  title={form.nsfw ? 'Locked when NSFW / Mature is enabled' : undefined}
+                  className={`inline-flex items-center gap-1.5 ${
+                    disabled || form.nsfw ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    disabled={disabled}
-                    checked={form.minor}
+                    disabled={disabled || form.nsfw}
+                    checked={!form.nsfw && form.minor}
                     onChange={(e) => onPatch({ minor: e.target.checked })}
                     className="accent-indigo-500"
                   />
