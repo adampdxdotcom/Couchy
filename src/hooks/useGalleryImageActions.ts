@@ -90,6 +90,14 @@ export function useGalleryImageActions({
       }
 
       const targetRatio = resolveClosestAspectRatio(img.width, img.height);
+      // Carry over prior image resolution snapped to 0.5 MP, capped at 3.0 MP (native generation limit)
+      const targetMp =
+        img.width > 0 && img.height > 0
+          ? Math.max(
+              0.5,
+              Math.min(3.0, Math.round(((img.width * img.height) / 1_000_000) * 2) / 2)
+            )
+          : undefined;
       const { checkpointName: reusableCheckpoint, unavailableLabel } = resolveReusableCheckpoint(
         img.checkpointName,
         models
@@ -112,6 +120,7 @@ export function useGalleryImageActions({
         checkpointName: reusableCheckpoint,
         loras: img.loras || [],
         aspectRatio: targetRatio,
+        megapixels: targetMp,
         batchCount: 1,
         seriesId: stackFromSource && !isFromMultiShot ? (img.seriesId ?? null) : null,
         branchFromImageId: stackFromSource ? img.id : null,
@@ -132,6 +141,7 @@ export function useGalleryImageActions({
         : '';
       const loraCount = img.loras?.length || 0;
       const loraLabel = loraCount > 0 ? ` + ${loraCount} LoRA(s)` : '';
+      const mpLabel = targetMp !== undefined ? ` · ${targetMp}MP` : '';
       const stackNotice = stackFromSource
         ? hasExistingIterativeStack
           ? ' · adding to stack'
@@ -141,7 +151,7 @@ export function useGalleryImageActions({
         ? ` (skipped unavailable base model: ${unavailableLabel})`
         : '';
       pushToast(
-        `Reused prompt${charLabel}${ckptLabel}${loraLabel} (${targetRatio}, 1 image${stackNotice}) in Quick Gen${skippedNotice}`,
+        `Reused prompt${charLabel}${ckptLabel}${loraLabel} (${targetRatio}${mpLabel}, 1 image${stackNotice}) in Quick Gen${skippedNotice}`,
         unavailableLabel ? 'warning' : 'success'
       );
     },
