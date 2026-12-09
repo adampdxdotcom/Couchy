@@ -22,6 +22,7 @@ import {
   toDateTimeLocalValue,
 } from './civitaiUploadHelpers.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiDraftsAndScheduledPanelProps {
   items: CivitaiDraftModelItem[];
@@ -51,6 +52,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
   onOpenUploader,
   onEditModel,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditorState | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
@@ -319,7 +321,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
                       </button>
                     )}
                     <a
-                      href={item.wizardUrl}
+                      href={resolveUrl(item.wizardUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300"
@@ -328,7 +330,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
                       <ExternalLink className="w-3 h-3" />
                     </a>
                     <a
-                      href={item.url}
+                      href={resolveUrl(item.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300"

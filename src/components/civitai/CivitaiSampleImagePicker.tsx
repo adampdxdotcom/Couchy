@@ -9,6 +9,7 @@ import type {
 } from '../../shared/civitaiUploadTypes.ts';
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
 import { CivitaiRichTextEditor } from './CivitaiRichTextEditor.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 const MAX_SAMPLE_IMAGES = 20;
 const PAGE_SIZE = 30;
@@ -54,6 +55,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
   onChangeModelDescription,
   onChangeUploadMode,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [manualCharId, setManualCharId] = useState<number | null>(null);
   const manualChar = manualCharId ? characters.find((c) => c.id === manualCharId) ?? null : null;
   const linkedCharacter = isEditMode
@@ -173,7 +175,7 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
             </span>
             {existingPostUrl && (
               <a
-                href={existingPostUrl}
+                href={resolveUrl(existingPostUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200"

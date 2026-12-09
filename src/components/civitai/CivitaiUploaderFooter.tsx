@@ -18,6 +18,7 @@ import type {
   CivitaiModelUploadMode,
 } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import type { EditSaveSuccessState } from './civitaiUploaderFormMapper.ts';
 
 interface CivitaiUploaderFooterProps {
@@ -57,6 +58,7 @@ export const CivitaiUploaderFooter: React.FC<CivitaiUploaderFooterProps> = ({
   onChangePublishMode,
   onChangeScheduleValue,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const submitButtonLabel =
     publishMode === 'schedule'
       ? 'Upload & Schedule Release'
@@ -75,7 +77,7 @@ export const CivitaiUploaderFooter: React.FC<CivitaiUploaderFooterProps> = ({
             </div>
             <div className="flex items-center gap-3 text-[11px]">
               <a
-                href={editSaveSuccess.modelUrl}
+                href={resolveUrl(editSaveSuccess.modelUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"
@@ -85,7 +87,7 @@ export const CivitaiUploaderFooter: React.FC<CivitaiUploaderFooterProps> = ({
               </a>
               {editSaveSuccess.postUrl && (
                 <a
-                  href={editSaveSuccess.postUrl}
+                  href={resolveUrl(editSaveSuccess.postUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-100 font-medium"

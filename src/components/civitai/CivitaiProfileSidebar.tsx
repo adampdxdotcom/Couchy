@@ -14,36 +14,9 @@ import {
 import type { CivitaiDomain, CivitaiLeaderboardRank, CivitaiUserProfileResponse } from '../../shared/apiTypes.ts';
 import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiSidebarReleaseCalendar } from './CivitaiSidebarReleaseCalendar.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 const COLLAPSED_LIST_LIMIT = 5;
-const RED_DOMAIN_STORAGE_KEY = 'couchy.civitai.useRedDomain';
-
-/** Reads the persisted Civitai Red toggle preference (defaults to ON / civitai.red). */
-function readInitialRedDomainPref(): boolean {
-  try {
-    const saved = window.localStorage.getItem(RED_DOMAIN_STORAGE_KEY);
-    if (saved === 'false') return false;
-    if (saved === 'true') return true;
-  } catch {
-    // Ignore storage access errors in restricted contexts
-  }
-  return true;
-}
-
-/** Rewrites civitai.com / civitai.red hostnames to the active domain without touching other hosts. */
-function toCivitaiDomainUrl(url: string, domain: CivitaiDomain): string {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'civitai.com' || host === 'www.civitai.com' || host === 'civitai.red' || host === 'www.civitai.red') {
-      parsed.hostname = domain;
-      return parsed.toString();
-    }
-    return url;
-  } catch {
-    return url;
-  }
-}
 
 /** Resolves the leaderboard list for the active domain, falling back to .com if .red returned empty. */
 function resolveDomainLeaderboardRanks(
@@ -119,19 +92,10 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
 }) => {
   const [badgesExpanded, setBadgesExpanded] = useState(false);
   const [ranksExpanded, setRanksExpanded] = useState(false);
-  const [useRedDomain, setUseRedDomain] = useState<boolean>(readInitialRedDomainPref);
+  const { useRedDomain, activeDomain, setUseRedDomain, resolveUrl } = useCivitaiRedDomain();
 
-  const activeDomain: CivitaiDomain = useRedDomain ? 'civitai.red' : 'civitai.com';
   const handleToggleRedDomain = () => {
-    setUseRedDomain((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(RED_DOMAIN_STORAGE_KEY, String(next));
-      } catch {
-        // Ignore storage write errors
-      }
-      return next;
-    });
+    setUseRedDomain(!useRedDomain);
   };
 
   const { ranks, isRedFallbackToCom } = resolveDomainLeaderboardRanks(profile, activeDomain);
@@ -174,9 +138,9 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   const displayName = profile?.username || 'Civitai Account';
   const initials = displayName.slice(0, 2).toUpperCase();
 
-  const profileHref = profile?.profileUrl ? toCivitaiDomainUrl(profile.profileUrl, activeDomain) : null;
+  const profileHref = profile?.profileUrl ? resolveUrl(profile.profileUrl) : null;
   const accountHref = profile?.accountSettingsUrl
-    ? toCivitaiDomainUrl(profile.accountSettingsUrl, activeDomain)
+    ? resolveUrl(profile.accountSettingsUrl)
     : null;
 
   const badges = profile?.badges ?? [];
@@ -246,7 +210,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                   >
                     {displayName}
                   </h2>
-                  {/* Compact Red domain switch controlling Profile, Account, and Leaderboard links */}
+                  {/* Compact Red domain switch controlling all Civitai workspace links */}
                   <button
                     type="button"
                     role="switch"
@@ -254,8 +218,8 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                     onClick={handleToggleRedDomain}
                     title={
                       useRedDomain
-                        ? 'Using civitai.red for profile, account, and leaderboard links (click for civitai.com)'
-                        : 'Using civitai.com for profile, account, and leaderboard links (click for civitai.red)'
+                        ? 'Using civitai.red for Civitai links across the workspace (click for civitai.com)'
+                        : 'Using civitai.com for Civitai links across the workspace (click for civitai.red)'
                     }
                     className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer group focus:outline-none"
                   >

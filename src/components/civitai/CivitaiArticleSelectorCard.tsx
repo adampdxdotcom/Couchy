@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { CivitaiArticleDetail, CivitaiArticleSummary } from '../../shared/apiTypes.ts';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiArticleSelectorCardProps {
   articles: CivitaiArticleSummary[];
@@ -42,6 +43,7 @@ export const CivitaiArticleSelectorCard: React.FC<CivitaiArticleSelectorCardProp
   detailError,
   onSelectArticle,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   return (
     <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -127,7 +129,7 @@ export const CivitaiArticleSelectorCard: React.FC<CivitaiArticleSelectorCardProp
 
           <div className="flex items-center gap-2">
             <a
-              href={loadedArticle.url}
+              href={resolveUrl(loadedArticle.url)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
@@ -136,7 +138,7 @@ export const CivitaiArticleSelectorCard: React.FC<CivitaiArticleSelectorCardProp
               <ExternalLink className="w-3 h-3" />
             </a>
             <a
-              href={loadedArticle.editUrl}
+              href={resolveUrl(loadedArticle.editUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-indigo-300 hover:text-indigo-200 text-[11px]"

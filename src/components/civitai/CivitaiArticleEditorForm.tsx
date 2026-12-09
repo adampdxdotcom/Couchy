@@ -19,6 +19,7 @@ import type {
   CivitaiArticleDetail,
 } from '../../shared/apiTypes.ts';
 import { CivitaiRichTextEditor } from './CivitaiRichTextEditor.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import type {
   ArticleEditorMode,
   ArticleInsertImageSignal,
@@ -88,6 +89,8 @@ export const CivitaiArticleEditorForm: React.FC<CivitaiArticleEditorFormProps> =
   saveResult,
   onSubmit,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <div className="space-y-4">
       {/* Title, Tags & NSFW */}
@@ -285,7 +288,7 @@ export const CivitaiArticleEditorForm: React.FC<CivitaiArticleEditorFormProps> =
           </div>
           <div className="flex items-center gap-2">
             <a
-              href={saveResult.url}
+              href={resolveUrl(saveResult.url)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950/70 border border-emerald-500/30 hover:border-emerald-400/60 text-emerald-200 text-[11px]"
@@ -294,7 +297,7 @@ export const CivitaiArticleEditorForm: React.FC<CivitaiArticleEditorFormProps> =
               <ExternalLink className="w-3 h-3" />
             </a>
             <a
-              href={saveResult.editUrl}
+              href={resolveUrl(saveResult.editUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950/70 border border-emerald-500/30 hover:border-emerald-400/60 text-emerald-200 text-[11px]"

@@ -14,6 +14,7 @@ import type {
   CivitaiModelUploadJob,
   CivitaiUploadStepState,
 } from '../../shared/civitaiUploadTypes.ts';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import { formatDateTimeLabel, formatFileSize } from './civitaiUploadHelpers.ts';
 
 interface CivitaiUploadProgressViewProps {
@@ -117,16 +118,17 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
     }
   };
 
+  const { activeDomain, resolveUrl } = useCivitaiRedDomain();
   const filePercent =
     job.totalBytes > 0
       ? Math.min(100, Math.round((job.bytesUploaded / job.totalBytes) * 100))
       : 0;
   const scanBadge = getScanStatusLabel(job.scanStatus);
   const draftModelUrl = job.createdModelId
-    ? `https://civitai.com/models/${job.createdModelId}`
+    ? `https://${activeDomain}/models/${job.createdModelId}`
     : null;
   const draftWizardUrl = job.createdModelId
-    ? `https://civitai.com/models/${job.createdModelId}/wizard`
+    ? `https://${activeDomain}/models/${job.createdModelId}/wizard`
     : null;
 
   return (
@@ -346,7 +348,7 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
 
           <div className="flex flex-wrap items-center gap-2">
             <a
-              href={job.result.modelUrl}
+              href={resolveUrl(job.result.modelUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium"
@@ -355,7 +357,7 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
             <a
-              href={job.result.wizardUrl}
+              href={resolveUrl(job.result.wizardUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-200 font-medium"
@@ -365,7 +367,7 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
             </a>
             {job.result.postUrl && (
               <a
-                href={job.result.postUrl}
+                href={resolveUrl(job.result.postUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-200 font-medium"

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Calendar, Download, ExternalLink, Plus, Search, X } from 'lucide-react';
 import type { CivitaiGrowthAvailableModel } from '../../shared/civitaiPerformanceTypes.ts';
 import { OVERLAY_MODEL_COLORS } from './CivitaiGrowthChart.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 const MAX_OVERLAYS = 3;
 
@@ -35,6 +36,7 @@ export const CivitaiGrowthModelOverlayBar: React.FC<CivitaiGrowthModelOverlayBar
   onToggleOverlayModel,
   onClearOverlays,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [query, setQuery] = useState('');
 
   const modelById = useMemo(
@@ -120,7 +122,7 @@ export const CivitaiGrowthModelOverlayBar: React.FC<CivitaiGrowthModelOverlayBar
                 )}
                 {model && (
                   <a
-                    href={model.civitaiUrl}
+                    href={resolveUrl(model.civitaiUrl)}
                     target="_blank"
                     rel="noreferrer"
                     title="Open on Civitai"

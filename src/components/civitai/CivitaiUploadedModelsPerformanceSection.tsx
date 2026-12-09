@@ -23,6 +23,7 @@ import type { CharacterProfile } from '../../shared/types.ts';
 import type { CivitaiUploadedModelPerformanceItem } from '../../shared/apiTypes.ts';
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiUploadedModelsPerformanceSectionProps {
   characters: CharacterProfile[];
@@ -45,6 +46,7 @@ function formatCompact(val: number): string {
 export const CivitaiUploadedModelsPerformanceSection: React.FC<
   CivitaiUploadedModelsPerformanceSectionProps
 > = ({ characters, refreshToken, silentRefreshToken = 0, onOpenCharacter }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [items, setItems] = useState<CivitaiUploadedModelPerformanceItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -329,7 +331,7 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
               )}
 
               <a
-                href={selectedModel.civitaiUrl}
+                href={resolveUrl(selectedModel.civitaiUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium whitespace-nowrap shrink-0"

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { AuthUser, CivitaiActivityAlertSummary } from '../shared/apiTypes.ts';
 import type { AppToastMessage, ComfyUiLiveStatus } from '../shared/types.ts';
+import { useCivitaiRedDomain } from './civitai/civitaiDomainPref.ts';
 
 export type WorkspaceTab =
   | 'gallery'
@@ -57,22 +58,6 @@ interface TopNavHeaderProps {
   onOpenAccountSettings?: () => void;
 }
 
-/** Rewrites civitai.com/civitai.red URLs to match the user's persisted Red switch preference. */
-function resolvePreferredCivitaiUrl(rawUrl: string): string {
-  try {
-    const useRed = window.localStorage.getItem('couchy.civitai.useRedDomain') !== '0';
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'civitai.com' || host === 'www.civitai.com' || host === 'civitai.red' || host === 'www.civitai.red') {
-      parsed.hostname = useRed ? 'civitai.red' : 'civitai.com';
-      return parsed.toString();
-    }
-  } catch {
-    // Keep original URL on parse failure
-  }
-  return rawUrl;
-}
-
 /**
  * 3-Zone Top Navigation Header:
  * Zone 1: Mobile Hamburger Toggle + Brand Wordmark
@@ -98,6 +83,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   onLogout,
   onOpenAccountSettings,
 }) => {
+  const { resolveUrl: resolveCivitaiUrl } = useCivitaiRedDomain();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
   const mobileMenuOpen = isMobileMenuOpen !== undefined ? isMobileMenuOpen : internalMobileMenuOpen;
@@ -497,7 +483,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   {civitaiAlert.imageCount === 1 && civitaiAlert.singlePostUrl ? (
                     <a
-                      href={resolvePreferredCivitaiUrl(civitaiAlert.singlePostUrl)}
+                      href={resolveCivitaiUrl(civitaiAlert.singlePostUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={() => {
@@ -585,7 +571,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                     {civitaiAlert.accountPosts.slice(0, 5).map((post) => (
                       <a
                         key={post.civitaiPostId}
-                        href={resolvePreferredCivitaiUrl(post.publishedUrl)}
+                        href={resolveCivitaiUrl(post.publishedUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => {

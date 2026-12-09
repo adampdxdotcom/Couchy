@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { CivitaiArticleSummary } from '../../shared/apiTypes.ts';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 type ArticleStatusFilter = 'all' | 'Published' | 'Draft';
 
@@ -49,6 +50,7 @@ export const CivitaiArticleGalleryGrid: React.FC<CivitaiArticleGalleryGridProps>
   onEditArticle,
   onNewArticle,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [statusFilter, setStatusFilter] = useState<ArticleStatusFilter>('all');
   const [failedCoverIds, setFailedCoverIds] = useState<Record<number, boolean>>({});
 
@@ -260,7 +262,7 @@ export const CivitaiArticleGalleryGrid: React.FC<CivitaiArticleGalleryGridProps>
 
                     <div className="flex items-center gap-2 text-[11px]">
                       <a
-                        href={art.url}
+                        href={resolveUrl(art.url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100 whitespace-nowrap transition-colors"
@@ -273,7 +275,7 @@ export const CivitaiArticleGalleryGrid: React.FC<CivitaiArticleGalleryGridProps>
                         ·
                       </span>
                       <a
-                        href={art.editUrl}
+                        href={resolveUrl(art.editUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 whitespace-nowrap transition-colors"

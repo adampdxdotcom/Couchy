@@ -5,6 +5,7 @@ import type {
   CivitaiDraftModelItem,
   CivitaiModelEditDetailsResponse,
 } from '../../shared/civitaiUploadTypes.ts';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiEditTargetSelectorProps {
   drafts: CivitaiDraftModelItem[];
@@ -43,6 +44,7 @@ export const CivitaiEditTargetSelector: React.FC<CivitaiEditTargetSelectorProps>
   onSelectModel,
   onSelectVersion,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const options = useMemo<UnifiedModelOption[]>(() => {
     const map = new Map<number, UnifiedModelOption>();
 
@@ -160,7 +162,7 @@ export const CivitaiEditTargetSelector: React.FC<CivitaiEditTargetSelectorProps>
           <div className="flex items-center gap-2 shrink-0">
             {editDetails.post && (
               <a
-                href={editDetails.post.url}
+                href={resolveUrl(editDetails.post.url)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-zinc-300 hover:text-zinc-100"
@@ -170,7 +172,9 @@ export const CivitaiEditTargetSelector: React.FC<CivitaiEditTargetSelectorProps>
               </a>
             )}
             <a
-              href={editDetails.status === 'Draft' ? editDetails.wizardUrl : editDetails.modelUrl}
+              href={resolveUrl(
+                editDetails.status === 'Draft' ? editDetails.wizardUrl : editDetails.modelUrl
+              )}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 font-medium"
