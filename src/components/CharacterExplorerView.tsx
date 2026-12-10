@@ -154,17 +154,32 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
     notes: string;
     loraName?: string;
     triggerWord?: string;
+    generateHeadshot?: boolean;
   }) => {
-    const { loraName, triggerWord, ...profileData } = data;
+    const { loraName, triggerWord, generateHeadshot, ...profileData } = data;
     const res = await api.createCharacter(profileData);
     if (loraName) {
       try {
-        await api.linkLoraToCharacter(res.character.id, {
+        const linkRes = await api.linkLoraToCharacter(res.character.id, {
           loraName,
           appearanceLabel: 'Default',
           triggerWord: triggerWord?.trim() || '',
           loraCategory: 'character',
+          generateHeadshot: Boolean(generateHeadshot),
         });
+        if (generateHeadshot && linkRes.headshotTask && onPushToast) {
+          const { status, error } = linkRes.headshotTask;
+          if (status === 'submitted' || status === 'completed') {
+            onPushToast(`Generating headshot portrait for ${res.character.name} in ComfyUI`, 'info');
+          } else if (status === 'awaiting_comfy') {
+            onPushToast(
+              `Queued headshot portrait for ${res.character.name} (waiting for LoRA in ComfyUI)`,
+              'info'
+            );
+          } else if (status === 'failed') {
+            onPushToast(error || `Could not start headshot for ${res.character.name}`, 'warning');
+          }
+        }
       } catch (err) {
         await onRefresh();
         throw err;

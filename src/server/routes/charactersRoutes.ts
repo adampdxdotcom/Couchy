@@ -20,6 +20,10 @@ import { matchFaceToCharacter } from '../services/faceRecognitionService.ts';
 import { resolveImageDiskPath } from '../services/scannerService.ts';
 import { invalidateInstalledModelsCache } from '../services/civitai/civitaiModelEnrichmentService.ts';
 import { autoEnableCivitaiShareForCharacterIfModelLive } from '../services/civitai/civitaiAutoShareService.ts';
+import {
+  queueCharacterAutoHeadshot,
+  type QueueCharacterHeadshotResult,
+} from '../services/characterDownloadAutomationService.ts';
 import { normalizePortraitCrop } from '../../shared/utils.ts';
 import type { PortraitCrop } from '../../shared/types.ts';
 import { getErrorCode, getErrorMessage } from '../utils/httpError.ts';
@@ -495,10 +499,11 @@ charactersRouter.post('/:id/reactivate', (req, res) => {
  * POST /api/characters/:id/loras
  * Associates a LoRA with a character (with optional appearanceLabel, triggerWord, and loraCategory).
  */
-charactersRouter.post('/:id/loras', (req, res) => {
+charactersRouter.post('/:id/loras', async (req, res) => {
   try {
     const charId = Number(req.params.id);
-    const { loraName, appearanceLabel, triggerWord, loraCategory, notes } = req.body || {};
+    const { loraName, appearanceLabel, triggerWord, loraCategory, notes, generateHeadshot } =
+      req.body || {};
     if (!loraName || !String(loraName).trim()) {
       res.status(400).json({ error: 'loraName is required' });
       return;
@@ -511,28 +516,37 @@ charactersRouter.post('/:id/loras', (req, res) => {
     }
 
     const cleanName = String(loraName).trim();
+    const cleanTrigger = triggerWord !== undefined ? String(triggerWord).trim() : '';
     const modelRow = db
       .prepare('SELECT id, sha256_hash, lora_category FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1')
       .get(cleanName) as { id: number; sha256_hash: string | null; lora_category: string | null } | undefined;
 
     let resolvedModelId = modelRow?.id ?? null;
 
-    // Auto-classify as 'character' in LoRA Explorer only if not yet classified
+    // Auto-classify as 'character' if unclassified, and backfill empty trigger_word on the model
     if (modelRow) {
-      const upd = db.prepare(
-        `UPDATE models
-         SET lora_category = 'character'
-         WHERE id = ?
-           AND COALESCE(NULLIF(TRIM(lora_category), ''), 'unclassified') = 'unclassified'`
-      ).run(modelRow.id);
+      const upd = db
+        .prepare(
+          `UPDATE models
+           SET lora_category = CASE
+                 WHEN COALESCE(NULLIF(TRIM(lora_category), ''), 'unclassified') = 'unclassified' THEN 'character'
+                 ELSE lora_category
+               END,
+               trigger_word = CASE
+                 WHEN (? <> '' AND COALESCE(NULLIF(TRIM(trigger_word), ''), '') = '') THEN ?
+                 ELSE trigger_word
+               END
+           WHERE id = ?`
+        )
+        .run(cleanTrigger, cleanTrigger, modelRow.id);
       if (upd.changes > 0) invalidateInstalledModelsCache();
     } else {
       const insertModel = db
         .prepare(
-          `INSERT INTO models (name, filename, model_type, lora_category, is_installed)
-           VALUES (?, ?, 'lora', 'character', 0)`
+          `INSERT INTO models (name, filename, model_type, lora_category, trigger_word, is_installed)
+           VALUES (?, ?, 'lora', 'character', ?, 0)`
         )
-        .run(cleanName.replace(/\.(safetensors|pt|ckpt)$/i, ''), cleanName);
+        .run(cleanName.replace(/\.(safetensors|pt|ckpt)$/i, ''), cleanName, cleanTrigger || null);
       resolvedModelId = Number(insertModel.lastInsertRowid);
       invalidateInstalledModelsCache();
     }
@@ -553,13 +567,34 @@ charactersRouter.post('/:id/loras', (req, res) => {
       cleanName,
       modelRow?.sha256_hash ?? null,
       appearanceLabel || 'Default',
-      triggerWord !== undefined ? String(triggerWord).trim() : '',
+      cleanTrigger,
       notes || ''
     );
 
     autoEnableCivitaiShareForCharacterIfModelLive(charId, resolvedModelId, cleanName);
     runAssistedCharacterIdentificationForAll();
-    res.json({ character: getCharacterProfileById(charId) });
+
+    const character = getCharacterProfileById(charId);
+    let headshotTask: QueueCharacterHeadshotResult | undefined;
+    if (generateHeadshot === true && character) {
+      try {
+        headshotTask = await queueCharacterAutoHeadshot({
+          characterId: charId,
+          characterName: character.name,
+          loraFilename: cleanName,
+          triggerWord: cleanTrigger,
+        });
+      } catch (headshotErr: unknown) {
+        headshotTask = {
+          queued: false,
+          taskId: 0,
+          status: 'failed',
+          error: getErrorMessage(headshotErr, 'Failed to queue auto-headshot'),
+        };
+      }
+    }
+
+    res.json({ character, ...(headshotTask ? { headshotTask } : {}) });
   } catch (err: unknown) {
     res.status(400).json({ error: getErrorMessage(err, 'Failed to associate LoRA with character') });
   }

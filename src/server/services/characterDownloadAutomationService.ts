@@ -476,6 +476,84 @@ export async function processPendingLoraHeadshotTasks(): Promise<void> {
   }
 }
 
+export interface QueueCharacterHeadshotResult {
+  queued: boolean;
+  taskId: number;
+  status: string;
+  error: string | null;
+}
+
+/**
+ * Queues an automatic character headshot generation task via the ComfyUI headshot pipeline
+ * and immediately attempts dispatch if the LoRA is already available in ComfyUI.
+ */
+export async function queueCharacterAutoHeadshot(params: {
+  characterId: number;
+  characterName: string;
+  loraFilename: string;
+  triggerWord?: string;
+  recommendedWeight?: number | null;
+  downloadJobId?: number | null;
+}): Promise<QueueCharacterHeadshotResult> {
+  const cleanFilename = params.loraFilename.trim();
+  const cleanTrigger = (params.triggerWord || '').trim();
+  const cleanName = params.characterName.trim() || cleanFilename;
+
+  // Fall back to stored model weight if caller did not supply one explicitly
+  let resolvedWeight = params.recommendedWeight ?? null;
+  if (resolvedWeight === null) {
+    const weightRow = db
+      .prepare(
+        `SELECT recommended_weight, default_model_strength
+         FROM models
+         WHERE LOWER(filename) = LOWER(?)
+         LIMIT 1`
+      )
+      .get(cleanFilename) as
+      | { recommended_weight: number | null; default_model_strength: number | null }
+      | undefined;
+    resolvedWeight = weightRow?.recommended_weight ?? weightRow?.default_model_strength ?? null;
+  }
+
+  const validJobId =
+    params.downloadJobId && params.downloadJobId > 0
+      ? (
+          db.prepare('SELECT id FROM download_jobs WHERE id = ?').get(params.downloadJobId) as
+            | { id: number }
+            | undefined
+        )?.id ?? null
+      : null;
+
+  const info = db
+    .prepare(
+      `INSERT INTO pending_lora_character_tasks
+        (download_job_id, lora_filename, character_name, trigger_word, recommended_weight, generate_headshot, character_id, status)
+       VALUES (?, ?, ?, ?, ?, 1, ?, 'awaiting_comfy')`
+    )
+    .run(
+      validJobId,
+      cleanFilename,
+      cleanName,
+      cleanTrigger,
+      resolvedWeight,
+      params.characterId
+    );
+  const taskId = Number(info.lastInsertRowid);
+
+  await processPendingLoraHeadshotTasks();
+
+  const updated = db
+    .prepare('SELECT status, error_message FROM pending_lora_character_tasks WHERE id = ?')
+    .get(taskId) as { status: string; error_message: string | null } | undefined;
+
+  return {
+    queued: true,
+    taskId,
+    status: updated?.status || 'awaiting_comfy',
+    error: updated?.error_message ?? null,
+  };
+}
+
 /**
  * Runs post-download character creation and queues Comfy-copy headshot automation if enabled.
  */
@@ -501,29 +579,14 @@ export async function handleDownloadedCharacterLoraAutomation(params: {
 
   if (!auto.generateHeadshot) return;
 
-  const validJobId =
-    params.downloadJobId > 0
-      ? (
-          db.prepare('SELECT id FROM download_jobs WHERE id = ?').get(params.downloadJobId) as
-            | { id: number }
-            | undefined
-        )?.id ?? null
-      : null;
-
-  db.prepare(
-    `INSERT INTO pending_lora_character_tasks
-      (download_job_id, lora_filename, character_name, trigger_word, recommended_weight, generate_headshot, character_id, status)
-     VALUES (?, ?, ?, ?, ?, 1, ?, 'awaiting_comfy')`
-  ).run(
-    validJobId,
-    params.loraFilename,
-    auto.characterName.trim() || params.loraFilename,
-    (auto.triggerWord || '').trim(),
-    params.recommendedWeight ?? null,
-    characterId
-  );
-
-  await processPendingLoraHeadshotTasks();
+  await queueCharacterAutoHeadshot({
+    characterId,
+    characterName: auto.characterName.trim() || params.loraFilename,
+    loraFilename: params.loraFilename,
+    triggerWord: auto.triggerWord || '',
+    recommendedWeight: params.recommendedWeight ?? null,
+    downloadJobId: params.downloadJobId,
+  });
 }
 
 /**

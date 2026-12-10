@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
+  Camera,
   Download,
   Layers,
   Loader2,
@@ -70,6 +71,9 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
   const [showLinkLoraForm, setShowLinkLoraForm] = useState(false);
   const [linkLoraName, setLinkLoraName] = useState('');
   const [linkLoraTriggerWord, setLinkLoraTriggerWord] = useState('');
+  const [linkGenerateHeadshot, setLinkGenerateHeadshot] = useState(!character.portraitImageId);
+  const linkTriggerSeqRef = useRef(0);
+  const linkTriggerManualRef = useRef(false);
   const [isTogglingCivitaiShare, setIsTogglingCivitaiShare] = useState(false);
 
   useEffect(() => {
@@ -93,7 +97,9 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
     setShowLinkLoraForm(false);
     setLinkLoraName('');
     setLinkLoraTriggerWord('');
-  }, [character.id]);
+    setLinkGenerateHeadshot(!character.portraitImageId);
+    linkTriggerManualRef.current = false;
+  }, [character.id, character.portraitImageId]);
 
   const startEditingName = () => {
     setNameInput(character.name);
@@ -425,12 +431,30 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                   loras={loras}
                   value={linkLoraName}
                   onChange={(nextFilename, matched) => {
+                    const seq = ++linkTriggerSeqRef.current;
+                    linkTriggerManualRef.current = false;
                     setLinkLoraName(nextFilename);
                     if (!nextFilename) {
                       setLinkLoraTriggerWord('');
-                    } else if (matched?.triggerWord?.trim()) {
-                      setLinkLoraTriggerWord(matched.triggerWord.trim());
+                      return;
                     }
+                    if (matched?.triggerWord?.trim()) {
+                      setLinkLoraTriggerWord(matched.triggerWord.trim());
+                      return;
+                    }
+                    const stem = (nextFilename.replace(/\\/g, '/').split('/').pop() || nextFilename)
+                      .replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, '')
+                      .trim();
+                    setLinkLoraTriggerWord(stem);
+                    void api
+                      .suggestLoraTriggerWord(nextFilename)
+                      .then((res) => {
+                        if (linkTriggerSeqRef.current !== seq || linkTriggerManualRef.current) return;
+                        if (res.triggerWord) setLinkLoraTriggerWord(res.triggerWord);
+                      })
+                      .catch(() => {
+                        // Keep filename stem fallback on lookup failure
+                      });
                   }}
                   suggestedName={character.name}
                   excludeFilenames={character.loras.map((l) => l.loraName)}
@@ -443,7 +467,10 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                   <input
                     type="text"
                     value={linkLoraTriggerWord}
-                    onChange={(e) => setLinkLoraTriggerWord(e.target.value)}
+                    onChange={(e) => {
+                      linkTriggerManualRef.current = true;
+                      setLinkLoraTriggerWord(e.target.value);
+                    }}
                     placeholder="Trigger word..."
                     className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono bg-zinc-900 border border-zinc-800 rounded text-zinc-200"
                   />
@@ -452,12 +479,26 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                     disabled={!linkLoraName.trim()}
                     onClick={async () => {
                       if (!linkLoraName.trim()) return;
-                      await api.linkLoraToCharacter(character.id, {
+                      const res = await api.linkLoraToCharacter(character.id, {
                         loraName: linkLoraName.trim(),
                         appearanceLabel: 'Default',
                         triggerWord: linkLoraTriggerWord.trim(),
                         loraCategory: 'character',
+                        generateHeadshot: linkGenerateHeadshot,
                       });
+                      if (linkGenerateHeadshot && res.headshotTask && onPushToast) {
+                        const { status, error } = res.headshotTask;
+                        if (status === 'submitted' || status === 'completed') {
+                          onPushToast(`Generating headshot portrait for ${character.name} in ComfyUI`, 'info');
+                        } else if (status === 'awaiting_comfy') {
+                          onPushToast(
+                            `Queued headshot portrait for ${character.name} (waiting for LoRA in ComfyUI)`,
+                            'info'
+                          );
+                        } else if (status === 'failed') {
+                          onPushToast(error || `Could not start headshot for ${character.name}`, 'warning');
+                        }
+                      }
                       setLinkLoraName('');
                       setLinkLoraTriggerWord('');
                       setShowLinkLoraForm(false);
@@ -468,6 +509,16 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                     Link
                   </button>
                 </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={linkGenerateHeadshot}
+                    onChange={(e) => setLinkGenerateHeadshot(e.target.checked)}
+                    className="rounded border-zinc-700 bg-zinc-900 text-indigo-500 focus:ring-indigo-500"
+                  />
+                  <Camera className="w-3 h-3 text-indigo-400 shrink-0" />
+                  <span>Auto-generate headshot portrait</span>
+                </label>
               </div>
             )}
           </div>

@@ -94,9 +94,18 @@ export const charactersApi = {
       triggerWord?: string;
       loraCategory?: LoraCategory;
       notes?: string;
+      generateHeadshot?: boolean;
     }
   ) =>
-    requestJson<{ character: CharacterProfile }>(`/api/characters/${characterId}/loras`, {
+    requestJson<{
+      character: CharacterProfile;
+      headshotTask?: {
+        queued: boolean;
+        taskId: number;
+        status: string;
+        error: string | null;
+      };
+    }>(`/api/characters/${characterId}/loras`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

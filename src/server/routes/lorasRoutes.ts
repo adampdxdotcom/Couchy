@@ -3,6 +3,7 @@ import { listLoraExplorerItems } from '../services/galleryQueryService.ts';
 import { updateLoraCategory } from '../services/characterService.ts';
 import { triggerBackgroundCivitaiLinkHealOnce } from '../services/civitai/civitaiModelEnrichmentService.ts';
 import { updateLoraMentionConfig, updateLoraVisibility } from '../services/modelInventoryService.ts';
+import { suggestTriggerWordForLora } from '../services/loraTriggerExtractor.ts';
 
 export const lorasRouter = Router();
 
@@ -19,6 +20,23 @@ lorasRouter.get('/loras', (req, res) => {
     res.json({ items: listLoraExplorerItems({ compact }) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to list LoRAs' });
+  }
+});
+
+/**
+ * GET /api/loras/suggest-trigger?filename=...
+ * Resolves the best trigger word for a LoRA (stored DB value -> safetensors header -> filename stem).
+ */
+lorasRouter.get('/loras/suggest-trigger', (req, res) => {
+  try {
+    const filename = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+    if (!filename) {
+      res.status(400).json({ error: 'filename query parameter is required' });
+      return;
+    }
+    res.json(suggestTriggerWordForLora(filename));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to inspect LoRA trigger word' });
   }
 });
 

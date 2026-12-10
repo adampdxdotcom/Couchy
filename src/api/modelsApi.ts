@@ -30,6 +30,11 @@ export const modelsApi = {
       opts?.mode === 'compact' ? '/api/loras?mode=compact' : '/api/loras'
     ),
 
+  suggestLoraTriggerWord: (filename: string) =>
+    requestJson<{ triggerWord: string; source: 'stored' | 'header' | 'filename' | 'none' }>(
+      `/api/loras/suggest-trigger?filename=${encodeURIComponent(filename)}`
+    ),
+
   classifyLora: (loraName: string, loraCategory: LoraCategory, userNotes?: string) =>
     requestJson<{ ok: boolean; items: LoraExplorerItem[] }>('/api/loras/classify', {
       method: 'PATCH',
