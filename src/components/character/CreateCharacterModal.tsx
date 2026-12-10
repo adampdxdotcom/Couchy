@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { LoraExplorerItem } from '../../shared/types.ts';
+import { CharacterLoraSearchSelect } from './CharacterLoraSearchSelect.tsx';
 
 interface CreateCharacterModalProps {
   isOpen: boolean;
@@ -15,13 +16,6 @@ interface CreateCharacterModalProps {
     triggerWord?: string;
   }) => Promise<void>;
 }
-
-const formatLoraLabel = (lora: LoraExplorerItem): string => {
-  const baseLabel =
-    lora.name && lora.name !== lora.filename ? `${lora.name} (${lora.filename})` : lora.filename;
-  const suffix = !lora.isInstalled ? ' [Not installed]' : '';
-  return `${baseLabel}${suffix}`;
-};
 
 export const CreateCharacterModal: React.FC<CreateCharacterModalProps> = ({
   isOpen,
@@ -39,32 +33,12 @@ export const CreateCharacterModal: React.FC<CreateCharacterModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Prioritize character-classified and installed LoRAs for quicker selection
-  const { characterLoras, otherLoras, availableLoras } = useMemo(() => {
-    const visible = loras.filter((l) => !l.isHidden);
-    const rank = (l: LoraExplorerItem) => {
-      const catRank =
-        l.loraCategory === 'character' ? 0 : l.loraCategory === 'unclassified' ? 1 : 2;
-      const installRank = l.isInstalled ? 0 : 1;
-      return catRank * 10 + installRank;
-    };
-    const sorted = [...visible].sort((a, b) => {
-      const diff = rank(a) - rank(b);
-      if (diff !== 0) return diff;
-      return (a.name || a.filename).localeCompare(b.name || b.filename);
-    });
-    return {
-      characterLoras: sorted.filter((l) => l.loraCategory === 'character'),
-      otherLoras: sorted.filter((l) => l.loraCategory !== 'character'),
-      availableLoras: sorted,
-    };
-  }, [loras]);
+  const selectedLora = useMemo(
+    () => (loraName ? loras.find((l) => l.filename === loraName) || null : null),
+    [loras, loraName]
+  );
 
   if (!isOpen) return null;
-
-  const selectedLora = loraName
-    ? availableLoras.find((l) => l.filename === loraName) || null
-    : null;
 
   const resetForm = () => {
     setName('');
@@ -83,13 +57,12 @@ export const CreateCharacterModal: React.FC<CreateCharacterModalProps> = ({
     onClose();
   };
 
-  const handleLoraChange = (nextFilename: string) => {
+  const handleLoraChange = (nextFilename: string, matched: LoraExplorerItem | null) => {
     setLoraName(nextFilename);
     if (!nextFilename) {
       setTriggerWord('');
       return;
     }
-    const matched = availableLoras.find((l) => l.filename === nextFilename);
     // Prefill trigger word from LoRA metadata when selected
     setTriggerWord(matched?.triggerWord?.trim() || '');
   };
@@ -167,31 +140,15 @@ export const CreateCharacterModal: React.FC<CreateCharacterModalProps> = ({
             <label className="block text-zinc-300 mb-1">
               Character LoRA (Optional)
             </label>
-            <select
+            <CharacterLoraSearchSelect
+              loras={loras}
               value={loraName}
-              onChange={(e) => handleLoraChange(e.target.value)}
-              className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100"
-            >
-              <option value="">None — link a LoRA later</option>
-              {characterLoras.length > 0 && (
-                <optgroup label="Character LoRAs">
-                  {characterLoras.map((l) => (
-                    <option key={l.filename} value={l.filename}>
-                      {formatLoraLabel(l)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {otherLoras.length > 0 && (
-                <optgroup label={characterLoras.length > 0 ? 'Other LoRAs' : 'Available LoRAs'}>
-                  {otherLoras.map((l) => (
-                    <option key={l.filename} value={l.filename}>
-                      {formatLoraLabel(l)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+              onChange={handleLoraChange}
+              suggestedName={name}
+              disabled={isSubmitting}
+              placeholder="None — link a LoRA later"
+              noneOptionLabel="None — link a LoRA later"
+            />
           </div>
           {loraName && (
             <div>

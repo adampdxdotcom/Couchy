@@ -20,6 +20,7 @@ import type {
   PortraitCrop,
 } from '../../shared/types.ts';
 import { getModelAvailabilityInfo } from '../../shared/utils.ts';
+import { CharacterLoraSearchSelect } from './CharacterLoraSearchSelect.tsx';
 import { CharacterPortraitImage } from './CharacterPortraitImage.tsx';
 import { PortraitCropModal } from './PortraitCropModal.tsx';
 import { RetireCharacterModal } from './RetireCharacterModal.tsx';
@@ -420,19 +421,24 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
 
             {showLinkLoraForm && (
               <div className="bg-zinc-950/90 border border-zinc-800 rounded-lg p-2.5 space-y-2">
-                <input
-                  type="text"
-                  list="profile-known-loras-datalist"
+                <CharacterLoraSearchSelect
+                  loras={loras}
                   value={linkLoraName}
-                  onChange={(e) => setLinkLoraName(e.target.value)}
-                  placeholder="LoRA filename..."
-                  className="w-full min-w-0 px-2 py-1 text-[11px] bg-zinc-900 border border-zinc-800 rounded text-zinc-200"
+                  onChange={(nextFilename, matched) => {
+                    setLinkLoraName(nextFilename);
+                    if (!nextFilename) {
+                      setLinkLoraTriggerWord('');
+                    } else if (matched?.triggerWord?.trim()) {
+                      setLinkLoraTriggerWord(matched.triggerWord.trim());
+                    }
+                  }}
+                  suggestedName={character.name}
+                  excludeFilenames={character.loras.map((l) => l.loraName)}
+                  placeholder="Search LoRAs to link…"
+                  noneOptionLabel="Clear selection"
+                  allowCustomFilename
+                  compact
                 />
-                <datalist id="profile-known-loras-datalist">
-                  {loras.map((l) => (
-                    <option key={l.filename} value={l.filename} />
-                  ))}
-                </datalist>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -443,6 +449,7 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                   />
                   <button
                     type="button"
+                    disabled={!linkLoraName.trim()}
                     onClick={async () => {
                       if (!linkLoraName.trim()) return;
                       await api.linkLoraToCharacter(character.id, {
@@ -456,7 +463,7 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                       setShowLinkLoraForm(false);
                       await onRefresh();
                     }}
-                    className="px-2.5 py-1 text-[11px] bg-indigo-600 hover:bg-indigo-500 text-white rounded cursor-pointer shrink-0"
+                    className="px-2.5 py-1 text-[11px] bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded cursor-pointer shrink-0"
                   >
                     Link
                   </button>
