@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { api } from './api/client.ts';
 import type {
@@ -15,12 +15,7 @@ import type { ImageRecord } from './shared/types.ts';
 import { TopNavHeader, type WorkspaceTab } from './components/TopNavHeader.tsx';
 import { GalleryFilterBar, type GalleryViewLayout } from './components/GalleryFilterBar.tsx';
 import { GalleryGridView } from './components/GalleryGridView.tsx';
-import { ImageInspectorDrawer } from './components/ImageInspectorDrawer.tsx';
-import { CharacterExplorerView } from './components/CharacterExplorerView.tsx';
-import { GenerationStudioView } from './components/GenerationStudioView.tsx';
-import { LoraAndModelManagerView } from './components/LoraAndModelManagerView.tsx';
-import { CivitaiWorkspaceView } from './components/CivitaiWorkspaceView.tsx';
-import { SystemAndBackupView, type SystemSubTab } from './components/SystemAndBackupView.tsx';
+import type { SystemSubTab } from './components/SystemAndBackupView.tsx';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
 import { AuthGateScreen } from './components/auth/AuthGateScreen.tsx';
 import { useAppToasts } from './hooks/useAppToasts.ts';
@@ -28,6 +23,45 @@ import { INITIAL_FILTERS, useWorkspaceData } from './hooks/useWorkspaceData.ts';
 import { useLiveStatusPolling } from './hooks/useLiveStatusPolling.ts';
 import { useGalleryImageActions } from './hooks/useGalleryImageActions.ts';
 import { useCivitaiNotifications } from './hooks/useCivitaiNotifications.ts';
+import { lazyNamed, scheduleIdlePrefetch } from './utils/lazyWithRetry.ts';
+
+const loadImageInspectorDrawer = () => import('./components/ImageInspectorDrawer.tsx');
+const ImageInspectorDrawer = lazyNamed(loadImageInspectorDrawer, 'ImageInspectorDrawer');
+const CharacterExplorerView = lazyNamed(
+  () => import('./components/CharacterExplorerView.tsx'),
+  'CharacterExplorerView'
+);
+const GenerationStudioView = lazyNamed(
+  () => import('./components/GenerationStudioView.tsx'),
+  'GenerationStudioView'
+);
+const LoraAndModelManagerView = lazyNamed(
+  () => import('./components/LoraAndModelManagerView.tsx'),
+  'LoraAndModelManagerView'
+);
+const CivitaiWorkspaceView = lazyNamed(
+  () => import('./components/CivitaiWorkspaceView.tsx'),
+  'CivitaiWorkspaceView'
+);
+const SystemAndBackupView = lazyNamed(
+  () => import('./components/SystemAndBackupView.tsx'),
+  'SystemAndBackupView'
+);
+
+const WorkspaceTabLoadingFallback: React.FC = () => (
+  <div className="flex-1 min-h-[280px] flex items-center justify-center p-10 text-zinc-400">
+    <div className="inline-flex items-center gap-2.5 text-xs">
+      <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+      <span>Loading workspace…</span>
+    </div>
+  </div>
+);
+
+const InspectorLoadingFallback: React.FC = () => (
+  <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center">
+    <Loader2 className="w-5 h-5 text-indigo-400 animate-spin" />
+  </div>
+);
 
 interface AuthenticatedAppProps {
   authUser: AuthUser | null;
@@ -74,6 +108,9 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
       window.clearTimeout(timer);
     };
   }, []);
+
+  // Warm the inspector chunk once the initial gallery settles so first click feels instant
+  useEffect(() => scheduleIdlePrefetch(loadImageInspectorDrawer, 1500), []);
 
   const handleClearQuickGenPrefill = useCallback(() => {
     setQuickGenPrefill(null);
@@ -462,138 +499,143 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
           />
         )}
 
-        {activeTab === 'characters' && (
-          <CharacterExplorerView
-            characters={workspace.characters}
-            refreshVersion={workspace.refreshVersion}
-            ghostItems={livePolling.activeGhostItems}
-            loras={workspace.visibleLoras}
-            models={workspace.models}
-            workflows={workspace.workflows}
-            collections={workspace.collections}
-            pillTypeSettings={workspace.pillTypeSettings}
-            civitaiApiActive={Boolean(workspace.healthData?.config?.hasCivitaiKey)}
-            selectedCharacterId={selectedCharacterId}
-            onSelectCharacterId={setSelectedCharacterId}
-            onRefresh={refreshAll}
-            onOpenImage={(img) => openInspectedImage(img.id, null, img)}
-            onFilterGalleryByCharacter={(charId, addonFilter) => {
-              workspace.setGalleryPage(1);
-              workspace.setFilters({
-                ...INITIAL_FILTERS,
-                characterIds: [charId],
-                checkpoint: addonFilter?.checkpoint || '',
-                loras: addonFilter?.loraName ? [addonFilter.loraName] : [],
-              });
-              setActiveTab('gallery');
-            }}
-            onLaunchNewImage={({ character: char, checkpointName, loras: pickedLoras }) => {
-              setQuickGenPrefill({
-                prompt: '',
-                character: char,
-                checkpointName: checkpointName || null,
-                loras: pickedLoras,
-                batchCount: 1,
-                timestamp: Date.now(),
-              });
-              const extraParts = [
-                checkpointName ? 'base model' : null,
-                pickedLoras.length > 0 ? `${pickedLoras.length} LoRA(s)` : null,
-              ].filter(Boolean);
-              toasts.pushToast(
-                extraParts.length > 0
-                  ? `Prepared ${char.name} + ${extraParts.join(' + ')} in Quick Gen`
-                  : `Prepared ${char.name} in Quick Gen`,
-                'success'
-              );
-            }}
-            onReusePrompt={imageActions.handleReusePrompt}
-            onOpenConversation={imageActions.handleOpenConversationForImage}
-            onQuickRate={imageActions.handleQuickRate}
-            onQuickFavorite={imageActions.handleQuickFavorite}
-            onQuickReject={imageActions.handleQuickReject}
-            onPushToast={toasts.pushToast}
-            onCancelGhost={livePolling.cancelGhostJob}
-          />
-        )}
+        {activeTab !== 'gallery' && (
+          <Suspense fallback={<WorkspaceTabLoadingFallback />}>
+            {activeTab === 'characters' && (
+              <CharacterExplorerView
+                characters={workspace.characters}
+                refreshVersion={workspace.refreshVersion}
+                ghostItems={livePolling.activeGhostItems}
+                loras={workspace.visibleLoras}
+                models={workspace.models}
+                workflows={workspace.workflows}
+                collections={workspace.collections}
+                pillTypeSettings={workspace.pillTypeSettings}
+                civitaiApiActive={Boolean(workspace.healthData?.config?.hasCivitaiKey)}
+                selectedCharacterId={selectedCharacterId}
+                onSelectCharacterId={setSelectedCharacterId}
+                onRefresh={refreshAll}
+                onOpenImage={(img) => openInspectedImage(img.id, null, img)}
+                onFilterGalleryByCharacter={(charId, addonFilter) => {
+                  workspace.setGalleryPage(1);
+                  workspace.setFilters({
+                    ...INITIAL_FILTERS,
+                    characterIds: [charId],
+                    checkpoint: addonFilter?.checkpoint || '',
+                    loras: addonFilter?.loraName ? [addonFilter.loraName] : [],
+                  });
+                  setActiveTab('gallery');
+                }}
+                onLaunchNewImage={({ character: char, checkpointName, loras: pickedLoras }) => {
+                  setQuickGenPrefill({
+                    prompt: '',
+                    character: char,
+                    checkpointName: checkpointName || null,
+                    loras: pickedLoras,
+                    batchCount: 1,
+                    timestamp: Date.now(),
+                  });
+                  const extraParts = [
+                    checkpointName ? 'base model' : null,
+                    pickedLoras.length > 0 ? `${pickedLoras.length} LoRA(s)` : null,
+                  ].filter(Boolean);
+                  toasts.pushToast(
+                    extraParts.length > 0
+                      ? `Prepared ${char.name} + ${extraParts.join(' + ')} in Quick Gen`
+                      : `Prepared ${char.name} in Quick Gen`,
+                    'success'
+                  );
+                }}
+                onReusePrompt={imageActions.handleReusePrompt}
+                onOpenConversation={imageActions.handleOpenConversationForImage}
+                onQuickRate={imageActions.handleQuickRate}
+                onQuickFavorite={imageActions.handleQuickFavorite}
+                onQuickReject={imageActions.handleQuickReject}
+                onPushToast={toasts.pushToast}
+                onCancelGhost={livePolling.cancelGhostJob}
+              />
+            )}
 
-        {activeTab === 'generation' && (
-          <GenerationStudioView
-            characters={activeCharacters}
-            loras={workspace.visibleLoras}
-            models={workspace.models}
-            workflows={workspace.workflows}
-            checkpoints={workspace.checkpoints}
-            onRefreshAll={refreshAll}
-            onOpenImageId={(imageId) => openInspectedImage(imageId)}
-            onOpenSystemSettings={() => {
-              setSystemSubTab('lm_studio');
-              setActiveTab('system');
-            }}
-          />
-        )}
+            {activeTab === 'generation' && (
+              <GenerationStudioView
+                characters={activeCharacters}
+                loras={workspace.visibleLoras}
+                models={workspace.models}
+                workflows={workspace.workflows}
+                checkpoints={workspace.checkpoints}
+                onRefreshAll={refreshAll}
+                onOpenImageId={(imageId) => openInspectedImage(imageId)}
+                onOpenSystemSettings={() => {
+                  setSystemSubTab('lm_studio');
+                  setActiveTab('system');
+                }}
+              />
+            )}
 
-        {activeTab === 'loras' && (
-          <LoraAndModelManagerView
-            loras={workspace.loras}
-            models={workspace.models}
-            presets={workspace.presets}
-            refreshVersion={workspace.refreshVersion}
-            pillTypeSettings={workspace.pillTypeSettings}
-            civitaiActivityNotificationsEnabled={
-              workspace.healthData?.config?.civitaiActivityNotificationsEnabled !== false
-            }
-            onRefresh={refreshAll}
-            onOpenImage={(img) => openInspectedImage(img.id, null, img)}
-            onFilterGalleryByLora={(loraFilename) => {
-              workspace.setFilters({ ...INITIAL_FILTERS, loras: [loraFilename] });
-              setActiveTab('gallery');
-            }}
-            onFilterGalleryByModel={(modelFilename) => {
-              workspace.setFilters({ ...INITIAL_FILTERS, checkpoint: modelFilename });
-              setActiveTab('gallery');
-            }}
-            onPushToast={toasts.pushToast}
-          />
-        )}
+            {activeTab === 'loras' && (
+              <LoraAndModelManagerView
+                loras={workspace.loras}
+                models={workspace.models}
+                presets={workspace.presets}
+                refreshVersion={workspace.refreshVersion}
+                pillTypeSettings={workspace.pillTypeSettings}
+                civitaiActivityNotificationsEnabled={
+                  workspace.healthData?.config?.civitaiActivityNotificationsEnabled !== false
+                }
+                onRefresh={refreshAll}
+                onOpenImage={(img) => openInspectedImage(img.id, null, img)}
+                onFilterGalleryByLora={(loraFilename) => {
+                  workspace.setFilters({ ...INITIAL_FILTERS, loras: [loraFilename] });
+                  setActiveTab('gallery');
+                }}
+                onFilterGalleryByModel={(modelFilename) => {
+                  workspace.setFilters({ ...INITIAL_FILTERS, checkpoint: modelFilename });
+                  setActiveTab('gallery');
+                }}
+                onPushToast={toasts.pushToast}
+              />
+            )}
 
-        {activeTab === 'civitai' && hasCivitaiKey && (
-          <CivitaiWorkspaceView
-            characters={activeCharacters}
-            onOpenCharacter={(charId) => {
-              setSelectedCharacterId(charId);
-              setActiveTab('characters');
-            }}
-            onOpenCharactersTab={() => {
-              setSelectedCharacterId(null);
-              setActiveTab('characters');
-            }}
-          />
-        )}
+            {activeTab === 'civitai' && hasCivitaiKey && (
+              <CivitaiWorkspaceView
+                characters={activeCharacters}
+                onOpenCharacter={(charId) => {
+                  setSelectedCharacterId(charId);
+                  setActiveTab('characters');
+                }}
+                onOpenCharactersTab={() => {
+                  setSelectedCharacterId(null);
+                  setActiveTab('characters');
+                }}
+              />
+            )}
 
-        {activeTab === 'system' && (
-          <SystemAndBackupView
-            healthData={workspace.healthData}
-            onRefreshAll={refreshAll}
-            initialSubTab={systemSubTab}
-            onReadinessUpdated={setReadiness}
-            workflows={workspace.workflows}
-            refreshVersion={workspace.refreshVersion}
-            models={workspace.models}
-            loras={workspace.visibleLoras}
-            checkpoints={workspace.checkpoints}
-            onOpenImage={(img) => openInspectedImage(img.id, null, img)}
-            onPushToast={toasts.pushToast}
-            authUser={authUser}
-            envAdminManaged={envAdminManaged}
-            onLogout={onLogout}
-          />
+            {activeTab === 'system' && (
+              <SystemAndBackupView
+                healthData={workspace.healthData}
+                onRefreshAll={refreshAll}
+                initialSubTab={systemSubTab}
+                onReadinessUpdated={setReadiness}
+                workflows={workspace.workflows}
+                refreshVersion={workspace.refreshVersion}
+                models={workspace.models}
+                loras={workspace.visibleLoras}
+                checkpoints={workspace.checkpoints}
+                onOpenImage={(img) => openInspectedImage(img.id, null, img)}
+                onPushToast={toasts.pushToast}
+                authUser={authUser}
+                envAdminManaged={envAdminManaged}
+                onLogout={onLogout}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 
       {/* Full-Resolution Lightbox & Inspector Drawer */}
       {inspectedImage && (
-        <ImageInspectorDrawer
+        <Suspense fallback={<InspectorLoadingFallback />}>
+          <ImageInspectorDrawer
           image={inspectedImage}
           initialIterationId={inspectedIterationId}
           galleryCards={workspace.images}
@@ -675,14 +717,15 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
           civitaiActivityNotificationsEnabled={
             workspace.healthData?.config?.civitaiActivityNotificationsEnabled !== false
           }
-          onFilterByVisualKeyword={(keyword) => {
-            workspace.setFilters({
-              ...INITIAL_FILTERS,
-              query: keyword.includes(' ') ? `"${keyword}"` : keyword,
-            });
-            setActiveTab('gallery');
-          }}
-        />
+            onFilterByVisualKeyword={(keyword) => {
+              workspace.setFilters({
+                ...INITIAL_FILTERS,
+                query: keyword.includes(' ') ? `"${keyword}"` : keyword,
+              });
+              setActiveTab('gallery');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Floating Quick Generation Bar (Visible across all tabs and over Image Inspector) */}

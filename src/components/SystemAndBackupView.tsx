@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
   Bot,
   Database,
+  Loader2,
   Network,
   RefreshCw,
   Server,
@@ -29,13 +30,28 @@ import { GenerationReadinessCard } from './system/GenerationReadinessCard.tsx';
 import { ModelCleanupSection } from './system/ModelCleanupSection.tsx';
 import { DatabaseBackupSection } from './system/DatabaseBackupSection.tsx';
 import { CollectionsAndScannerSection } from './system/CollectionsAndScannerSection.tsx';
-import { SystemHelpSection } from './system/SystemHelpSection.tsx';
 import { StatsSection } from './system/StatsSection.tsx';
 import { CivitaiSettingsSection } from './system/CivitaiSettingsSection.tsx';
 import { AccountSecuritySection } from './system/AccountSecuritySection.tsx';
 import { useLmStudioSettings } from './system/useLmStudioSettings.ts';
 import { useSystemConfigAndTools } from './system/useSystemConfigAndTools.ts';
-import { WorkflowLibraryView } from './WorkflowLibraryView.tsx';
+import { lazyNamed } from '../utils/lazyWithRetry.ts';
+
+const SystemHelpSection = lazyNamed(
+  () => import('./system/SystemHelpSection.tsx'),
+  'SystemHelpSection'
+);
+const WorkflowLibraryView = lazyNamed(
+  () => import('./WorkflowLibraryView.tsx'),
+  'WorkflowLibraryView'
+);
+
+const SubTabLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-12 text-zinc-400 text-xs gap-2">
+    <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+    <span>Loading section…</span>
+  </div>
+);
 
 export type SystemSubTab =
   | 'tagger'
@@ -263,17 +279,19 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
       )}
 
       {activeSubTab === 'workflow' && (
-        <WorkflowLibraryView
-          embedded
-          workflows={workflows}
-          refreshVersion={refreshVersion}
-          models={models}
-          loras={loras}
-          checkpoints={checkpoints}
-          onRefresh={onRefreshAll}
-          onOpenImage={onOpenImage}
-          onPushToast={onPushToast}
-        />
+        <Suspense fallback={<SubTabLoadingFallback />}>
+          <WorkflowLibraryView
+            embedded
+            workflows={workflows}
+            refreshVersion={refreshVersion}
+            models={models}
+            loras={loras}
+            checkpoints={checkpoints}
+            onRefresh={onRefreshAll}
+            onOpenImage={onOpenImage}
+            onPushToast={onPushToast}
+          />
+        </Suspense>
       )}
 
       {activeSubTab === 'civitai' && hasCivitaiKey && (
@@ -318,7 +336,11 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
         />
       )}
 
-      {activeSubTab === 'help' && <SystemHelpSection lmStatus={lm.lmStatus} />}
+      {activeSubTab === 'help' && (
+        <Suspense fallback={<SubTabLoadingFallback />}>
+          <SystemHelpSection lmStatus={lm.lmStatus} />
+        </Suspense>
+      )}
     </div>
   );
 };
