@@ -14,9 +14,10 @@ import { useCivitaiModelUploader } from './useCivitaiModelUploader.ts';
 interface CivitaiModelUploaderSectionProps {
   characters: CharacterProfile[];
   onRefreshWorkspaceProfile?: () => void;
-  refreshDraftsToken?: number;
-  onDraftsChange?: (items: CivitaiDraftModelItem[]) => void;
-  onDraftsLoadingChange?: (isLoading: boolean) => void;
+  drafts?: CivitaiDraftModelItem[];
+  isLoadingDrafts?: boolean;
+  draftsError?: string | null;
+  onRefreshDrafts?: () => Promise<void> | void;
 }
 
 const UPLOAD_MODES: { id: CivitaiModelUploadMode; label: string }[] = [
@@ -32,15 +33,17 @@ const UPLOAD_MODES: { id: CivitaiModelUploadMode; label: string }[] = [
 export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionProps> = ({
   characters,
   onRefreshWorkspaceProfile,
-  refreshDraftsToken = 0,
-  onDraftsChange,
-  onDraftsLoadingChange,
+  drafts,
+  isLoadingDrafts,
+  draftsError,
+  onRefreshDrafts,
 }) => {
   const uploader = useCivitaiModelUploader({
     onRefreshWorkspaceProfile,
-    refreshDraftsToken,
-    onDraftsChange,
-    onDraftsLoadingChange,
+    drafts,
+    isLoadingDrafts,
+    draftsError,
+    onRefreshDrafts,
   });
 
   const { context, form, uploadMode, activeJob, isSubmitting, isLoadingEditDetails } = uploader;

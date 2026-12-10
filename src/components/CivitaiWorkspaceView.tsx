@@ -1,14 +1,35 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { BarChart3, FileText, TrendingUp, Upload } from 'lucide-react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import { BarChart3, FileText, Loader2, TrendingUp, Upload } from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
 import type { CivitaiDraftModelItem } from '../shared/civitaiUploadTypes.ts';
+import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
-import { CivitaiModelUploaderSection } from './civitai/CivitaiModelUploaderSection.tsx';
-import { CivitaiUploadedModelsPerformanceSection } from './civitai/CivitaiUploadedModelsPerformanceSection.tsx';
-import { CivitaiGrowthSection } from './civitai/CivitaiGrowthSection.tsx';
-import { CivitaiArticlesSection } from './civitai/CivitaiArticlesSection.tsx';
+
+const CivitaiModelUploaderSection = lazyNamed(
+  () => import('./civitai/CivitaiModelUploaderSection.tsx'),
+  'CivitaiModelUploaderSection'
+);
+const CivitaiUploadedModelsPerformanceSection = lazyNamed(
+  () => import('./civitai/CivitaiUploadedModelsPerformanceSection.tsx'),
+  'CivitaiUploadedModelsPerformanceSection'
+);
+const CivitaiGrowthSection = lazyNamed(
+  () => import('./civitai/CivitaiGrowthSection.tsx'),
+  'CivitaiGrowthSection'
+);
+const CivitaiArticlesSection = lazyNamed(
+  () => import('./civitai/CivitaiArticlesSection.tsx'),
+  'CivitaiArticlesSection'
+);
+
+const CivitaiSubTabFallback: React.FC = () => (
+  <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-10 flex items-center justify-center gap-2.5 text-zinc-400 text-xs">
+    <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+    <span>Loading Civitai section…</span>
+  </div>
+);
 
 type CivitaiWorkspaceSubTab = 'upload' | 'stats' | 'growth' | 'articles';
 
@@ -54,6 +75,10 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   onOpenCharactersTab: _onOpenCharactersTab,
 }) => {
   const [activeTab, setActiveTab] = useState<CivitaiWorkspaceSubTab>(readInitialTab);
+  // Mount each sub-tab only when first visited, then keep it mounted so drafts/forms persist
+  const [visitedTabs, setVisitedTabs] = useState<Set<CivitaiWorkspaceSubTab>>(
+    () => new Set([readInitialTab()])
+  );
   const [profile, setProfile] = useState<CivitaiUserProfileResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -64,9 +89,16 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [silentStatsRefreshToken, setSilentStatsRefreshToken] = useState<number>(0);
   const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
+  const [draftsError, setDraftsError] = useState<string | null>(null);
 
   const selectTab = (tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
     try {
       window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
     } catch {
@@ -74,12 +106,27 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     }
   };
 
+  // Shared drafts fetch feeds the always-visible sidebar Release Calendar and the Model Upload tab
+  const loadDrafts = useCallback(async () => {
+    setIsLoadingDrafts(true);
+    setDraftsError(null);
+    try {
+      const data = await api.listCivitaiDraftAndScheduledModels();
+      setScheduledDrafts(data.items);
+    } catch (err: any) {
+      setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+    } finally {
+      setIsLoadingDrafts(false);
+    }
+  }, []);
+
   const loadProfile = useCallback(async (forceRefresh = false, options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
     if (!silent) {
       if (forceRefresh) {
         setIsRefreshing(true);
         setPerformanceRefreshToken((t) => t + 1);
+        void loadDrafts();
       } else {
         setIsLoading(true);
       }
@@ -102,13 +149,14 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         setIsRefreshing(false);
       }
     }
-  }, []);
+  }, [loadDrafts]);
 
   useEffect(() => {
     void loadProfile(false);
-  }, [loadProfile]);
+    void loadDrafts();
+  }, [loadProfile, loadDrafts]);
 
-  // Silently refresh model performance stats & read cached daily profile snapshot once per minute while visible
+  // Silently refresh visited stats views & cached profile snapshot once per minute while visible
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.hidden) return;
@@ -170,36 +218,53 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             })}
           </div>
 
-          {/* Keep inactive tab views mounted via CSS hidden so in-progress drafts/forms persist */}
-          <div className={activeTab === 'upload' ? 'block' : 'hidden'}>
-            <CivitaiModelUploaderSection
-              characters={characters}
-              onRefreshWorkspaceProfile={() => void loadProfile(true)}
-              refreshDraftsToken={performanceRefreshToken}
-              onDraftsChange={setScheduledDrafts}
-              onDraftsLoadingChange={setIsLoadingDrafts}
-            />
-          </div>
+          {/* Mount each sub-tab lazily on first visit, then keep alive via CSS hidden so drafts persist */}
+          {visitedTabs.has('upload') && (
+            <div className={activeTab === 'upload' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiModelUploaderSection
+                  characters={characters}
+                  onRefreshWorkspaceProfile={() => void loadProfile(true)}
+                  drafts={scheduledDrafts}
+                  isLoadingDrafts={isLoadingDrafts}
+                  draftsError={draftsError}
+                  onRefreshDrafts={loadDrafts}
+                />
+              </Suspense>
+            </div>
+          )}
 
-          <div className={activeTab === 'stats' ? 'block' : 'hidden'}>
-            <CivitaiUploadedModelsPerformanceSection
-              characters={characters}
-              refreshToken={performanceRefreshToken}
-              silentRefreshToken={silentStatsRefreshToken}
-              onOpenCharacter={onOpenCharacter}
-            />
-          </div>
+          {visitedTabs.has('stats') && (
+            <div className={activeTab === 'stats' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiUploadedModelsPerformanceSection
+                  characters={characters}
+                  refreshToken={performanceRefreshToken}
+                  silentRefreshToken={silentStatsRefreshToken}
+                  onOpenCharacter={onOpenCharacter}
+                />
+              </Suspense>
+            </div>
+          )}
 
-          <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
-            <CivitaiGrowthSection
-              refreshToken={performanceRefreshToken}
-              silentRefreshToken={silentStatsRefreshToken}
-            />
-          </div>
+          {visitedTabs.has('growth') && (
+            <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiGrowthSection
+                  refreshToken={performanceRefreshToken}
+                  silentRefreshToken={silentStatsRefreshToken}
+                />
+              </Suspense>
+            </div>
+          )}
 
-          <div className={activeTab === 'articles' ? 'block' : 'hidden'}>
-            <CivitaiArticlesSection characters={characters} />
-          </div>
+          {visitedTabs.has('articles') && (
+            <div className={activeTab === 'articles' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiArticlesSection characters={characters} />
+              </Suspense>
+            </div>
+          )}
         </div>
       </div>
     </div>

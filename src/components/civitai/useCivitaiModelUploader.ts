@@ -27,9 +27,10 @@ export type UploaderSubTab = 'upload' | 'drafts';
 
 interface UseCivitaiModelUploaderOptions {
   onRefreshWorkspaceProfile?: () => void;
-  refreshDraftsToken?: number;
-  onDraftsChange?: (items: CivitaiDraftModelItem[]) => void;
-  onDraftsLoadingChange?: (isLoading: boolean) => void;
+  drafts?: CivitaiDraftModelItem[];
+  isLoadingDrafts?: boolean;
+  draftsError?: string | null;
+  onRefreshDrafts?: () => Promise<void> | void;
 }
 
 /**
@@ -38,17 +39,23 @@ interface UseCivitaiModelUploaderOptions {
  */
 export function useCivitaiModelUploader({
   onRefreshWorkspaceProfile,
-  refreshDraftsToken = 0,
-  onDraftsChange,
-  onDraftsLoadingChange,
+  drafts: externalDrafts,
+  isLoadingDrafts: externalIsLoadingDrafts,
+  draftsError: externalDraftsError,
+  onRefreshDrafts,
 }: UseCivitaiModelUploaderOptions) {
+  const isDraftsControlled = externalDrafts !== undefined;
   const [subTab, setSubTab] = useState<UploaderSubTab>('upload');
   const [context, setContext] = useState<CivitaiModelUploadContextResponse | null>(null);
-  const [drafts, setDrafts] = useState<CivitaiDraftModelItem[]>([]);
+  const [localDrafts, setLocalDrafts] = useState<CivitaiDraftModelItem[]>([]);
   const [isLoadingContext, setIsLoadingContext] = useState(true);
-  const [isLoadingDrafts, setIsLoadingDrafts] = useState(true);
+  const [localIsLoadingDrafts, setLocalIsLoadingDrafts] = useState(!isDraftsControlled);
   const [contextError, setContextError] = useState<string | null>(null);
-  const [draftsError, setDraftsError] = useState<string | null>(null);
+  const [localDraftsError, setLocalDraftsError] = useState<string | null>(null);
+
+  const drafts = externalDrafts ?? localDrafts;
+  const isLoadingDrafts = externalIsLoadingDrafts ?? localIsLoadingDrafts;
+  const draftsError = externalDraftsError !== undefined ? externalDraftsError : localDraftsError;
 
   // Upload form state
   const [uploadMode, setUploadMode] = useState<CivitaiModelUploadMode>('new_model');
@@ -92,20 +99,21 @@ export function useCivitaiModelUploader({
   }, []);
 
   const loadDrafts = useCallback(async () => {
-    setIsLoadingDrafts(true);
-    onDraftsLoadingChange?.(true);
-    setDraftsError(null);
+    if (onRefreshDrafts) {
+      await onRefreshDrafts();
+      return;
+    }
+    setLocalIsLoadingDrafts(true);
+    setLocalDraftsError(null);
     try {
       const data = await api.listCivitaiDraftAndScheduledModels();
-      setDrafts(data.items);
-      onDraftsChange?.(data.items);
+      setLocalDrafts(data.items);
     } catch (err: any) {
-      setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+      setLocalDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
     } finally {
-      setIsLoadingDrafts(false);
-      onDraftsLoadingChange?.(false);
+      setLocalIsLoadingDrafts(false);
     }
-  }, [onDraftsChange, onDraftsLoadingChange]);
+  }, [onRefreshDrafts]);
 
   const reconnectActiveJob = useCallback(async () => {
     try {
@@ -119,14 +127,11 @@ export function useCivitaiModelUploader({
 
   useEffect(() => {
     void loadUploadContext();
-    void loadDrafts();
+    if (!isDraftsControlled) {
+      void loadDrafts();
+    }
     void reconnectActiveJob();
-  }, [loadUploadContext, loadDrafts, reconnectActiveJob]);
-
-  // Refresh drafts/calendar whenever the sidebar Refresh button triggers a workspace sync
-  useEffect(() => {
-    if (refreshDraftsToken > 0) void loadDrafts();
-  }, [refreshDraftsToken, loadDrafts]);
+  }, [loadUploadContext, loadDrafts, reconnectActiveJob, isDraftsControlled]);
 
   // In New Model mode, only allow LoRAs not already on Civitai
   const availableLoras = useMemo<CivitaiLocalLoraUploadCandidate[]>(() => {

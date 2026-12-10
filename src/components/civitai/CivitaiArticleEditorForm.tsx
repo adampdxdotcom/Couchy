@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,13 +18,18 @@ import type {
   CivitaiArticleCoverImage,
   CivitaiArticleDetail,
 } from '../../shared/apiTypes.ts';
-import { CivitaiRichTextEditor } from './CivitaiRichTextEditor.tsx';
+import { lazyNamed } from '../../utils/lazyWithRetry.ts';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import type {
   ArticleEditorMode,
   ArticleInsertImageSignal,
   ArticleSaveResult,
 } from './useCivitaiArticlesEditor.ts';
+
+const CivitaiRichTextEditor = lazyNamed(
+  () => import('./CivitaiRichTextEditor.tsx'),
+  'CivitaiRichTextEditor'
+);
 
 interface CivitaiArticleEditorFormProps {
   mode: ArticleEditorMode;
@@ -248,16 +253,25 @@ export const CivitaiArticleEditorForm: React.FC<CivitaiArticleEditorFormProps> =
           </div>
         )}
 
-        <CivitaiRichTextEditor
-          value={content}
-          disabled={isSaving}
-          onChange={onContentChange}
-          placeholder="Write your article using headings, lists, links, code blocks, and inline gallery images…"
-          onRequestInsertImage={onOpenInlinePicker}
-          isUploadingImage={isUploadingInline}
-          insertImageSignal={insertImageSignal}
-          editorClassName="civitai-rich-editor-tall"
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-[260px] rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-400">
+              <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+              <span>Loading rich-text editor…</span>
+            </div>
+          }
+        >
+          <CivitaiRichTextEditor
+            value={content}
+            disabled={isSaving}
+            onChange={onContentChange}
+            placeholder="Write your article using headings, lists, links, code blocks, and inline gallery images…"
+            onRequestInsertImage={onOpenInlinePicker}
+            isUploadingImage={isUploadingInline}
+            insertImageSignal={insertImageSignal}
+            editorClassName="civitai-rich-editor-tall"
+          />
+        </Suspense>
         {inlineUploadError && (
           <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 flex items-center gap-2 text-[11px]">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />

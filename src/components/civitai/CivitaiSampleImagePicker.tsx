@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, ExternalLink, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
@@ -8,8 +8,13 @@ import type {
   CivitaiLocalLoraUploadCandidate,
 } from '../../shared/civitaiUploadTypes.ts';
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
-import { CivitaiRichTextEditor } from './CivitaiRichTextEditor.tsx';
+import { lazyNamed } from '../../utils/lazyWithRetry.ts';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
+
+const CivitaiRichTextEditor = lazyNamed(
+  () => import('./CivitaiRichTextEditor.tsx'),
+  'CivitaiRichTextEditor'
+);
 
 const MAX_SAMPLE_IMAGES = 20;
 const PAGE_SIZE = 30;
@@ -331,12 +336,21 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
                     (optional rich-text description shown on the Civitai model page)
                   </span>
                 </label>
-                <CivitaiRichTextEditor
-                  value={modelDescription}
-                  disabled={disabled}
-                  onChange={onChangeModelDescription}
-                  placeholder="Write your model post details, usage tips, or notes…"
-                />
+                <Suspense
+                  fallback={
+                    <div className="min-h-[140px] rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                      <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin" />
+                      <span>Loading editor…</span>
+                    </div>
+                  }
+                >
+                  <CivitaiRichTextEditor
+                    value={modelDescription}
+                    disabled={disabled}
+                    onChange={onChangeModelDescription}
+                    placeholder="Write your model post details, usage tips, or notes…"
+                  />
+                </Suspense>
               </div>
             )}
           </div>
