@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Box,
   CalendarClock,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   Image as ImageIcon,
   Loader2,
@@ -79,6 +81,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   const { resolveUrl } = useCivitaiRedDomain();
   const [scheduleValue, setScheduleValue] = useState<string>(getDefaultScheduleLocalValue);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [upcomingExpanded, setUpcomingExpanded] = useState<boolean>(false);
 
   useEffect(() => {
     setLocalError(null);
@@ -182,16 +185,32 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
         )}
 
         <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
-          <div className="text-[11px] font-medium text-zinc-400">
-            Next Upcoming ({upcomingEntries.length})
-          </div>
-          {upcomingEntries.length === 0 ? (
-            <p className="text-[11px] text-zinc-500">No upcoming items scheduled.</p>
-          ) : (
-            <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-0.5">
-              {upcomingEntries.slice(0, 10).map((entry) => renderQueueButton(entry, true))}
-            </div>
-          )}
+          <button
+            type="button"
+            aria-expanded={upcomingExpanded}
+            onClick={() => setUpcomingExpanded((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 cursor-pointer transition-colors"
+          >
+            <span>
+              Next Upcoming{' '}
+              <span className="font-mono tabular-nums text-zinc-500">
+                ({upcomingEntries.length})
+              </span>
+            </span>
+            {upcomingExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+            )}
+          </button>
+          {upcomingExpanded &&
+            (upcomingEntries.length === 0 ? (
+              <p className="text-[11px] text-zinc-500">No upcoming items scheduled.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-0.5">
+                {upcomingEntries.slice(0, 10).map((entry) => renderQueueButton(entry, true))}
+              </div>
+            ))}
         </div>
       </aside>
     );
