@@ -16,8 +16,21 @@ export default defineConfig(() => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Disable file watching when DISABLE_HMR is true; otherwise ignore build/data folders on startup.
+      watch:
+        process.env.DISABLE_HMR === 'true'
+          ? null
+          : {
+              ignored: [
+                '**/dist/**',
+                '**/dist-server/**',
+                '**/data/**',
+                '**/gallery-data/**',
+                '**/mounted-data/**',
+                '**/model-downloads/**',
+                '**/tests/**',
+              ],
+            },
     },
   };
 });

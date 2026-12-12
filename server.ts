@@ -10,143 +10,161 @@ import {
 
 async function startServer() {
   const outerApp = express();
-  const innerApp = express();
+  const apiApp = express();
+  const frontendApp = express();
   outerApp.disable('x-powered-by');
-  innerApp.disable('x-powered-by');
-  innerApp.use(securityHeadersMiddleware);
+  apiApp.disable('x-powered-by');
+  frontendApp.disable('x-powered-by');
+
+  outerApp.use(securityHeadersMiddleware);
   // Compress JSON/text API responses >= 1 KB (already-compressed WebP/PNG/ZIP streams are auto-skipped)
-  innerApp.use(compression({ threshold: 1024 }));
-  innerApp.use(express.json({ limit: '25mb' }));
+  apiApp.use(compression({ threshold: 1024 }));
+  apiApp.use(express.json({ limit: '25mb' }));
 
   const disableHmr = process.env.DISABLE_HMR === 'true';
   let viteServer: import('vite').ViteDevServer | null = null;
   let reconcileTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Prepare DB migrations, API routers, and Vite/static middleware while port binding proceeds immediately
-  const readyPromise = (async () => {
-    const [
-      { runMigrations },
-      { syncEnvAdminBootstrap },
-      { attachAuthSession, requireAuth },
-      { authRouter },
-      { imagesRouter },
-      { charactersRouter },
-      { modelsAndWorkflowsRouter },
-      { systemRouter },
-      { generationRouter },
-      { presetsRouter },
-      { civitaiModelsRouter },
-      { civitaiArticlesRouter },
-      { notifyWorkspaceDataChanged },
-      { restoreScheduledBackupsFromSettings },
-      viteInstance,
-    ] = await Promise.all([
-      import('./src/server/db.ts'),
-      import('./src/server/services/authService.ts'),
-      import('./src/server/middleware/authMiddleware.ts'),
-      import('./src/server/routes/authRoutes.ts'),
-      import('./src/server/routes/imagesRoutes.ts'),
-      import('./src/server/routes/charactersRoutes.ts'),
-      import('./src/server/routes/modelsAndWorkflowsRoutes.ts'),
-      import('./src/server/routes/systemRoutes.ts'),
-      import('./src/server/routes/generationRoutes.ts'),
-      import('./src/server/routes/presetsRoutes.ts'),
-      import('./src/server/routes/civitaiModelsRoutes.ts'),
-      import('./src/server/routes/civitaiArticlesRoutes.ts'),
-      import('./src/server/services/comfyuiLiveMonitor.ts'),
-      import('./src/server/services/backupService.ts'),
-      process.env.NODE_ENV !== 'production'
-        ? import('vite').then(({ createServer: createViteServer }) =>
-            createViteServer({
-              server: {
-                middlewareMode: true,
-                ...(disableHmr ? { hmr: false, ws: false, watch: null } : {}),
-              },
-              appType: 'spa',
-            })
-          )
-        : Promise.resolve(null),
-    ]);
+  let frontendReadyPromise: Promise<void> | null = null;
+  let apiReadyPromise: Promise<void> | null = null;
 
-    runMigrations();
-    syncEnvAdminBootstrap();
-    restoreScheduledBackupsFromSettings();
-
-    // Read-only POST endpoints that must not bump workspaceVersion (e.g. gallery queries, auth)
-    const readOnlyApiPostPaths = new Set([
-      '/auth/login',
-      '/auth/setup',
-      '/auth/logout',
-      '/auth/change-password',
-      '/auth/logout-all',
-      '/images/query',
-      '/images/export-zip',
-      '/comfyui/test',
-      '/reproduce/validate',
-      '/help/ask',
-      '/characters/match-face',
-      '/models/resolve-url',
-      '/generation/lmstudio/chat',
-      '/generation/lmstudio/generate-prompts',
-      '/generation/interrogate-image',
-      '/generation/civitai-image',
-    ]);
-
-    innerApp.use('/api', attachAuthSession);
-    innerApp.use('/api/auth', authRouter);
-    innerApp.use('/api', requireAuth);
-
-    innerApp.use('/api', (req, res, next) => {
-      if (
-        (req.method === 'PUT' ||
-          req.method === 'PATCH' ||
-          req.method === 'DELETE' ||
-          (req.method === 'POST' && !readOnlyApiPostPaths.has(req.path)))
-      ) {
-        res.on('finish', () => {
-          if (res.statusCode >= 200 && res.statusCode < 400) {
-            notifyWorkspaceDataChanged();
-          }
+  const ensureFrontendReady = (): Promise<void> => {
+    if (frontendReadyPromise) return frontendReadyPromise;
+    frontendReadyPromise = (async () => {
+      if (process.env.NODE_ENV !== 'production') {
+        const { createServer: createViteServer } = await import('vite');
+        const viteInstance = await createViteServer({
+          server: {
+            middlewareMode: true,
+            ...(disableHmr ? { hmr: false, ws: false, watch: null } : {}),
+          },
+          appType: 'spa',
+        });
+        viteServer = viteInstance;
+        frontendApp.use(viteInstance.middlewares);
+      } else {
+        const distPath = path.join(process.cwd(), 'dist');
+        frontendApp.use(express.static(distPath));
+        frontendApp.get('*', (_req, res) => {
+          res.sendFile(path.join(distPath, 'index.html'));
         });
       }
-      next();
-    });
+      frontendApp.use(apiErrorHandler);
+    })();
+    return frontendReadyPromise;
+  };
 
-    innerApp.use('/api/images', imagesRouter);
-    innerApp.use('/api/characters', charactersRouter);
-    innerApp.use('/api/generation', generationRouter);
-    innerApp.use('/api/presets', presetsRouter);
-    innerApp.use('/api/civitai/models', civitaiModelsRouter);
-    innerApp.use('/api/civitai/articles', civitaiArticlesRouter);
-    innerApp.use('/api', modelsAndWorkflowsRouter);
-    innerApp.use('/api', systemRouter);
+  const ensureApiReady = (): Promise<void> => {
+    if (apiReadyPromise) return apiReadyPromise;
+    apiReadyPromise = (async () => {
+      const [
+        { runMigrations },
+        { syncEnvAdminBootstrap },
+        { attachAuthSession, requireAuth },
+        { authRouter },
+        { imagesRouter },
+        { charactersRouter },
+        { modelsAndWorkflowsRouter },
+        { systemRouter },
+        { generationRouter },
+        { presetsRouter },
+        { civitaiModelsRouter },
+        { civitaiArticlesRouter },
+        { notifyWorkspaceDataChanged },
+        { restoreScheduledBackupsFromSettings },
+      ] = await Promise.all([
+        import('./src/server/db.ts'),
+        import('./src/server/services/authService.ts'),
+        import('./src/server/middleware/authMiddleware.ts'),
+        import('./src/server/routes/authRoutes.ts'),
+        import('./src/server/routes/imagesRoutes.ts'),
+        import('./src/server/routes/charactersRoutes.ts'),
+        import('./src/server/routes/modelsAndWorkflowsRoutes.ts'),
+        import('./src/server/routes/systemRoutes.ts'),
+        import('./src/server/routes/generationRoutes.ts'),
+        import('./src/server/routes/presetsRoutes.ts'),
+        import('./src/server/routes/civitaiModelsRoutes.ts'),
+        import('./src/server/routes/civitaiArticlesRoutes.ts'),
+        import('./src/server/services/comfyuiLiveMonitor.ts'),
+        import('./src/server/services/backupService.ts'),
+      ]);
 
-    if (viteInstance) {
-      viteServer = viteInstance;
-      innerApp.use(viteInstance.middlewares);
-    } else {
-      const distPath = path.join(process.cwd(), 'dist');
-      innerApp.use(express.static(distPath));
-      innerApp.get('*', (_req, res) => {
-        res.sendFile(path.join(distPath, 'index.html'));
+      runMigrations();
+      syncEnvAdminBootstrap();
+      restoreScheduledBackupsFromSettings();
+
+      // Read-only POST endpoints that must not bump workspaceVersion (e.g. gallery queries, auth)
+      const readOnlyApiPostPaths = new Set([
+        '/auth/login',
+        '/auth/setup',
+        '/auth/logout',
+        '/auth/change-password',
+        '/auth/logout-all',
+        '/images/query',
+        '/images/export-zip',
+        '/comfyui/test',
+        '/reproduce/validate',
+        '/help/ask',
+        '/characters/match-face',
+        '/models/resolve-url',
+        '/generation/lmstudio/chat',
+        '/generation/lmstudio/generate-prompts',
+        '/generation/interrogate-image',
+        '/generation/civitai-image',
+      ]);
+
+      apiApp.use('/api', attachAuthSession);
+      apiApp.use('/api/auth', authRouter);
+      apiApp.use('/api', requireAuth);
+
+      apiApp.use('/api', (req, res, next) => {
+        if (
+          req.method === 'PUT' ||
+          req.method === 'PATCH' ||
+          req.method === 'DELETE' ||
+          (req.method === 'POST' && !readOnlyApiPostPaths.has(req.path))
+        ) {
+          res.on('finish', () => {
+            if (res.statusCode >= 200 && res.statusCode < 400) {
+              notifyWorkspaceDataChanged();
+            }
+          });
+        }
+        next();
       });
-    }
 
-    // Final error middleware prevents Express from leaking raw HTML stack traces
-    innerApp.use(apiErrorHandler);
-  })();
+      apiApp.use('/api/images', imagesRouter);
+      apiApp.use('/api/characters', charactersRouter);
+      apiApp.use('/api/generation', generationRouter);
+      apiApp.use('/api/presets', presetsRouter);
+      apiApp.use('/api/civitai/models', civitaiModelsRouter);
+      apiApp.use('/api/civitai/articles', civitaiArticlesRouter);
+      apiApp.use('/api', modelsAndWorkflowsRouter);
+      apiApp.use('/api', systemRouter);
 
-  // Queue incoming HTTP requests cleanly until routes and Vite middlewares finish mounting
+      // Final error middleware prevents Express from leaking raw HTML stack traces
+      apiApp.use(apiErrorHandler);
+    })();
+    return apiReadyPromise;
+  };
+
+  // Decouple /api/* from frontend SPA/Vite startup so neither blocks the other during cold boot
   outerApp.use(async (req, res, next) => {
     try {
-      await readyPromise;
-      innerApp(req, res, next);
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        await ensureApiReady();
+        apiApp(req, res, next);
+      } else {
+        await ensureFrontendReady();
+        frontendApp(req, res, next);
+      }
     } catch (err) {
       next(err);
     }
   });
   outerApp.use(apiErrorHandler);
 
+  // Bind the HTTP socket immediately before loading heavy route/Vite modules
   const httpServer = outerApp.listen(appConfig.port, '0.0.0.0', () => {
     logger.info('Server', `Couchy listening on http://0.0.0.0:${appConfig.port}`);
     logger.info('Server', `Watching ComfyUI Output Directory: ${appConfig.comfyuiOutputDir}`);
@@ -154,72 +172,76 @@ async function startServer() {
     logger.info('Server', `Local Models Directory: ${appConfig.localModelsDir}`);
     logger.info('Server', `Rotating Log File: ${logger.logFilePath}`);
 
-    // Start background watchers and directory reconciliation only after core init completes
-    readyPromise
-      .then(async () => {
-        try {
-          const [
-            {
-              backfillMissingImagePrompts,
-              runBackgroundThumbnailMigration,
-              runDirectoryScan,
-              startFilesystemWatcher,
-            },
-            { syncModelInventory },
-            { startModelFilesystemWatcher },
-            { ensureComfyUiWsMonitor },
-            { getTaggerSettings, isTaggerModelDownloaded, startVisualTaggerQueue },
-            { startDownloadScheduler },
-            { scanAndCleanCopiedDownloads, startModelCleanupScheduler },
-            { startLoraHeadshotWatcher },
-            {
-              startCivitaiActivityScheduler,
-            },
-          ] = await Promise.all([
-            import('./src/server/services/scannerService.ts'),
-            import('./src/server/services/modelInventoryService.ts'),
-            import('./src/server/services/modelWatcherService.ts'),
-            import('./src/server/services/comfyuiLiveMonitor.ts'),
-            import('./src/server/services/visualTaggerService.ts'),
-            import('./src/server/services/downloadSchedulerService.ts'),
-            import('./src/server/services/modelCleanupService.ts'),
-            import('./src/server/services/characterDownloadAutomationService.ts'),
-            import('./src/server/services/civitai/civitaiActivitySyncService.ts'),
-          ]);
+    // Yield one event-loop turn so port probes succeed immediately, then warm up frontend & API
+    setImmediate(() => {
+      const frontendBoot = ensureFrontendReady();
+      const apiBoot = ensureApiReady();
 
-          backfillMissingImagePrompts(false);
-          startFilesystemWatcher();
-          startModelFilesystemWatcher();
-          ensureComfyUiWsMonitor();
-          startDownloadScheduler();
-          startLoraHeadshotWatcher();
-          startModelCleanupScheduler();
-          startCivitaiActivityScheduler();
-
-          await runBackgroundThumbnailMigration();
-          await syncModelInventory();
-          await scanAndCleanCopiedDownloads().catch(() => {});
-          await runDirectoryScan('incremental');
-          if (getTaggerSettings().enabled && isTaggerModelDownloaded()) {
-            startVisualTaggerQueue().catch(() => {});
-          }
-
-          reconcileTimer = setInterval(() => {
-            runDirectoryScan('reconcile').catch(() => {});
-            syncModelInventory().catch(() => {});
-          }, 5 * 60 * 1000);
-        } catch (err) {
-          logger.error('Server', 'Background startup scan error', err);
-        }
-      })
-      .catch(() => {
-        // Core init errors are handled by the top-level readyPromise error handler below
+      Promise.all([frontendBoot, apiBoot]).catch((err) => {
+        logger.error('Server', 'Core initialization failed', err);
+        httpServer.close(() => process.exit(1));
       });
-  });
 
-  readyPromise.catch((err) => {
-    logger.error('Server', 'Core initialization failed', err);
-    httpServer.close(() => process.exit(1));
+      // Start background watchers and directory reconciliation only after API/DB init completes
+      apiBoot
+        .then(async () => {
+          try {
+            const [
+              {
+                backfillMissingImagePrompts,
+                runBackgroundThumbnailMigration,
+                runDirectoryScan,
+                startFilesystemWatcher,
+              },
+              { syncModelInventory },
+              { startModelFilesystemWatcher },
+              { ensureComfyUiWsMonitor },
+              { getTaggerSettings, isTaggerModelDownloaded, startVisualTaggerQueue },
+              { startDownloadScheduler },
+              { scanAndCleanCopiedDownloads, startModelCleanupScheduler },
+              { startLoraHeadshotWatcher },
+              { startCivitaiActivityScheduler },
+            ] = await Promise.all([
+              import('./src/server/services/scannerService.ts'),
+              import('./src/server/services/modelInventoryService.ts'),
+              import('./src/server/services/modelWatcherService.ts'),
+              import('./src/server/services/comfyuiLiveMonitor.ts'),
+              import('./src/server/services/visualTaggerService.ts'),
+              import('./src/server/services/downloadSchedulerService.ts'),
+              import('./src/server/services/modelCleanupService.ts'),
+              import('./src/server/services/characterDownloadAutomationService.ts'),
+              import('./src/server/services/civitai/civitaiActivitySyncService.ts'),
+            ]);
+
+            backfillMissingImagePrompts(false);
+            startFilesystemWatcher();
+            startModelFilesystemWatcher();
+            ensureComfyUiWsMonitor();
+            startDownloadScheduler();
+            startLoraHeadshotWatcher();
+            startModelCleanupScheduler();
+            startCivitaiActivityScheduler();
+
+            await runBackgroundThumbnailMigration();
+            await syncModelInventory();
+            await scanAndCleanCopiedDownloads().catch(() => {});
+            await runDirectoryScan('incremental');
+            if (getTaggerSettings().enabled && isTaggerModelDownloaded()) {
+              startVisualTaggerQueue().catch(() => {});
+            }
+
+            reconcileTimer = setInterval(() => {
+              runDirectoryScan('reconcile').catch(() => {});
+              syncModelInventory().catch(() => {});
+            }, 5 * 60 * 1000);
+          } catch (err) {
+            logger.error('Server', 'Background startup scan error', err);
+          }
+        })
+        .catch(() => {
+          // Core init errors are handled by the top-level Promise.all error handler above
+        });
+    });
   });
 
   httpServer.on('error', (err) => {

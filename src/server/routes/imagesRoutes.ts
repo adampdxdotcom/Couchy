@@ -1,13 +1,8 @@
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
-import * as archiverPkg from 'archiver';
+import type * as archiverPkg from 'archiver';
 import { db } from '../db.ts';
-
-const createZipArchive = ((archiverPkg as any).default || archiverPkg) as (
-  format: 'zip',
-  options?: archiverPkg.ArchiverOptions
-) => archiverPkg.Archiver;
 import { appConfig } from '../config.ts';
 import {
   hydrateImageRecords,
@@ -469,6 +464,11 @@ imagesRouter.post('/export-zip', async (req, res) => {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${zipFilename}"`);
 
+    const archiverMod = await import('archiver');
+    const createZipArchive = ((archiverMod as any).default || archiverMod) as (
+      format: 'zip',
+      options?: archiverPkg.ArchiverOptions
+    ) => archiverPkg.Archiver;
     const archive = createZipArchive('zip', { zlib: { level: 5 } });
     archive.on('error', (err: Error) => {
       if (!res.headersSent) {

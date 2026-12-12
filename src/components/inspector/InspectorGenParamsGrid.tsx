@@ -77,10 +77,13 @@ export const InspectorGenParamsGrid: React.FC<InspectorGenParamsGridProps> = ({
   models = [],
 }) => {
   const checkpointOptions = useMemo(() => {
-    const installed = models.filter(
-      (m) => (m.modelType === 'checkpoint' || m.modelType === 'diffusion') && m.isInstalled
+    const installedVisible = models.filter(
+      (m) =>
+        (m.modelType === 'checkpoint' || m.modelType === 'diffusion') &&
+        m.isInstalled &&
+        !m.isHidden
     );
-    const list: Array<{ value: string; label: string }> = installed.map((m) => ({
+    const list: Array<{ value: string; label: string }> = installedVisible.map((m) => ({
       value: m.filename,
       label: getCleanModelLabel(m.name || m.filename),
     }));
@@ -89,9 +92,18 @@ export const InspectorGenParamsGrid: React.FC<InspectorGenParamsGridProps> = ({
       current &&
       !list.some((opt) => normalizeLoraKey(opt.value) === normalizeLoraKey(current))
     ) {
+      const normalizedCurrent = normalizeLoraKey(current);
+      const hiddenMatch = models.find(
+        (m) =>
+          (m.modelType === 'checkpoint' || m.modelType === 'diffusion') &&
+          m.isHidden &&
+          normalizeLoraKey(m.filename) === normalizedCurrent
+      );
       list.unshift({
         value: current,
-        label: getCleanModelLabel(current),
+        label: hiddenMatch
+          ? `${getCleanModelLabel(hiddenMatch.name || hiddenMatch.filename)} (hidden)`
+          : getCleanModelLabel(current),
       });
     }
     return list;

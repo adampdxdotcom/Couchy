@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import sharp from 'sharp';
-import * as ort from 'onnxruntime-node';
+import type * as OrtModule from 'onnxruntime-node';
 import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
 import { resolveCharacterPortraitId } from './characterService.ts';
@@ -32,9 +32,18 @@ const MODEL_DOWNLOAD_MIRRORS: Record<'det_10g.onnx' | 'w600k_r50.onnx', string[]
   ],
 };
 
-let detSession: ort.InferenceSession | null = null;
-let recSession: ort.InferenceSession | null = null;
+let ortModulePromise: Promise<typeof OrtModule> | null = null;
+let detSession: OrtModule.InferenceSession | null = null;
+let recSession: OrtModule.InferenceSession | null = null;
 let ensureModelsPromise: Promise<void> | null = null;
+
+/** Lazily loads onnxruntime-node only when face recognition actually runs. */
+function getOrt(): Promise<typeof OrtModule> {
+  if (!ortModulePromise) {
+    ortModulePromise = import('onnxruntime-node');
+  }
+  return ortModulePromise;
+}
 
 function getFaceModelDir(): string {
   const dir = path.join(appConfig.localModelsDir, 'insightface-buffalo-l');
@@ -116,15 +125,18 @@ export async function ensureFaceModelsReady(): Promise<void> {
         await downloadFileAtomic(MODEL_DOWNLOAD_MIRRORS['w600k_r50.onnx'], getRecModelPath());
       }
 
-      if (!detSession) {
-        detSession = await ort.InferenceSession.create(getDetModelPath(), {
-          executionProviders: ['cpu'],
-        });
-      }
-      if (!recSession) {
-        recSession = await ort.InferenceSession.create(getRecModelPath(), {
-          executionProviders: ['cpu'],
-        });
+      if (!detSession || !recSession) {
+        const ort = await getOrt();
+        if (!detSession) {
+          detSession = await ort.InferenceSession.create(getDetModelPath(), {
+            executionProviders: ['cpu'],
+          });
+        }
+        if (!recSession) {
+          recSession = await ort.InferenceSession.create(getRecModelPath(), {
+            executionProviders: ['cpu'],
+          });
+        }
       }
     } finally {
       ensureModelsPromise = null;
@@ -139,7 +151,7 @@ export async function ensureFaceModelsReady(): Promise<void> {
  * (matching row count per stride and column count 1=score, 4=bbox, 10=kps).
  */
 function decodeScrfdOutputs(
-  outputs: ort.InferenceSession.OnnxValueMapType,
+  outputs: OrtModule.InferenceSession.OnnxValueMapType,
   scale: number,
   imgW: number,
   imgH: number,
@@ -259,6 +271,7 @@ export async function extractFaceEmbeddings(
     detTensorData[detPixels * 2 + i] = (detRgb[p + 2] - 127.5) / 128.0;
   }
 
+  const ort = await getOrt();
   const detOutputs = await detSession.run({
     [detSession.inputNames[0]]: new ort.Tensor('float32', detTensorData, [
       1,

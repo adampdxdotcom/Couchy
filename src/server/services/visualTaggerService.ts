@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import sharp from 'sharp';
-import * as ort from 'onnxruntime-node';
+import type * as OrtModule from 'onnxruntime-node';
 import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
 import { resolveImageDiskPath } from './scannerService.ts';
@@ -39,9 +39,18 @@ let isPaused = false;
 let lastError: string | null = null;
 let activeProvider = 'cpu';
 
-let ortSession: ort.InferenceSession | null = null;
+let ortModulePromise: Promise<typeof OrtModule> | null = null;
+let ortSession: OrtModule.InferenceSession | null = null;
 let loadedSessionDevice: 'cpu' | 'gpu' | null = null;
 let tagDefinitions: TagDefinition[] | null = null;
+
+/** Lazily loads onnxruntime-node only when WD14 tagging inference actually runs. */
+function getOrt(): Promise<typeof OrtModule> {
+  if (!ortModulePromise) {
+    ortModulePromise = import('onnxruntime-node');
+  }
+  return ortModulePromise;
+}
 
 /**
  * Resolves the directory inside data/local_models where the WD14 ONNX files live.
@@ -205,11 +214,12 @@ function loadTagDefinitions(): TagDefinition[] {
  * Initializes or returns the cached ONNX Runtime session.
  * Attempts CUDA execution provider first when device === 'gpu', falling back cleanly to CPU.
  */
-async function getOrCreateSession(device: 'cpu' | 'gpu'): Promise<ort.InferenceSession> {
+async function getOrCreateSession(device: 'cpu' | 'gpu'): Promise<OrtModule.InferenceSession> {
   if (ortSession && loadedSessionDevice === device) {
     return ortSession;
   }
 
+  const ort = await getOrt();
   const modelPath = getModelOnnxPath();
   if (device === 'gpu') {
     try {
@@ -235,7 +245,7 @@ async function getOrCreateSession(device: 'cpu' | 'gpu'): Promise<ort.InferenceS
 /**
  * Preprocesses an image file path or Buffer into a [1, 448, 448, 3] Float32 BGR tensor expected by WD14 v3.
  */
-async function preprocessImageToTensor(imageInput: string | Buffer): Promise<ort.Tensor> {
+async function preprocessImageToTensor(imageInput: string | Buffer): Promise<OrtModule.Tensor> {
   const { data } = await sharp(imageInput)
     .flatten({ background: { r: 255, g: 255, b: 255 } })
     .resize(INPUT_SIZE, INPUT_SIZE, {
@@ -260,6 +270,7 @@ async function preprocessImageToTensor(imageInput: string | Buffer): Promise<ort
     floatData[offset + 2] = r;
   }
 
+  const ort = await getOrt();
   return new ort.Tensor('float32', floatData, [1, INPUT_SIZE, INPUT_SIZE, 3]);
 }
 
