@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
@@ -17,6 +17,8 @@ import {
   buildMonthGrid,
   buildRescheduledIsoForDay,
   extractScheduledReleasesByDay,
+  toLocalDayKey,
+  type CivitaiScheduleFocusTarget,
   type ScheduledReleaseEntry,
 } from './civitaiScheduleCalendarUtils.ts';
 import { CivitaiScheduleLegend } from './CivitaiScheduleDayTooltip.tsx';
@@ -34,6 +36,7 @@ interface CivitaiFullScheduleTabProps {
   drafts: CivitaiDraftModelItem[];
   scheduledImages: CivitaiScheduledImagePostItem[];
   isLoading: boolean;
+  focusTarget?: CivitaiScheduleFocusTarget | null;
   onRefreshDrafts: () => Promise<void> | void;
   onEditModel: (modelId: number, versionId?: number | null) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
@@ -47,6 +50,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   drafts,
   scheduledImages,
   isLoading,
+  focusTarget = null,
   onRefreshDrafts,
   onEditModel,
   onPushToast,
@@ -62,6 +66,25 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dropTargetDayKey, setDropTargetDayKey] = useState<string | null>(null);
+
+  // Jump to the target post's month, focus its day cell, and expand the inspector when navigated from Metadata Inspector
+  useEffect(() => {
+    if (!focusTarget || focusTarget.token <= 0) return;
+    setActionError(null);
+    setFilterMode((prev) => (prev === 'model' ? 'all' : prev));
+    if (focusTarget.scheduledAt) {
+      const targetDate = new Date(focusTarget.scheduledAt);
+      if (!Number.isNaN(targetDate.getTime())) {
+        setViewYear(targetDate.getFullYear());
+        setViewMonth(targetDate.getMonth());
+        setFocusedDayKey(toLocalDayKey(targetDate));
+      }
+    }
+    if (focusTarget.postId) {
+      setSelectedKey(`post-${focusTarget.postId}`);
+    }
+    setIsInspectorOpen(true);
+  }, [focusTarget?.token]);
 
   const allScheduledByDay = useMemo(
     () => extractScheduledReleasesByDay(drafts, null, scheduledImages),

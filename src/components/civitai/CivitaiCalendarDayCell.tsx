@@ -62,8 +62,21 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
     colIndex <= 1 ? 'left-0' : colIndex >= 5 ? 'right-0' : 'left-1/2 -translate-x-1/2';
   const popoverVert = rowIndex >= 3 ? 'bottom-full pb-1' : 'top-full pt-1';
 
+  const focusedHighlightClass =
+    isFocusedDay && !isDropTarget
+      ? category === 'both'
+        ? 'ring-2 ring-emerald-400/85 border-emerald-400 bg-emerald-500/10'
+        : category === 'image'
+        ? 'ring-2 ring-sky-400/85 border-sky-400 bg-sky-500/10'
+        : category === 'model'
+        ? 'ring-2 ring-amber-400/85 border-amber-400 bg-amber-500/10'
+        : 'ring-2 ring-indigo-400/75 border-indigo-400/60'
+      : '';
+
   const borderToneClass = isDropTarget
     ? 'border-indigo-400 bg-indigo-500/10 ring-1 ring-inset ring-indigo-400/70'
+    : focusedHighlightClass
+    ? focusedHighlightClass
     : category === 'both'
     ? 'border-emerald-500/40 bg-zinc-950/90'
     : category === 'image'
@@ -172,9 +185,7 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
           onDropOnDay(cell.dayKey, droppedKey);
         }
       }}
-      className={`relative min-h-[112px] rounded-lg border p-1.5 flex flex-col gap-1 transition-colors cursor-pointer hover:border-zinc-600/80 ${borderToneClass} ${
-        isFocusedDay && !isDropTarget ? 'ring-1 ring-inset ring-indigo-400/70' : ''
-      }`}
+      className={`relative min-h-[112px] rounded-lg border p-1.5 flex flex-col gap-1 transition-colors cursor-pointer hover:border-zinc-600/80 ${borderToneClass}`}
     >
       {/* Day number header */}
       <div className="flex items-center justify-between gap-1 px-0.5">

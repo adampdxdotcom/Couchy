@@ -16,6 +16,7 @@ import { TopNavHeader, type WorkspaceTab } from './components/TopNavHeader.tsx';
 import { GalleryFilterBar, type GalleryViewLayout } from './components/GalleryFilterBar.tsx';
 import { GalleryGridView } from './components/GalleryGridView.tsx';
 import type { SystemSubTab } from './components/SystemAndBackupView.tsx';
+import type { CivitaiScheduleFocusTarget } from './components/civitai/civitaiScheduleCalendarUtils.ts';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
 import { AuthGateScreen } from './components/auth/AuthGateScreen.tsx';
 import { useAppToasts } from './hooks/useAppToasts.ts';
@@ -114,6 +115,8 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
   useEffect(() => scheduleIdlePrefetch(loadImageInspectorDrawer, 1500), []);
 
   const [civitaiUploadFocusToken, setCivitaiUploadFocusToken] = useState(0);
+  const [civitaiScheduleFocus, setCivitaiScheduleFocus] =
+    useState<CivitaiScheduleFocusTarget | null>(null);
   const handleClearQuickGenPrefill = useCallback(() => {
     setQuickGenPrefill(null);
   }, []);
@@ -628,6 +631,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
                 onClearUploadJob={civitaiUpload.clearUploadJob}
                 onPushToast={toasts.pushToast}
                 focusUploadToken={civitaiUploadFocusToken}
+                scheduleFocusTarget={civitaiScheduleFocus}
               />
             )}
 
@@ -737,6 +741,19 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
           visualTaggerEnabled={Boolean(workspace.healthData?.visualTagger?.enabled)}
           civitaiActivityNotificationsEnabled={
             workspace.healthData?.config?.civitaiActivityNotificationsEnabled !== false
+          }
+          onOpenCivitaiSchedule={
+            hasCivitaiKey
+              ? (target) => {
+                  openInspectedImage(null);
+                  setCivitaiScheduleFocus((prev) => ({
+                    postId: target.postId ?? null,
+                    scheduledAt: target.scheduledAt ?? null,
+                    token: (prev?.token ?? 0) + 1,
+                  }));
+                  setActiveTab('civitai');
+                }
+              : undefined
           }
             onFilterByVisualKeyword={(keyword) => {
               workspace.setFilters({

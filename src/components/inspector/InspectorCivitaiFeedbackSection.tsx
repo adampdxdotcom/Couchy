@@ -38,6 +38,7 @@ interface InspectorCivitaiFeedbackSectionProps {
   onPostStatusUpdated?: () => void;
   onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigateToImage?: (imageId: number) => void;
+  onOpenReleaseSchedule?: (target: { postId?: number | null; scheduledAt?: string | null }) => void;
 }
 
 function formatCommentDate(raw: string | null): string {
@@ -72,6 +73,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   onPostStatusUpdated,
   onPushToast,
   onNavigateToImage,
+  onOpenReleaseSchedule,
 }) => {
   // Comments start collapsed by default and reset whenever switching images
   const [isCommentsExpanded, setIsCommentsExpanded] = useState(false);
@@ -213,6 +215,11 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
               errorMsg={publishError}
               onPublishNow={() => handlePublishAction('publish')}
               onSchedule={(iso) => handlePublishAction('schedule', iso)}
+              onOpenSchedule={
+                status === 'scheduled' && onOpenReleaseSchedule
+                  ? () => onOpenReleaseSchedule({ postId: primaryPostId, scheduledAt })
+                  : undefined
+              }
             />
           )}
         </div>

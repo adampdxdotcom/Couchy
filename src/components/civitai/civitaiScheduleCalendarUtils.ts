@@ -6,6 +6,12 @@ import type {
 export type ScheduledReleaseKind = 'model' | 'image';
 export type ScheduledDayCategory = 'none' | 'model' | 'image' | 'both';
 
+export interface CivitaiScheduleFocusTarget {
+  postId?: number | null;
+  scheduledAt?: string | null;
+  token: number;
+}
+
 export interface ScheduledReleaseEntry {
   key: string;
   kind: ScheduledReleaseKind;

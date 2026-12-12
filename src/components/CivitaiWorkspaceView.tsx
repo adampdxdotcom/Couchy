@@ -11,6 +11,7 @@ import type {
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { invalidateCivitaiScheduleCache } from './civitai/useCivitaiScheduleData.ts';
+import type { CivitaiScheduleFocusTarget } from './civitai/civitaiScheduleCalendarUtils.ts';
 
 const CivitaiModelUploaderSection = lazyNamed(
   () => import('./civitai/CivitaiModelUploaderSection.tsx'),
@@ -85,11 +86,12 @@ interface CivitaiWorkspaceViewProps {
   onClearUploadJob?: () => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
   focusUploadToken?: number;
+  scheduleFocusTarget?: CivitaiScheduleFocusTarget | null;
 }
 
 /**
  * Top-level Civitai workspace tab laid out as a narrow sticky left creator profile rail
- * paired with a right tabbed workspace (Model Upload, Model Stats, Articles).
+ * paired with a right tabbed workspace (Model Upload, Schedule, Model Stats, Growth, Articles).
  */
 export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   characters,
@@ -101,13 +103,18 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   onClearUploadJob,
   onPushToast,
   focusUploadToken = 0,
+  scheduleFocusTarget = null,
 }) => {
-  const [activeTab, setActiveTab] = useState<CivitaiWorkspaceSubTab>(() =>
-    focusUploadToken > 0 ? 'upload' : readInitialTab()
-  );
+  const initialTab: CivitaiWorkspaceSubTab =
+    scheduleFocusTarget && scheduleFocusTarget.token > 0
+      ? 'schedule'
+      : focusUploadToken > 0
+      ? 'upload'
+      : readInitialTab();
+  const [activeTab, setActiveTab] = useState<CivitaiWorkspaceSubTab>(initialTab);
   // Mount each sub-tab only when first visited, then keep it mounted so drafts/forms persist
   const [visitedTabs, setVisitedTabs] = useState<Set<CivitaiWorkspaceSubTab>>(
-    () => new Set([focusUploadToken > 0 ? 'upload' : readInitialTab()])
+    () => new Set([initialTab])
   );
   const [profile, setProfile] = useState<CivitaiUserProfileResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -183,6 +190,14 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
       setIsLoadingDrafts(false);
     }
   }, []);
+
+  // Jump directly to Schedule tab and refresh scheduled items when launched from the Metadata Inspector
+  useEffect(() => {
+    if (scheduleFocusTarget && scheduleFocusTarget.token > 0) {
+      selectTab('schedule');
+      void loadDrafts();
+    }
+  }, [scheduleFocusTarget?.token, selectTab, loadDrafts]);
 
   const loadProfile = useCallback(async (forceRefresh = false, options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
@@ -315,6 +330,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   drafts={scheduledDrafts}
                   scheduledImages={scheduledImages}
                   isLoading={isLoadingDrafts}
+                  focusTarget={scheduleFocusTarget}
                   onRefreshDrafts={loadDrafts}
                   onEditModel={handleEditModelFromSchedule}
                   onPushToast={onPushToast}

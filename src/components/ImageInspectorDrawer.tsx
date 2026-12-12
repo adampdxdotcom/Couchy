@@ -72,6 +72,7 @@ interface ImageInspectorDrawerProps {
   civitaiActivityNotificationsEnabled?: boolean;
   onFilterByVisualKeyword?: (keyword: string) => void;
   onCancelGhost?: (ghost: QueuedGhostCardItem) => Promise<void> | void;
+  onOpenCivitaiSchedule?: (target: { postId?: number | null; scheduledAt?: string | null }) => void;
 }
 
 /**
@@ -108,6 +109,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
   civitaiActivityNotificationsEnabled = true,
   onFilterByVisualKeyword,
   onCancelGhost,
+  onOpenCivitaiSchedule,
 }) => {
   const {
     isFullScreen,
@@ -370,6 +372,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                         onNavigateToImage?.(targetId);
                       }
                     }}
+                    onOpenReleaseSchedule={onOpenCivitaiSchedule}
                   />
                 )}
 

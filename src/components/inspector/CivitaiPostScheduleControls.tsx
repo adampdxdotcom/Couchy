@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, FileEdit, Loader2, Send } from 'lucide-react';
+import { CalendarClock, CalendarDays, FileEdit, Loader2, Send } from 'lucide-react';
 import type { CivitaiPostPublishMode } from '../../shared/apiTypes.ts';
 import { CivitaiScheduleCalendarPicker } from '../civitai/CivitaiScheduleCalendarPicker.tsx';
 import {
@@ -178,6 +178,7 @@ interface CivitaiExistingPostPublishBarProps {
   errorMsg?: string | null;
   onPublishNow: () => Promise<void> | void;
   onSchedule: (scheduledAtIso: string) => Promise<void> | void;
+  onOpenSchedule?: () => void;
 }
 
 /**
@@ -192,6 +193,7 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
   errorMsg,
   onPublishNow,
   onSchedule,
+  onOpenSchedule,
 }) => {
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
   const [localInput, setLocalInput] = useState(() => isoToLocalScheduleInput(scheduledAt));
@@ -252,6 +254,19 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
           <CalendarClock className="w-3 h-3" />
           <span>{status === 'scheduled' ? 'Reschedule' : 'Schedule'}</span>
         </button>
+
+        {status === 'scheduled' && onOpenSchedule && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onOpenSchedule}
+            title="View this post on the Civitai Release Schedule calendar"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 hover:border-sky-500/50 text-zinc-300 hover:text-sky-200 text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+          >
+            <CalendarDays className="w-3 h-3" />
+            <span>Release Schedule</span>
+          </button>
+        )}
       </div>
 
       {showSchedulePicker && (
