@@ -2,7 +2,7 @@ import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { logger } from '../../logger.ts';
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
-import { mapDraftRowToRecord } from './civitaiActivitySyncService.ts';
+import { mapDraftRowToRecord } from './civitaiDraftStatsMapper.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,

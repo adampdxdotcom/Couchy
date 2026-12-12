@@ -1,7 +1,7 @@
 import { db } from '../../db.ts';
 import { getTaggerSettings } from '../visualTaggerService.ts';
 import { enrichSingleImageWithSeries } from '../seriesService.ts';
-import { summarizeCivitaiDraftRows } from '../civitai/civitaiActivitySyncService.ts';
+import { summarizeCivitaiDraftRows } from '../civitai/civitaiDraftStatsMapper.ts';
 import type { ImageRecord, VisualTagItem } from '../../../shared/types.ts';
 
 interface ModelLookupRow {

@@ -2,7 +2,7 @@ import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { resolveImageDiskPath } from '../scannerService.ts';
 import { getBoolSetting } from '../settingsService.ts';
-import { mapDraftRowToRecord } from './civitaiActivitySyncService.ts';
+import { mapDraftRowToRecord } from './civitaiDraftStatsMapper.ts';
 import { enrichCommentsWithLocalImages } from './civitaiCommentsService.ts';
 import {
   classifyPromptGraphMetadata,

@@ -2,7 +2,7 @@ import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { resolveImageDiskPath } from '../scannerService.ts';
 import { probeCivitaiWebDomain } from './civitaiHttpAndParse.ts';
-import { mapDraftRowToRecord } from './civitaiActivitySyncService.ts';
+import { mapDraftRowToRecord } from './civitaiDraftStatsMapper.ts';
 import { evaluateCivitaiShareEligibility } from './civitaiShareEligibility.ts';
 import { CIVITAI_MAX_POST_IMAGES } from './civitaiShareStackEligibility.ts';
 import { prepareCivitaiImagePayload } from './civitaiImagePayload.ts';
