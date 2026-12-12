@@ -259,7 +259,7 @@ describe('civitaiScheduleCalendarUtils', () => {
     assert.equal(results.length, 1);
     assert.equal(results[0].civitaiPostId, 9001);
     assert.equal(results[0].imageCount, 2);
-    assert.equal(results[0].thumbnailUrl, '/api/images/10/thumb');
+    assert.equal(results[0].thumbnailUrl, '/api/images/10/thumbnail');
     assert.equal(results[0].characterName, 'Violet');
     assert.equal(results[0].title, 'Holiday Set');
     assert.equal(results[0].draftUrl, 'https://civitai.com/posts/9001/edit');

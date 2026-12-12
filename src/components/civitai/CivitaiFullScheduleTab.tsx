@@ -1,5 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  PanelRightClose,
+  PanelRightOpen,
+  RefreshCw,
+} from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
 import type {
@@ -48,6 +55,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   const [viewYear, setViewYear] = useState(() => today.getFullYear());
   const [viewMonth, setViewMonth] = useState(() => today.getMonth());
   const [filterMode, setFilterMode] = useState<ScheduleFilterMode>('all');
+  const [isInspectorOpen, setIsInspectorOpen] = useState<boolean>(false);
+  const [focusedDayKey, setFocusedDayKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -93,6 +102,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   }, [allScheduledByDay, filterMode]);
 
   const selectedEntry = selectedKey ? entryByKey.get(selectedKey) ?? null : null;
+  const focusedDayEntries = focusedDayKey ? filteredByDay.get(focusedDayKey) ?? [] : [];
   const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const monthHeading = useMemo(
     () =>
@@ -117,11 +127,26 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
 
   const handleSelectEntry = (entry: ScheduledReleaseEntry) => {
     setSelectedKey(entry.key);
+    setFocusedDayKey(entry.dayKey);
+    setIsInspectorOpen(true);
     setActionError(null);
     const d = new Date(entry.iso);
     if (!Number.isNaN(d.getTime())) {
       setViewYear(d.getFullYear());
       setViewMonth(d.getMonth());
+    }
+  };
+
+  const handleSelectDay = (dayKey: string) => {
+    const dayEntries = filteredByDay.get(dayKey) ?? [];
+    setFocusedDayKey(dayKey);
+    setIsInspectorOpen(true);
+    setActionError(null);
+    // Auto-open the single scheduled item directly; otherwise show that day's list in the inspector
+    if (dayEntries.length === 1) {
+      setSelectedKey(dayEntries[0].key);
+    } else {
+      setSelectedKey(null);
     }
   };
 
@@ -208,11 +233,14 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
           : `Cannot move "${entry.label}" to a time in the past.`;
       onPushToast?.(msg, 'warning');
       setSelectedKey(entry.key);
+      setFocusedDayKey(entry.dayKey);
+      setIsInspectorOpen(true);
       setActionError(msg);
       return;
     }
 
     setSelectedKey(entry.key);
+    setFocusedDayKey(targetDayKey);
     void handleReschedule(entry, nextIso);
   };
 
@@ -297,11 +325,35 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
+
+          <button
+            type="button"
+            aria-expanded={isInspectorOpen}
+            onClick={() => setIsInspectorOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+              isInspectorOpen
+                ? 'bg-indigo-600/20 border-indigo-500/55 text-indigo-200 hover:border-indigo-400'
+                : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100'
+            }`}
+          >
+            {isInspectorOpen ? (
+              <PanelRightClose className="w-3.5 h-3.5" />
+            ) : (
+              <PanelRightOpen className="w-3.5 h-3.5" />
+            )}
+            <span>Inspector</span>
+          </button>
         </div>
       </div>
 
-      {/* Main split: full month grid + right-hand interactive side panel */}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_316px] gap-4 items-start">
+      {/* Main layout: full-width month grid when collapsed, split with side panel when expanded */}
+      <div
+        className={
+          isInspectorOpen
+            ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_316px] gap-4 items-start'
+            : 'grid grid-cols-1 gap-4 items-start'
+        }
+      >
         <div className="space-y-2 min-w-0">
           <div className="grid grid-cols-7 gap-1.5 text-center">
             {WEEKDAY_HEADERS.map((day) => (
@@ -322,6 +374,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
                 cellIndex={index}
                 entries={filteredByDay.get(cell.dayKey) ?? []}
                 selectedKey={selectedKey}
+                isFocusedDay={isInspectorOpen && focusedDayKey === cell.dayKey}
                 busyKey={busyKey}
                 draggingKey={draggingKey}
                 isDropTarget={
@@ -329,6 +382,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
                   dropTargetDayKey === cell.dayKey &&
                   entryByKey.get(draggingKey!)?.dayKey !== cell.dayKey
                 }
+                onSelectDay={handleSelectDay}
                 onSelectEntry={handleSelectEntry}
                 onDragStartEntry={(entry) => setDraggingKey(entry.key)}
                 onDragEndEntry={() => {
@@ -347,22 +401,28 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
           <CivitaiScheduleLegend />
         </div>
 
-        <CivitaiCalendarSidePanel
-          selectedEntry={selectedEntry}
-          upcomingEntries={upcomingEntries}
-          drafts={drafts}
-          scheduledImages={scheduledImages}
-          isBusy={Boolean(busyKey)}
-          actionError={actionError}
-          onSelectEntry={handleSelectEntry}
-          onCloseSelection={() => {
-            setSelectedKey(null);
-            setActionError(null);
-          }}
-          onReschedule={handleReschedule}
-          onPublishNow={handlePublishNow}
-          onEditModel={onEditModel}
-        />
+        {isInspectorOpen && (
+          <CivitaiCalendarSidePanel
+            selectedEntry={selectedEntry}
+            focusedDayKey={focusedDayKey}
+            focusedDayEntries={focusedDayEntries}
+            upcomingEntries={upcomingEntries}
+            drafts={drafts}
+            scheduledImages={scheduledImages}
+            isBusy={Boolean(busyKey)}
+            actionError={actionError}
+            onSelectEntry={handleSelectEntry}
+            onClearFocusedDay={() => setFocusedDayKey(null)}
+            onCloseSelection={() => {
+              setSelectedKey(null);
+              setActionError(null);
+            }}
+            onCollapse={() => setIsInspectorOpen(false)}
+            onReschedule={handleReschedule}
+            onPublishNow={handlePublishNow}
+            onEditModel={onEditModel}
+          />
+        )}
       </div>
     </section>
   );

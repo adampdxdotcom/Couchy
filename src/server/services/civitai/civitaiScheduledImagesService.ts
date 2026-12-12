@@ -102,7 +102,7 @@ export function listLocalScheduledCivitaiImagePosts(
       scheduledAt: entry.scheduledAt,
       imageId: entry.imageId,
       imageCount: entry.imageIds.size,
-      thumbnailUrl: `/api/images/${entry.imageId}/thumb`,
+      thumbnailUrl: `/api/images/${entry.imageId}/thumbnail`,
       characterName: entry.characterName,
       filename: entry.filename,
       draftUrl: entry.draftUrl,

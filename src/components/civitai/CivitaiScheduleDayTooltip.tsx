@@ -1,8 +1,57 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { Image as ImageIcon } from 'lucide-react';
 import type {
   ScheduledDayCategory,
   ScheduledReleaseEntry,
 } from './civitaiScheduleCalendarUtils.ts';
+
+interface ScheduledImageThumbProps {
+  src?: string | null;
+  alt?: string;
+  className?: string;
+  imgClassName?: string;
+  iconClassName?: string;
+  badgeText?: string | null;
+}
+
+/**
+ * Renders a scheduled image thumbnail with a clean icon fallback if the image cannot load.
+ */
+export const ScheduledImageThumb: React.FC<ScheduledImageThumbProps> = ({
+  src,
+  alt = '',
+  className = 'w-8 h-8 rounded border border-sky-500/40 bg-zinc-950',
+  imgClassName = 'w-full h-full object-cover',
+  iconClassName = 'w-3.5 h-3.5 text-sky-400/80',
+  badgeText = null,
+}) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <span className={`relative inline-flex items-center justify-center overflow-hidden shrink-0 ${className}`}>
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className={imgClassName}
+        />
+      ) : (
+        <ImageIcon className={iconClassName} aria-hidden="true" />
+      )}
+      {badgeText && (
+        <span className="absolute bottom-0 right-0 px-0.5 bg-zinc-950/90 text-[8px] font-mono text-sky-200 leading-tight">
+          {badgeText}
+        </span>
+      )}
+    </span>
+  );
+};
 
 /**
  * Returns shared border, background, and indicator dot styling for a calendar day cell:
@@ -137,20 +186,12 @@ export const CivitaiScheduleDayTooltip: React.FC<CivitaiScheduleDayTooltipProps>
         {entries.slice(0, 4).map((entry) =>
           entry.kind === 'image' ? (
             <div key={entry.key} className="flex items-center gap-2 min-w-0">
-              {entry.thumbnailUrl && (
-                <div className="relative w-9 h-9 rounded-md overflow-hidden border border-sky-500/40 bg-zinc-950 shrink-0">
-                  <img
-                    src={entry.thumbnailUrl}
-                    alt=""
-                    className="w-full h-full object-cover"
-                  />
-                  {entry.imageCount && entry.imageCount > 1 && (
-                    <span className="absolute bottom-0 right-0 px-1 py-0.2 bg-zinc-950/85 text-[9px] font-mono text-sky-200 leading-tight">
-                      +{entry.imageCount - 1}
-                    </span>
-                  )}
-                </div>
-              )}
+              <ScheduledImageThumb
+                src={entry.thumbnailUrl}
+                className="w-9 h-9 rounded-md border border-sky-500/40 bg-zinc-950"
+                iconClassName="w-4 h-4 text-sky-400/80"
+                badgeText={entry.imageCount && entry.imageCount > 1 ? `+${entry.imageCount - 1}` : null}
+              />
               <div className="min-w-0 flex-1">
                 <div className="text-[11px] font-medium text-zinc-100 truncate">{entry.label}</div>
                 <div className="text-[10px] font-mono text-sky-300/90 tabular-nums">

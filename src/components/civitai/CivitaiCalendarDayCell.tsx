@@ -5,6 +5,7 @@ import {
   type CalendarCell,
   type ScheduledReleaseEntry,
 } from './civitaiScheduleCalendarUtils.ts';
+import { ScheduledImageThumb } from './CivitaiScheduleDayTooltip.tsx';
 
 const MAX_VISIBLE_ROWS = 3;
 
@@ -13,9 +14,11 @@ interface CivitaiCalendarDayCellProps {
   cellIndex: number;
   entries: ScheduledReleaseEntry[];
   selectedKey: string | null;
+  isFocusedDay: boolean;
   busyKey: string | null;
   draggingKey: string | null;
   isDropTarget: boolean;
+  onSelectDay: (dayKey: string) => void;
   onSelectEntry: (entry: ScheduledReleaseEntry) => void;
   onDragStartEntry: (entry: ScheduledReleaseEntry) => void;
   onDragEndEntry: () => void;
@@ -34,9 +37,11 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
   cellIndex,
   entries,
   selectedKey,
+  isFocusedDay,
   busyKey,
   draggingKey,
   isDropTarget,
+  onSelectDay,
   onSelectEntry,
   onDragStartEntry,
   onDragEndEntry,
@@ -95,7 +100,8 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
           onDragStartEntry(entry);
         }}
         onDragEnd={onDragEndEntry}
-        onClick={() => {
+        onClick={(e) => {
+          e.stopPropagation();
           onSelectEntry(entry);
           setOverflowOpen(false);
         }}
@@ -106,19 +112,19 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
       >
         {isBusy ? (
           <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
-        ) : isImage && entry.thumbnailUrl ? (
-          <span
-            className={`relative rounded overflow-hidden border border-sky-400/40 bg-zinc-950 shrink-0 ${
+        ) : isImage ? (
+          <ScheduledImageThumb
+            src={entry.thumbnailUrl}
+            className={`rounded border border-sky-400/40 bg-zinc-950 ${
               compact ? 'w-4 h-4' : 'w-7 h-7'
             }`}
-          >
-            <img src={entry.thumbnailUrl} alt="" className="w-full h-full object-cover" />
-            {!compact && entry.imageCount && entry.imageCount > 1 && (
-              <span className="absolute bottom-0 right-0 px-0.5 bg-zinc-950/90 text-[8px] font-mono text-sky-200 leading-tight">
-                +{entry.imageCount - 1}
-              </span>
-            )}
-          </span>
+            iconClassName={compact ? 'w-2.5 h-2.5 text-sky-400/80' : 'w-3.5 h-3.5 text-sky-400/80'}
+            badgeText={
+              !compact && entry.imageCount && entry.imageCount > 1
+                ? `+${entry.imageCount - 1}`
+                : null
+            }
+          />
         ) : (
           <span
             className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
@@ -147,6 +153,7 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
 
   return (
     <div
+      onClick={() => onSelectDay(cell.dayKey)}
       onDragOver={(e) => {
         if (!canDropHere || !draggingKey) return;
         e.preventDefault();
@@ -165,7 +172,9 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
           onDropOnDay(cell.dayKey, droppedKey);
         }
       }}
-      className={`relative min-h-[112px] rounded-lg border p-1.5 flex flex-col gap-1 transition-colors ${borderToneClass}`}
+      className={`relative min-h-[112px] rounded-lg border p-1.5 flex flex-col gap-1 transition-colors cursor-pointer hover:border-zinc-600/80 ${borderToneClass} ${
+        isFocusedDay && !isDropTarget ? 'ring-1 ring-inset ring-indigo-400/70' : ''
+      }`}
     >
       {/* Day number header */}
       <div className="flex items-center justify-between gap-1 px-0.5">
@@ -210,14 +219,20 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
         >
           <button
             type="button"
-            onClick={() => setOverflowOpen((prev) => !prev)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOverflowOpen((prev) => !prev);
+            }}
             className="w-full px-1.5 py-0.5 rounded text-[10px] font-medium text-zinc-300 hover:text-white bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 cursor-pointer text-left transition-colors"
           >
             +{overflowCount} more…
           </button>
 
           {overflowOpen && (
-            <div className={`absolute z-40 ${popoverVert} ${popoverHoriz} w-64`}>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute z-40 ${popoverVert} ${popoverHoriz} w-64`}
+            >
               <div className="rounded-lg border border-zinc-700 bg-zinc-900/98 p-2 shadow-2xl space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
                   <span className="font-medium text-zinc-200">

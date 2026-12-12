@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  PanelRightClose,
   Pencil,
   Send,
   X,
@@ -16,6 +17,7 @@ import type {
 } from '../../shared/civitaiUploadTypes.ts';
 import type { ScheduledReleaseEntry } from './civitaiScheduleCalendarUtils.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
+import { ScheduledImageThumb } from './CivitaiScheduleDayTooltip.tsx';
 import {
   formatDateTimeLabel,
   getDefaultScheduleLocalValue,
@@ -26,16 +28,28 @@ import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiCalendarSidePanelProps {
   selectedEntry: ScheduledReleaseEntry | null;
+  focusedDayKey: string | null;
+  focusedDayEntries: ScheduledReleaseEntry[];
   upcomingEntries: ScheduledReleaseEntry[];
   drafts: CivitaiDraftModelItem[];
   scheduledImages: CivitaiScheduledImagePostItem[];
   isBusy: boolean;
   actionError: string | null;
   onSelectEntry: (entry: ScheduledReleaseEntry) => void;
+  onClearFocusedDay: () => void;
   onCloseSelection: () => void;
+  onCollapse: () => void;
   onReschedule: (entry: ScheduledReleaseEntry, nextIso: string) => Promise<void>;
   onPublishNow: (entry: ScheduledReleaseEntry) => Promise<void>;
   onEditModel?: (modelId: number, versionId?: number | null) => void;
+}
+
+function formatDayKeyHeading(dayKey: string): string {
+  const m = dayKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return dayKey;
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
 const IMAGE_MIN_LEAD_MS = 10 * 60 * 1000;
@@ -47,13 +61,17 @@ const IMAGE_MIN_LEAD_MS = 10 * 60 * 1000;
  */
 export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> = ({
   selectedEntry,
+  focusedDayKey,
+  focusedDayEntries,
   upcomingEntries,
   drafts,
   scheduledImages,
   isBusy,
   actionError,
   onSelectEntry,
+  onClearFocusedDay,
   onCloseSelection,
+  onCollapse,
   onReschedule,
   onPublishNow,
   onEditModel,
@@ -73,63 +91,105 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
     }
   }, [selectedEntry?.key, selectedEntry?.iso]);
 
+  const renderQueueButton = (entry: ScheduledReleaseEntry, showDate: boolean) => {
+    const isImage = entry.kind === 'image';
+    return (
+      <button
+        key={entry.key}
+        type="button"
+        onClick={() => onSelectEntry(entry)}
+        className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 text-left cursor-pointer transition-colors"
+      >
+        {isImage ? (
+          <ScheduledImageThumb
+            src={entry.thumbnailUrl}
+            className="w-8 h-8 rounded border border-sky-500/40 bg-zinc-950"
+            iconClassName="w-3.5 h-3.5 text-sky-400/80"
+            badgeText={entry.imageCount && entry.imageCount > 1 ? `+${entry.imageCount - 1}` : null}
+          />
+        ) : (
+          <div className="w-8 h-8 rounded bg-amber-500/10 border border-amber-500/35 flex items-center justify-center shrink-0">
+            <Box className="w-3.5 h-3.5 text-amber-300" />
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="text-[11px] font-medium text-zinc-100 truncate">{entry.label}</div>
+          <div
+            className={`text-[10px] font-mono tabular-nums ${
+              isImage ? 'text-sky-300/90' : 'text-amber-300/90'
+            }`}
+          >
+            {showDate ? formatDateTimeLabel(entry.iso) ?? entry.timeLabel : entry.timeLabel}
+          </div>
+        </div>
+      </button>
+    );
+  };
+
   if (!selectedEntry) {
+    const focusedHeading = focusedDayKey ? formatDayKeyHeading(focusedDayKey) : null;
+
     return (
       <aside className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-            <CalendarClock className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Schedule Inspector</span>
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+              <CalendarClock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>Schedule Inspector</span>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Click any scheduled model or image to reschedule or publish it, or drag a row onto
+              another date to move it while keeping the same time.
+            </p>
           </div>
-          <p className="text-[11px] text-zinc-400 leading-relaxed">
-            Click any scheduled model or image on the calendar to reschedule or publish it, or drag
-            a row onto another date to move it while keeping the same time.
-          </p>
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Collapse Schedule Inspector"
+            aria-label="Collapse Schedule Inspector"
+            className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 cursor-pointer shrink-0"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
         </div>
 
-        <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+        {/* Focused day section when the user clicked a day cell */}
+        {focusedHeading && (
+          <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-indigo-300">
+                {focusedHeading}{' '}
+                <span className="font-mono text-zinc-500">({focusedDayEntries.length})</span>
+              </span>
+              <button
+                type="button"
+                onClick={onClearFocusedDay}
+                className="text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              >
+                Show all
+              </button>
+            </div>
+            {focusedDayEntries.length === 0 ? (
+              <p className="text-[11px] text-zinc-500">
+                Nothing scheduled on {focusedHeading}.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
+                {focusedDayEntries.map((entry) => renderQueueButton(entry, false))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
           <div className="text-[11px] font-medium text-zinc-400">
             Next Upcoming ({upcomingEntries.length})
           </div>
           {upcomingEntries.length === 0 ? (
             <p className="text-[11px] text-zinc-500">No upcoming items scheduled.</p>
           ) : (
-            <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-0.5">
-              {upcomingEntries.slice(0, 10).map((entry) => {
-                const isImage = entry.kind === 'image';
-                return (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    onClick={() => onSelectEntry(entry)}
-                    className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 text-left cursor-pointer transition-colors"
-                  >
-                    {isImage && entry.thumbnailUrl ? (
-                      <img
-                        src={entry.thumbnailUrl}
-                        alt=""
-                        className="w-8 h-8 rounded object-cover border border-sky-500/40 bg-zinc-950 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded bg-amber-500/10 border border-amber-500/35 flex items-center justify-center shrink-0">
-                        <Box className="w-3.5 h-3.5 text-amber-300" />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-medium text-zinc-100 truncate">
-                        {entry.label}
-                      </div>
-                      <div
-                        className={`text-[10px] font-mono tabular-nums ${
-                          isImage ? 'text-sky-300/90' : 'text-amber-300/90'
-                        }`}
-                      >
-                        {formatDateTimeLabel(entry.iso) ?? entry.timeLabel}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-0.5">
+              {upcomingEntries.slice(0, 10).map((entry) => renderQueueButton(entry, true))}
             </div>
           )}
         </div>
@@ -197,31 +257,43 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onCloseSelection}
-          aria-label="Close item panel"
-          className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 cursor-pointer shrink-0"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="inline-flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onCloseSelection}
+            title="Back to queue"
+            aria-label="Back to queue"
+            className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Collapse Schedule Inspector"
+            aria-label="Collapse Schedule Inspector"
+            className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 cursor-pointer"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Image preview or model metadata summary */}
-      {isImage && selectedEntry.thumbnailUrl ? (
+      {isImage ? (
         <div className="space-y-1.5">
-          <div className="relative rounded-lg overflow-hidden border border-sky-500/35 bg-zinc-900 flex items-center justify-center max-h-44">
-            <img
-              src={selectedEntry.thumbnailUrl}
-              alt={selectedEntry.label}
-              className="w-full max-h-44 object-contain"
-            />
-            {selectedEntry.imageCount && selectedEntry.imageCount > 1 && (
-              <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-zinc-950/85 border border-sky-500/40 text-[10px] font-mono text-sky-200">
-                {selectedEntry.imageCount} images
-              </span>
-            )}
-          </div>
+          <ScheduledImageThumb
+            src={selectedEntry.thumbnailUrl}
+            alt={selectedEntry.label}
+            className="w-full min-h-[96px] max-h-44 rounded-lg border border-sky-500/35 bg-zinc-900"
+            imgClassName="w-full max-h-44 object-contain"
+            iconClassName="w-7 h-7 text-sky-400/70"
+            badgeText={
+              selectedEntry.imageCount && selectedEntry.imageCount > 1
+                ? `${selectedEntry.imageCount} images`
+                : null
+            }
+          />
           <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             {selectedEntry.civitaiPostId && (
               <span className="font-mono text-zinc-500">Post #{selectedEntry.civitaiPostId}</span>

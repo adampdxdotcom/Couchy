@@ -13,6 +13,7 @@ import {
 import {
   CivitaiScheduleDayTooltip,
   CivitaiScheduleLegend,
+  ScheduledImageThumb,
   getScheduledDayStyles,
 } from './CivitaiScheduleDayTooltip.tsx';
 
@@ -273,13 +274,14 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
             {selectedImageThumbs.length > 0 && (
               <div className="flex items-center gap-1.5">
                 {selectedImageThumbs.slice(0, 4).map((entry) => (
-                  <img
-                    key={entry.key}
-                    src={entry.thumbnailUrl!}
-                    alt={entry.label}
-                    title={`${entry.label} · ${entry.timeLabel}`}
-                    className="w-7 h-7 rounded object-cover border border-sky-500/40 bg-zinc-950"
-                  />
+                  <span key={entry.key} title={`${entry.label} · ${entry.timeLabel}`}>
+                    <ScheduledImageThumb
+                      src={entry.thumbnailUrl}
+                      alt={entry.label}
+                      className="w-7 h-7 rounded border border-sky-500/40 bg-zinc-950"
+                      iconClassName="w-3.5 h-3.5 text-sky-400/80"
+                    />
+                  </span>
                 ))}
               </div>
             )}
