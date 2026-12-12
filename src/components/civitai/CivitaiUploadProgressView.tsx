@@ -20,6 +20,8 @@ import { formatDateTimeLabel, formatFileSize } from './civitaiUploadHelpers.ts';
 interface CivitaiUploadProgressViewProps {
   job: CivitaiModelUploadJob;
   onJobUpdated: (job: CivitaiModelUploadJob) => void;
+  onJobRetried?: (job: CivitaiModelUploadJob) => void;
+  externallyPolled?: boolean;
   onCompleted?: (job: CivitaiModelUploadJob) => void;
   onStartNewUpload: () => void;
   onBackToForm: () => void;
@@ -67,6 +69,8 @@ function getScanStatusLabel(scanStatus: CivitaiModelUploadJob['scanStatus']): {
 export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps> = ({
   job,
   onJobUpdated,
+  onJobRetried,
+  externallyPolled = false,
   onCompleted,
   onStartNewUpload,
   onBackToForm,
@@ -77,9 +81,9 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
 
   const isActive = job.status === 'queued' || job.status === 'running';
 
-  // Poll job progress while queued or running
+  // Poll job progress locally only when no app-level monitor is already polling it
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || externallyPolled) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
@@ -95,7 +99,7 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isActive, job.id, onJobUpdated]);
+  }, [isActive, externallyPolled, job.id, onJobUpdated]);
 
   // Trigger parent refresh callback once when a job transitions to completed
   useEffect(() => {
@@ -110,7 +114,11 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
     setRetryError(null);
     try {
       const res = await api.retryCivitaiModelUploadJob(job.id);
-      onJobUpdated(res.job);
+      if (onJobRetried) {
+        onJobRetried(res.job);
+      } else {
+        onJobUpdated(res.job);
+      }
     } catch (err: any) {
       setRetryError(err?.message || 'Failed to retry upload job.');
     } finally {

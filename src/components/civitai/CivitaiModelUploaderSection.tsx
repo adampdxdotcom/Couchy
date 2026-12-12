@@ -1,7 +1,11 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, Upload } from 'lucide-react';
-import type { CharacterProfile } from '../../shared/types.ts';
-import type { CivitaiDraftModelItem, CivitaiModelUploadMode } from '../../shared/civitaiUploadTypes.ts';
+import type { AppToastMessage, CharacterProfile } from '../../shared/types.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiModelUploadJob,
+  CivitaiModelUploadMode,
+} from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiLoraSelectorDropdown } from './CivitaiLoraSelectorDropdown.tsx';
 import { CivitaiEditTargetSelector } from './CivitaiEditTargetSelector.tsx';
 import { CivitaiModelDetailsFields } from './CivitaiModelDetailsFields.tsx';
@@ -18,6 +22,12 @@ interface CivitaiModelUploaderSectionProps {
   isLoadingDrafts?: boolean;
   draftsError?: string | null;
   onRefreshDrafts?: () => Promise<void> | void;
+  activeUploadJob?: CivitaiModelUploadJob | null;
+  onUploadStarted?: (job: CivitaiModelUploadJob, isRetry?: boolean) => void;
+  onUploadJobUpdated?: (job: CivitaiModelUploadJob) => void;
+  onClearUploadJob?: () => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  focusUploadToken?: number;
 }
 
 const UPLOAD_MODES: { id: CivitaiModelUploadMode; label: string }[] = [
@@ -37,6 +47,12 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   isLoadingDrafts,
   draftsError,
   onRefreshDrafts,
+  activeUploadJob,
+  onUploadStarted,
+  onUploadJobUpdated,
+  onClearUploadJob,
+  onPushToast,
+  focusUploadToken = 0,
 }) => {
   const uploader = useCivitaiModelUploader({
     onRefreshWorkspaceProfile,
@@ -44,7 +60,19 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
     isLoadingDrafts,
     draftsError,
     onRefreshDrafts,
+    externalActiveJob: activeUploadJob,
+    onUploadStarted,
+    onUploadJobUpdated,
+    onClearUploadJob,
+    onPushToast,
   });
+
+  // Switch back to the Upload LoRA view when navigated from the top header's live upload bar
+  useEffect(() => {
+    if (focusUploadToken > 0) {
+      uploader.setSubTab('upload');
+    }
+  }, [focusUploadToken, uploader.setSubTab]);
 
   const { context, form, uploadMode, activeJob, isSubmitting, isLoadingEditDetails } = uploader;
 
@@ -128,6 +156,8 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
           <CivitaiUploadProgressView
             job={activeJob}
             onJobUpdated={uploader.setActiveJob}
+            onJobRetried={(job) => uploader.notifyStartedJob(job, true)}
+            externallyPolled={uploader.isJobControlled}
             onCompleted={uploader.handleUploadCompleted}
             onStartNewUpload={uploader.handleResetForNewUpload}
             onBackToForm={() => uploader.setActiveJob(null)}

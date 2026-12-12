@@ -17,13 +17,16 @@ import {
   Settings,
   Share2,
   Trash2,
+  Upload,
   User,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import type { AuthUser, CivitaiActivityAlertSummary } from '../shared/apiTypes.ts';
+import type { CivitaiModelUploadJob } from '../shared/civitaiUploadTypes.ts';
 import type { AppToastMessage, ComfyUiLiveStatus } from '../shared/types.ts';
+import { getCivitaiUploadProgressSummary } from '../hooks/useCivitaiUploadMonitor.ts';
 import { useCivitaiRedDomain } from './civitai/civitaiDomainPref.ts';
 
 export type WorkspaceTab =
@@ -52,6 +55,8 @@ interface TopNavHeaderProps {
   onOpenCivitaiAlert?: () => void;
   onMarkCivitaiAccountPostSeen?: (postId: number) => void;
   onDismissCivitaiAlert?: () => void;
+  activeCivitaiUpload?: CivitaiModelUploadJob | null;
+  onOpenCivitaiUpload?: () => void;
   hasCivitaiKey?: boolean;
   authUser?: AuthUser | null;
   onLogout?: () => void;
@@ -78,6 +83,8 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   onOpenCivitaiAlert,
   onMarkCivitaiAccountPostSeen,
   onDismissCivitaiAlert,
+  activeCivitaiUpload = null,
+  onOpenCivitaiUpload,
   hasCivitaiKey = false,
   authUser = null,
   onLogout,
@@ -151,6 +158,10 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
 
   const isComfyBusy = comfyStatus.runningCount > 0 || comfyStatus.queuedCount > 0;
   const totalJobs = comfyStatus.runningCount + comfyStatus.queuedCount;
+  const uploadProgress = activeCivitaiUpload
+    ? getCivitaiUploadProgressSummary(activeCivitaiUpload)
+    : null;
+  const isCivitaiUploading = Boolean(uploadProgress?.isActive);
   const hasCivitaiAlert = Boolean(civitaiAlert && civitaiAlert.imageCount > 0);
   const civitaiPillText = civitaiAlert
     ? civitaiAlert.imageCount === 1
@@ -265,7 +276,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           className={`relative overflow-hidden inline-flex items-center justify-between gap-2 px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-colors w-[170px] sm:w-[250px] lg:w-[270px] shrink-0 cursor-pointer ${
             activeToast
               ? getToastPillStyle(activeToast.type)
-              : isComfyBusy
+              : isComfyBusy || isCivitaiUploading
               ? 'bg-zinc-900 border-indigo-500/50 text-indigo-100'
               : hasCivitaiAlert
               ? 'bg-amber-950/60 hover:bg-amber-950/80 border-amber-500/50 text-amber-200'
@@ -273,20 +284,27 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           }`}
           title={
             activeToast?.text ||
+            (isCivitaiUploading && uploadProgress ? uploadProgress.pillText : undefined) ||
             (hasCivitaiAlert ? civitaiPillText : undefined) ||
             messages[0]?.text ||
-            'Click to view recent messages and ComfyUI status'
+            'Click to view recent messages and background activity'
           }
         >
-          {/* Progress Bar Fill when ComfyUI is actively running and no 3-second toast is overriding */}
+          {/* Progress Bar Fill when ComfyUI or Civitai Upload is actively running */}
           {!activeToast && isComfyBusy && comfyStatus.progressPercent !== null && (
             <div
               className="absolute inset-y-0 left-0 bg-indigo-500/20 transition-all duration-300 pointer-events-none"
               style={{ width: `${comfyStatus.progressPercent}%` }}
             />
           )}
+          {!activeToast && !isComfyBusy && isCivitaiUploading && uploadProgress && (
+            <div
+              className="absolute inset-y-0 left-0 bg-indigo-500/20 transition-all duration-300 pointer-events-none"
+              style={{ width: `${Math.max(6, uploadProgress.percent)}%` }}
+            />
+          )}
 
-          {/* Left Content: 3s Toast Override -> ComfyUI Progress -> Persistent Civitai Alert -> Idle Status */}
+          {/* Left Content: 3s Toast Override -> ComfyUI Progress -> Civitai Upload -> Civitai Alert -> Idle */}
           <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {activeToast ? (
               <>
@@ -305,6 +323,11 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                 <span className="hidden sm:inline text-indigo-300/90 font-mono tabular-nums shrink-0">
                   · {totalJobs} {totalJobs === 1 ? 'job' : 'queued'}
                 </span>
+              </>
+            ) : isCivitaiUploading && uploadProgress ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin shrink-0" />
+                <span className="truncate text-indigo-100">{uploadProgress.pillText}</span>
               </>
             ) : hasCivitaiAlert ? (
               <>
@@ -336,6 +359,15 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
 
           {/* Right Badge & Chevron */}
           <div className="relative z-10 flex items-center gap-1.5 shrink-0 pl-1">
+            {isComfyBusy && isCivitaiUploading && uploadProgress && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-500/40 text-[10px] font-mono tabular-nums text-indigo-200"
+                title={uploadProgress.pillText}
+              >
+                <Upload className="w-2.5 h-2.5 text-indigo-300" />
+                {uploadProgress.percent}%
+              </span>
+            )}
             {hasCivitaiAlert && civitaiAlert && (
               <span
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-[10px] font-mono tabular-nums text-amber-200"
@@ -474,6 +506,41 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
                       : 'Disconnected'}
                   </span>
                 </div>
+              )}
+
+              {/* Live Civitai Background Upload Progress */}
+              {isCivitaiUploading && activeCivitaiUpload && uploadProgress && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    onOpenCivitaiUpload?.();
+                  }}
+                  className="w-full text-left pt-2 border-t border-zinc-800/60 space-y-1.5 group cursor-pointer"
+                  title="Open Civitai Model Uploader"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse shrink-0" />
+                      <span className="font-semibold text-indigo-100 group-hover:text-white truncate">
+                        Civitai Upload · {activeCivitaiUpload.localModelName}
+                      </span>
+                    </div>
+                    <span className="font-mono tabular-nums text-indigo-300 shrink-0">
+                      {activeCivitaiUpload.completedSteps}/{activeCivitaiUpload.totalSteps}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-zinc-400">
+                    <span className="truncate">{uploadProgress.stepText}</span>
+                    <span className="text-indigo-300 shrink-0">{uploadProgress.percent}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-500 transition-all duration-300"
+                      style={{ width: `${Math.max(5, uploadProgress.percent)}%` }}
+                    />
+                  </div>
+                </button>
               )}
             </div>
 

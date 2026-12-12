@@ -23,6 +23,7 @@ import { INITIAL_FILTERS, useWorkspaceData } from './hooks/useWorkspaceData.ts';
 import { useLiveStatusPolling } from './hooks/useLiveStatusPolling.ts';
 import { useGalleryImageActions } from './hooks/useGalleryImageActions.ts';
 import { useCivitaiNotifications } from './hooks/useCivitaiNotifications.ts';
+import { useCivitaiUploadMonitor } from './hooks/useCivitaiUploadMonitor.ts';
 import { lazyNamed, scheduleIdlePrefetch } from './utils/lazyWithRetry.ts';
 
 const loadImageInspectorDrawer = () => import('./components/ImageInspectorDrawer.tsx');
@@ -112,6 +113,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
   // Warm the inspector chunk once the initial gallery settles so first click feels instant
   useEffect(() => scheduleIdlePrefetch(loadImageInspectorDrawer, 1500), []);
 
+  const [civitaiUploadFocusToken, setCivitaiUploadFocusToken] = useState(0);
   const handleClearQuickGenPrefill = useCallback(() => {
     setQuickGenPrefill(null);
   }, []);
@@ -283,6 +285,14 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
   const showQuickGenBar =
     workspace.healthData?.config?.quickGenBoxEnabled !== false && activeTab !== 'generation';
 
+  const civitaiUpload = useCivitaiUploadMonitor({
+    enabled: hasCivitaiKey,
+    pushToast: toasts.pushToast,
+    onUploadCompleted: () => {
+      void workspace.refreshWorkspaceData({ skipGalleryFetch: true });
+    },
+  });
+
   // Fall back to Gallery if Civitai API key becomes unavailable while viewing the Civitai tab
   useEffect(() => {
     if (workspace.healthData && !hasCivitaiKey && activeTab === 'civitai') {
@@ -314,6 +324,11 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
           onOpenCivitaiAlert={civitaiNotifications.handleOpenCivitaiAlert}
           onMarkCivitaiAccountPostSeen={civitaiNotifications.handleMarkCivitaiAccountPostSeen}
           onDismissCivitaiAlert={civitaiNotifications.handleDismissCivitaiAlert}
+          activeCivitaiUpload={civitaiUpload.activeUploadJob}
+          onOpenCivitaiUpload={() => {
+            setCivitaiUploadFocusToken((n) => n + 1);
+            setActiveTab('civitai');
+          }}
           hasCivitaiKey={hasCivitaiKey}
           authUser={authUser}
           onLogout={() => {
@@ -607,6 +622,12 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
                   setSelectedCharacterId(null);
                   setActiveTab('characters');
                 }}
+                activeUploadJob={civitaiUpload.activeUploadJob}
+                onUploadStarted={civitaiUpload.trackStartedUpload}
+                onUploadJobUpdated={civitaiUpload.syncUploadJob}
+                onClearUploadJob={civitaiUpload.clearUploadJob}
+                onPushToast={toasts.pushToast}
+                focusUploadToken={civitaiUploadFocusToken}
               />
             )}
 

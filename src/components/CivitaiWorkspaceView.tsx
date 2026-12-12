@@ -1,9 +1,12 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { BarChart3, FileText, Loader2, TrendingUp, Upload } from 'lucide-react';
 import { api } from '../api/client.ts';
-import type { CharacterProfile } from '../shared/types.ts';
+import type { AppToastMessage, CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
-import type { CivitaiDraftModelItem } from '../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiModelUploadJob,
+} from '../shared/civitaiUploadTypes.ts';
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 
@@ -63,6 +66,12 @@ interface CivitaiWorkspaceViewProps {
   characters: CharacterProfile[];
   onOpenCharacter: (characterId: number) => void;
   onOpenCharactersTab: () => void;
+  activeUploadJob?: CivitaiModelUploadJob | null;
+  onUploadStarted?: (job: CivitaiModelUploadJob, isRetry?: boolean) => void;
+  onUploadJobUpdated?: (job: CivitaiModelUploadJob) => void;
+  onClearUploadJob?: () => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  focusUploadToken?: number;
 }
 
 /**
@@ -73,11 +82,19 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   characters,
   onOpenCharacter,
   onOpenCharactersTab: _onOpenCharactersTab,
+  activeUploadJob,
+  onUploadStarted,
+  onUploadJobUpdated,
+  onClearUploadJob,
+  onPushToast,
+  focusUploadToken = 0,
 }) => {
-  const [activeTab, setActiveTab] = useState<CivitaiWorkspaceSubTab>(readInitialTab);
+  const [activeTab, setActiveTab] = useState<CivitaiWorkspaceSubTab>(() =>
+    focusUploadToken > 0 ? 'upload' : readInitialTab()
+  );
   // Mount each sub-tab only when first visited, then keep it mounted so drafts/forms persist
   const [visitedTabs, setVisitedTabs] = useState<Set<CivitaiWorkspaceSubTab>>(
-    () => new Set([readInitialTab()])
+    () => new Set([focusUploadToken > 0 ? 'upload' : readInitialTab()])
   );
   const [profile, setProfile] = useState<CivitaiUserProfileResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -91,7 +108,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
   const [draftsError, setDraftsError] = useState<string | null>(null);
 
-  const selectTab = (tab: CivitaiWorkspaceSubTab) => {
+  const selectTab = useCallback((tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
     setVisitedTabs((prev) => {
       if (prev.has(tab)) return prev;
@@ -104,7 +121,14 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     } catch {
       // ignore storage errors
     }
-  };
+  }, []);
+
+  // Jump directly to Model Upload when user clicks the active upload indicator in the top header
+  useEffect(() => {
+    if (focusUploadToken > 0) {
+      selectTab('upload');
+    }
+  }, [focusUploadToken, selectTab]);
 
   // Shared drafts fetch feeds the always-visible sidebar Release Calendar and the Model Upload tab
   const loadDrafts = useCallback(async () => {
@@ -229,6 +253,12 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   isLoadingDrafts={isLoadingDrafts}
                   draftsError={draftsError}
                   onRefreshDrafts={loadDrafts}
+                  activeUploadJob={activeUploadJob}
+                  onUploadStarted={onUploadStarted}
+                  onUploadJobUpdated={onUploadJobUpdated}
+                  onClearUploadJob={onClearUploadJob}
+                  onPushToast={onPushToast}
+                  focusUploadToken={focusUploadToken}
                 />
               </Suspense>
             </div>

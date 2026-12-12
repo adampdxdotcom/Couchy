@@ -23,6 +23,8 @@ import {
   type EditSaveSuccessState,
 } from './civitaiUploaderFormMapper.ts';
 
+import type { AppToastMessage } from '../../shared/types.ts';
+
 export type UploaderSubTab = 'upload' | 'drafts';
 
 interface UseCivitaiModelUploaderOptions {
@@ -31,6 +33,11 @@ interface UseCivitaiModelUploaderOptions {
   isLoadingDrafts?: boolean;
   draftsError?: string | null;
   onRefreshDrafts?: () => Promise<void> | void;
+  externalActiveJob?: CivitaiModelUploadJob | null;
+  onUploadStarted?: (job: CivitaiModelUploadJob, isRetry?: boolean) => void;
+  onUploadJobUpdated?: (job: CivitaiModelUploadJob) => void;
+  onClearUploadJob?: () => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 /**
@@ -43,8 +50,14 @@ export function useCivitaiModelUploader({
   isLoadingDrafts: externalIsLoadingDrafts,
   draftsError: externalDraftsError,
   onRefreshDrafts,
+  externalActiveJob,
+  onUploadStarted,
+  onUploadJobUpdated,
+  onClearUploadJob,
+  onPushToast,
 }: UseCivitaiModelUploaderOptions) {
   const isDraftsControlled = externalDrafts !== undefined;
+  const isJobControlled = externalActiveJob !== undefined;
   const [subTab, setSubTab] = useState<UploaderSubTab>('upload');
   const [context, setContext] = useState<CivitaiModelUploadContextResponse | null>(null);
   const [localDrafts, setLocalDrafts] = useState<CivitaiDraftModelItem[]>([]);
@@ -75,7 +88,34 @@ export function useCivitaiModelUploader({
   // Submission & live job state
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [activeJob, setActiveJob] = useState<CivitaiModelUploadJob | null>(null);
+  const [localActiveJob, setLocalActiveJob] = useState<CivitaiModelUploadJob | null>(null);
+  const activeJob = isJobControlled ? externalActiveJob : localActiveJob;
+
+  const updateActiveJob = useCallback(
+    (nextJob: CivitaiModelUploadJob | null) => {
+      if (isJobControlled) {
+        if (nextJob) {
+          onUploadJobUpdated?.(nextJob);
+        } else {
+          onClearUploadJob?.();
+        }
+      } else {
+        setLocalActiveJob(nextJob);
+      }
+    },
+    [isJobControlled, onUploadJobUpdated, onClearUploadJob]
+  );
+
+  const notifyStartedJob = useCallback(
+    (job: CivitaiModelUploadJob, isRetry = false) => {
+      if (onUploadStarted) {
+        onUploadStarted(job, isRetry);
+      } else {
+        setLocalActiveJob(job);
+      }
+    },
+    [onUploadStarted]
+  );
 
   // Edit Existing mode state
   const [editModelId, setEditModelId] = useState<number | null>(null);
@@ -119,19 +159,21 @@ export function useCivitaiModelUploader({
     try {
       const res = await api.listCivitaiModelUploadJobs();
       const running = res.items.find((j) => j.status === 'running' || j.status === 'queued');
-      if (running) setActiveJob(running);
+      if (running) updateActiveJob(running);
     } catch {
       // Ignore reconnect errors on initial mount
     }
-  }, []);
+  }, [updateActiveJob]);
 
   useEffect(() => {
     void loadUploadContext();
     if (!isDraftsControlled) {
       void loadDrafts();
     }
-    void reconnectActiveJob();
-  }, [loadUploadContext, loadDrafts, reconnectActiveJob, isDraftsControlled]);
+    if (!isJobControlled) {
+      void reconnectActiveJob();
+    }
+  }, [loadUploadContext, loadDrafts, reconnectActiveJob, isDraftsControlled, isJobControlled]);
 
   // In New Model mode, only allow LoRAs not already on Civitai
   const availableLoras = useMemo<CivitaiLocalLoraUploadCandidate[]>(() => {
@@ -212,12 +254,12 @@ export function useCivitaiModelUploader({
 
   const handleOpenDraftForEdit = useCallback(
     (modelId: number, versionId?: number | null) => {
-      setActiveJob(null);
+      updateActiveJob(null);
       setSubTab('upload');
       setUploadMode('edit_existing');
       void loadEditDetails(modelId, versionId ?? null);
     },
-    [loadEditDetails]
+    [loadEditDetails, updateActiveJob]
   );
 
   const handleUploadCompleted = useCallback(() => {
@@ -302,16 +344,18 @@ export function useCivitaiModelUploader({
     setIsSubmitting(true);
     try {
       const res = await api.startCivitaiModelUploadJob(check.payload);
-      setActiveJob(res.job);
+      notifyStartedJob(res.job, false);
     } catch (err: any) {
-      setValidationError(err?.message || 'Failed to start Civitai upload.');
+      const msg = err?.message || 'Failed to start Civitai upload.';
+      setValidationError(msg);
+      onPushToast?.(`Civitai upload failed: ${msg}`, 'error');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleResetForNewUpload = () => {
-    setActiveJob(null);
+    updateActiveJob(null);
     setSelectedLoraId(null);
     setForm(INITIAL_FORM_FIELDS);
     setSampleImageIds([]);
@@ -355,7 +399,9 @@ export function useCivitaiModelUploader({
     isSubmitting,
     validationError,
     activeJob,
-    setActiveJob,
+    setActiveJob: updateActiveJob,
+    notifyStartedJob,
+    isJobControlled,
     editModelId,
     editVersionId,
     editDetails,
