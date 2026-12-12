@@ -59,13 +59,6 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
   const { stack, shareScope, selectedStackIds, isSubmitting, createdResult, publishMode } = draftForm;
   const isBusy = isSubmitting || draftForm.isRetryingPublish;
 
-  const headerSubtitle =
-    publishMode === 'publish'
-      ? 'Uploads your image(s) and publishes directly on your Civitai account.'
-      : publishMode === 'schedule'
-      ? 'Uploads your image(s) and schedules them for automatic Civitai publication.'
-      : 'Saves a private draft on your Civitai account so you can review before publishing.';
-
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
@@ -81,17 +74,14 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
         className="w-full max-w-2xl max-h-[90vh] bg-zinc-900 border border-zinc-800 rounded-xl shadow-2xl flex flex-col overflow-hidden text-xs"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between gap-4 shrink-0">
-          <div className="min-w-0">
-            <h2
-              id="civitai-draft-modal-title"
-              className="text-sm font-display font-semibold text-zinc-100 flex items-center gap-2"
-            >
-              <Share2 className="w-4 h-4 text-indigo-400 shrink-0" />
-              <span>Share to Civitai</span>
-            </h2>
-            <p className="text-[11px] text-zinc-400 mt-0.5">{headerSubtitle}</p>
-          </div>
+        <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-4 shrink-0">
+          <h2
+            id="civitai-draft-modal-title"
+            className="text-sm font-display font-semibold text-zinc-100 flex items-center gap-2 min-w-0"
+          >
+            <Share2 className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span>Share to Civitai</span>
+          </h2>
           <button
             type="button"
             disabled={isSubmitting}
@@ -348,14 +338,6 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
             })()
           ) : (
             <>
-              <CivitaiPublishModeSelector
-                publishMode={publishMode}
-                scheduledAtLocal={draftForm.scheduledAtLocal}
-                disabled={isSubmitting}
-                onChangePublishMode={draftForm.handleChangePublishMode}
-                onChangeScheduledAtLocal={draftForm.handleChangeScheduledAtLocal}
-              />
-
               <CivitaiDraftFormFields
                 shareScope={shareScope}
                 title={draftForm.title}
@@ -377,6 +359,14 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                 onAddTag={draftForm.handleAddTag}
                 onRemoveTag={draftForm.handleRemoveTag}
                 onRetryJpegFallback={() => void draftForm.handleSubmitDraft('jpeg_exif')}
+              />
+
+              <CivitaiPublishModeSelector
+                publishMode={publishMode}
+                scheduledAtLocal={draftForm.scheduledAtLocal}
+                disabled={isSubmitting}
+                onChangePublishMode={draftForm.handleChangePublishMode}
+                onChangeScheduledAtLocal={draftForm.handleChangeScheduledAtLocal}
               />
             </>
           )}

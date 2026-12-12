@@ -11,12 +11,15 @@ import {
   formatSameDayScheduleMessage,
   parseLocalDayKey,
   splitDateTimeLocal,
+  type ScheduledReleaseEntry,
 } from './civitaiScheduleCalendarUtils.ts';
 import {
   CivitaiScheduleDayTooltip,
   CivitaiScheduleLegend,
+  ScheduledImageThumb,
   getScheduledDayStyles,
 } from './CivitaiScheduleDayTooltip.tsx';
+import { CivitaiScheduleSideList } from './CivitaiScheduleSideList.tsx';
 
 interface CivitaiScheduleCalendarPickerProps {
   value: string;
@@ -25,6 +28,8 @@ interface CivitaiScheduleCalendarPickerProps {
   scheduledImages?: CivitaiScheduledImagePostItem[];
   /** Excludes the current item (e.g. `model-123`, `version-456`, or `post-789`) when rescheduling. */
   excludeKey?: string | null;
+  /** Renders scheduled items in a companion right-hand panel beside the calendar. */
+  showScheduleListBeside?: boolean;
   disabled?: boolean;
 }
 
@@ -57,6 +62,7 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
   drafts,
   scheduledImages = [],
   excludeKey = null,
+  showScheduleListBeside = false,
   disabled = false,
 }) => {
   const canHover = useSupportsHover();
@@ -104,6 +110,29 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
   const sameDayNotice = formatSameDayScheduleMessage(sameDayEntries);
   const sameDayImageThumbs = sameDayEntries.filter((e) => e.kind === 'image' && e.thumbnailUrl);
 
+  const { monthEntries, fallbackUpcomingEntries } = useMemo(() => {
+    if (!showScheduleListBeside) {
+      return { monthEntries: [] as ScheduledReleaseEntry[], fallbackUpcomingEntries: [] as ScheduledReleaseEntry[] };
+    }
+    const monthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-`;
+    const inMonth: ScheduledReleaseEntry[] = [];
+    const all: ScheduledReleaseEntry[] = [];
+    for (const [dayKey, entries] of scheduledByDay.entries()) {
+      if (dayKey.startsWith(monthPrefix)) inMonth.push(...entries);
+      all.push(...entries);
+    }
+    const byTime = (a: ScheduledReleaseEntry, b: ScheduledReleaseEntry) =>
+      new Date(a.iso).getTime() - new Date(b.iso).getTime();
+    inMonth.sort(byTime);
+    all.sort(byTime);
+    const nowMs = Date.now();
+    const upcoming = all.filter((e) => new Date(e.iso).getTime() >= nowMs);
+    return {
+      monthEntries: inMonth,
+      fallbackUpcomingEntries: upcoming.length > 0 ? upcoming : all,
+    };
+  }, [showScheduleListBeside, scheduledByDay, viewYear, viewMonth]);
+
   const shiftMonth = (delta: number) => {
     const next = new Date(viewYear, viewMonth + delta, 1);
     setViewYear(next.getFullYear());
@@ -135,7 +164,13 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
       : 'text-amber-400';
 
   return (
-    <div className="w-full max-w-[300px] space-y-2">
+    <div
+      className={
+        showScheduleListBeside
+          ? 'w-full grid grid-cols-1 sm:grid-cols-[296px_minmax(0,1fr)] gap-3 items-stretch'
+          : 'w-full max-w-[300px] space-y-2'
+      }
+    >
       <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 space-y-2.5">
         {/* Month navigation header */}
         <div className="flex items-center justify-between gap-2">
@@ -245,30 +280,42 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
         </div>
       </div>
 
-      {/* Non-blocking inline notice (shown on both mobile and desktop) */}
-      {sameDayNotice && (
-        <div
-          role="status"
-          className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-[11px] leading-snug ${noticeClasses}`}
-        >
-          <CalendarClock className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${noticeIconClass}`} />
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <span>{sameDayNotice}</span>
-            {sameDayImageThumbs.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                {sameDayImageThumbs.slice(0, 4).map((entry) => (
-                  <img
-                    key={entry.key}
-                    src={entry.thumbnailUrl!}
-                    alt={entry.label}
-                    title={`${entry.label} · ${entry.timeLabel}`}
-                    className="w-7 h-7 rounded object-cover border border-sky-500/40 bg-zinc-950"
-                  />
-                ))}
-              </div>
-            )}
+      {showScheduleListBeside ? (
+        <CivitaiScheduleSideList
+          selectedDayKey={datePart}
+          selectedDayLabel={selectedDayLabel}
+          sameDayEntries={sameDayEntries}
+          monthHeading={monthHeading}
+          monthEntries={monthEntries}
+          fallbackUpcomingEntries={fallbackUpcomingEntries}
+        />
+      ) : (
+        /* Non-blocking inline notice (shown on both mobile and desktop) */
+        sameDayNotice && (
+          <div
+            role="status"
+            className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-[11px] leading-snug ${noticeClasses}`}
+          >
+            <CalendarClock className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${noticeIconClass}`} />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <span>{sameDayNotice}</span>
+              {sameDayImageThumbs.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  {sameDayImageThumbs.slice(0, 4).map((entry) => (
+                    <span key={entry.key} title={`${entry.label} · ${entry.timeLabel}`}>
+                      <ScheduledImageThumb
+                        src={entry.thumbnailUrl}
+                        alt={entry.label}
+                        className="w-7 h-7 rounded border border-sky-500/40 bg-zinc-950"
+                        iconClassName="w-3.5 h-3.5 text-sky-400/80"
+                      />
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
     </div>
   );

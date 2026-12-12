@@ -95,11 +95,32 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
         <div className="inline-flex bg-zinc-900 p-0.5 rounded-lg border border-zinc-800 gap-0.5">
           {(
             [
-              { id: 'draft', label: 'Save Draft', icon: FileEdit },
-              { id: 'publish', label: 'Publish Now', icon: Send },
-              { id: 'schedule', label: 'Schedule', icon: CalendarClock },
+              {
+                id: 'draft',
+                label: 'Save Draft',
+                icon: FileEdit,
+                tooltip:
+                  'Saves a private draft on Civitai so you can inspect mature ratings, tags, or crop before going live.',
+                tooltipAlign: 'right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2',
+              },
+              {
+                id: 'publish',
+                label: 'Publish Now',
+                icon: Send,
+                tooltip:
+                  'Uploads the image, waits briefly for Civitai scanning, then publishes publicly using Civitai’s auto-detected rating. Stays safely saved as a draft if flagged or delayed.',
+                tooltipAlign: 'right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2',
+              },
+              {
+                id: 'schedule',
+                label: 'Schedule',
+                icon: CalendarClock,
+                tooltip:
+                  'Uploads the image, waits briefly for Civitai scanning, then schedules publication at the chosen future time (at least 10 minutes ahead).',
+                tooltipAlign: 'right-0',
+              },
             ] as const
-          ).map(({ id, label, icon: Icon }) => {
+          ).map(({ id, label, icon: Icon, tooltip, tooltipAlign }) => {
             const active = publishMode === id;
             const activeClass =
               id === 'publish'
@@ -108,18 +129,25 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
                 ? 'bg-violet-600 text-white'
                 : 'bg-zinc-800 text-zinc-100';
             return (
-              <button
-                key={id}
-                type="button"
-                disabled={disabled}
-                onClick={() => onChangePublishMode(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
-                  active ? activeClass : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Icon className="w-3 h-3 shrink-0" />
-                <span>{label}</span>
-              </button>
+              <div key={id} className="relative group">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChangePublishMode(id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
+                    active ? activeClass : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span>{label}</span>
+                </button>
+                <div
+                  role="tooltip"
+                  className={`pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute z-40 bottom-full mb-2 ${tooltipAlign} w-60 rounded-lg border border-zinc-700 bg-zinc-900/98 px-2.5 py-2 text-[11px] leading-snug text-zinc-200 shadow-xl`}
+                >
+                  {tooltip}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -132,19 +160,11 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
             onChange={onChangeScheduledAtLocal}
             drafts={drafts}
             scheduledImages={scheduledImages}
+            showScheduleListBeside
             disabled={disabled}
           />
         </div>
       )}
-
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
-        {publishMode === 'draft' &&
-          'Saves a private draft on Civitai so you can inspect mature ratings, tags, or crop before going live.'}
-        {publishMode === 'publish' &&
-          'Uploads the image, waits briefly for Civitai scanning, then publishes publicly using Civitai’s auto-detected rating. If scanning delays or flags an image, it stays safely saved as a draft.'}
-        {publishMode === 'schedule' &&
-          'Uploads the image, waits briefly for Civitai scanning, then schedules publication at the chosen future time (at least 10 minutes ahead).'}
-      </p>
     </div>
   );
 };
