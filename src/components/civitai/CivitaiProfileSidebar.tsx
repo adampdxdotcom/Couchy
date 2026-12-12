@@ -53,6 +53,7 @@ interface CivitaiProfileSidebarProps {
   onAvatarError: () => void;
   onCoverError: () => void;
   onRefresh: () => void;
+  onOpenFullCalendar?: () => void;
 }
 
 function formatCompactCount(val: number): string {
@@ -94,6 +95,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   onAvatarError,
   onCoverError,
   onRefresh,
+  onOpenFullCalendar,
 }) => {
   const [badgesExpanded, setBadgesExpanded] = useState(false);
   const [ranksExpanded, setRanksExpanded] = useState(false);
@@ -551,6 +553,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
             drafts={scheduledDrafts}
             scheduledImages={scheduledImages}
             isLoading={isLoadingDrafts}
+            onOpenFullCalendar={onOpenFullCalendar}
           />
         </div>
       ) : null}

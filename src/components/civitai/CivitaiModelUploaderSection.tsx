@@ -30,6 +30,11 @@ interface CivitaiModelUploaderSectionProps {
   onClearUploadJob?: () => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
   focusUploadToken?: number;
+  pendingEditTarget?: {
+    modelId: number;
+    versionId: number | null;
+    token: number;
+  } | null;
 }
 
 const UPLOAD_MODES: { id: CivitaiModelUploadMode; label: string }[] = [
@@ -56,6 +61,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   onClearUploadJob,
   onPushToast,
   focusUploadToken = 0,
+  pendingEditTarget = null,
 }) => {
   const uploader = useCivitaiModelUploader({
     onRefreshWorkspaceProfile,
@@ -77,6 +83,12 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
       uploader.setSubTab('upload');
     }
   }, [focusUploadToken, uploader.setSubTab]);
+
+  // Open a scheduled model/version directly in Edit Existing mode when launched from the Schedule tab
+  useEffect(() => {
+    if (!pendingEditTarget) return;
+    uploader.handleOpenDraftForEdit(pendingEditTarget.modelId, pendingEditTarget.versionId);
+  }, [pendingEditTarget?.token]);
 
   const { context, form, uploadMode, activeJob, isSubmitting, isLoadingEditDetails } = uploader;
 

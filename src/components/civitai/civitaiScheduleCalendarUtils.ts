@@ -15,6 +15,21 @@ export interface ScheduledReleaseEntry {
   timeLabel: string;
   thumbnailUrl?: string | null;
   imageCount?: number;
+  /** Action metadata populated for full schedule side-panel editing & drag-drop rescheduling */
+  targetType?: 'model' | 'version';
+  modelId?: number;
+  versionId?: number | null;
+  versionIds?: number[];
+  modelType?: string;
+  baseModel?: string | null;
+  hasFiles?: boolean;
+  url?: string;
+  wizardUrl?: string;
+  civitaiPostId?: number;
+  imageId?: number;
+  characterName?: string | null;
+  filename?: string;
+  draftUrl?: string | null;
 }
 
 export interface CalendarCell {
@@ -101,7 +116,7 @@ export function extractScheduledReleasesByDay(
     kind: ScheduledReleaseKind,
     label: string,
     iso: string | null,
-    extra?: { thumbnailUrl?: string | null; imageCount?: number }
+    extra?: Partial<Omit<ScheduledReleaseEntry, 'key' | 'kind' | 'label' | 'iso' | 'dayKey' | 'timeLabel'>>
   ) => {
     if (!iso || (excludeKey && key === excludeKey)) return;
     const parsed = new Date(iso);
@@ -125,10 +140,22 @@ export function extractScheduledReleasesByDay(
     const scheduledVersions = item.versions.filter(
       (v) => v.status.toLowerCase() === 'scheduled' && Boolean(v.publishedAt)
     );
+    const totalFiles = item.versions.reduce((sum, v) => sum + v.fileCount, 0);
+    const modelBaseMeta = {
+      targetType: 'model' as const,
+      modelId: item.id,
+      versionId: item.versions[0]?.id ?? null,
+      versionIds: item.versions.map((v) => v.id),
+      modelType: item.type,
+      baseModel: item.versions[0]?.baseModel ?? null,
+      hasFiles: totalFiles > 0,
+      url: item.url,
+      wizardUrl: item.wizardUrl,
+    };
 
     if (modelStatus === 'scheduled') {
       if (item.publishedAt) {
-        pushEntry(`model-${item.id}`, 'model', item.name, item.publishedAt);
+        pushEntry(`model-${item.id}`, 'model', item.name, item.publishedAt, modelBaseMeta);
       } else if (scheduledVersions.length > 0) {
         // Civitai's getMyDraftModels stores scheduled dates on modelVersions
         const uniqueDays = new Set(
@@ -138,16 +165,31 @@ export function extractScheduledReleasesByDay(
             .map((d) => toLocalDayKey(d))
         );
         if (uniqueDays.size <= 1) {
-          pushEntry(`model-${item.id}`, 'model', item.name, scheduledVersions[0].publishedAt);
+          pushEntry(
+            `model-${item.id}`,
+            'model',
+            item.name,
+            scheduledVersions[0].publishedAt,
+            modelBaseMeta
+          );
         } else {
           for (const ver of scheduledVersions) {
             const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
-            pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt);
+            pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt, {
+              targetType: 'version',
+              modelId: item.id,
+              versionId: ver.id,
+              modelType: item.type,
+              baseModel: ver.baseModel,
+              hasFiles: ver.hasFiles,
+              url: item.url,
+              wizardUrl: item.wizardUrl,
+            });
           }
         }
       } else {
         const anyVersionDate = item.versions.find((v) => Boolean(v.publishedAt))?.publishedAt ?? null;
-        pushEntry(`model-${item.id}`, 'model', item.name, anyVersionDate);
+        pushEntry(`model-${item.id}`, 'model', item.name, anyVersionDate, modelBaseMeta);
       }
       continue;
     }
@@ -155,7 +197,16 @@ export function extractScheduledReleasesByDay(
     // For published or draft models, include any individual versions scheduled for a future date
     for (const ver of scheduledVersions) {
       const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
-      pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt);
+      pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt, {
+        targetType: 'version',
+        modelId: item.id,
+        versionId: ver.id,
+        modelType: item.type,
+        baseModel: ver.baseModel,
+        hasFiles: ver.hasFiles,
+        url: item.url,
+        wizardUrl: item.wizardUrl,
+      });
     }
   }
 
@@ -168,6 +219,11 @@ export function extractScheduledReleasesByDay(
     pushEntry(`post-${imgPost.civitaiPostId}`, 'image', label, imgPost.scheduledAt, {
       thumbnailUrl: imgPost.thumbnailUrl,
       imageCount: imgPost.imageCount,
+      civitaiPostId: imgPost.civitaiPostId,
+      imageId: imgPost.imageId,
+      characterName: imgPost.characterName,
+      filename: imgPost.filename,
+      draftUrl: imgPost.draftUrl ?? null,
     });
   }
 
@@ -216,4 +272,24 @@ export function buildMonthGrid(year: number, monthIndex: number, now: Date = new
   }
 
   return cells;
+}
+
+/**
+ * Moves an existing ISO timestamp to `targetDayKey` (`YYYY-MM-DD`) in local time
+ * while preserving the item's local hours and minutes (used by drag-and-drop rescheduling).
+ */
+export function buildRescheduledIsoForDay(originalIso: string, targetDayKey: string): string | null {
+  const orig = new Date(originalIso);
+  const targetDay = parseLocalDayKey(targetDayKey);
+  if (Number.isNaN(orig.getTime()) || !targetDay) return null;
+  const moved = new Date(
+    targetDay.getFullYear(),
+    targetDay.getMonth(),
+    targetDay.getDate(),
+    orig.getHours(),
+    orig.getMinutes(),
+    0,
+    0
+  );
+  return Number.isNaN(moved.getTime()) ? null : moved.toISOString();
 }

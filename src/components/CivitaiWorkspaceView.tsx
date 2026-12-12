@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
-import { BarChart3, FileText, Loader2, TrendingUp, Upload } from 'lucide-react';
+import { BarChart3, CalendarDays, FileText, Loader2, TrendingUp, Upload } from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { AppToastMessage, CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
@@ -15,6 +15,10 @@ import { invalidateCivitaiScheduleCache } from './civitai/useCivitaiScheduleData
 const CivitaiModelUploaderSection = lazyNamed(
   () => import('./civitai/CivitaiModelUploaderSection.tsx'),
   'CivitaiModelUploaderSection'
+);
+const CivitaiFullScheduleTab = lazyNamed(
+  () => import('./civitai/CivitaiFullScheduleTab.tsx'),
+  'CivitaiFullScheduleTab'
 );
 const CivitaiUploadedModelsPerformanceSection = lazyNamed(
   () => import('./civitai/CivitaiUploadedModelsPerformanceSection.tsx'),
@@ -36,7 +40,7 @@ const CivitaiSubTabFallback: React.FC = () => (
   </div>
 );
 
-type CivitaiWorkspaceSubTab = 'upload' | 'stats' | 'growth' | 'articles';
+type CivitaiWorkspaceSubTab = 'upload' | 'schedule' | 'stats' | 'growth' | 'articles';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
 const STATS_AUTO_REFRESH_INTERVAL_MS = 60_000;
@@ -47,6 +51,7 @@ const WORKSPACE_TABS: Array<{
   Icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'upload', label: 'Model Upload', Icon: Upload },
+  { id: 'schedule', label: 'Schedule', Icon: CalendarDays },
   { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
   { id: 'growth', label: 'Growth', Icon: TrendingUp },
   { id: 'articles', label: 'Articles', Icon: FileText },
@@ -55,7 +60,13 @@ const WORKSPACE_TABS: Array<{
 function readInitialTab(): CivitaiWorkspaceSubTab {
   try {
     const saved = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-    if (saved === 'upload' || saved === 'stats' || saved === 'growth' || saved === 'articles') {
+    if (
+      saved === 'upload' ||
+      saved === 'schedule' ||
+      saved === 'stats' ||
+      saved === 'growth' ||
+      saved === 'articles'
+    ) {
       return saved;
     }
   } catch {
@@ -110,6 +121,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [scheduledImages, setScheduledImages] = useState<CivitaiScheduledImagePostItem[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
   const [draftsError, setDraftsError] = useState<string | null>(null);
+  const [pendingEditTarget, setPendingEditTarget] = useState<{
+    modelId: number;
+    versionId: number | null;
+    token: number;
+  } | null>(null);
 
   const selectTab = useCallback((tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
@@ -125,6 +141,18 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
       // ignore storage errors
     }
   }, []);
+
+  const handleEditModelFromSchedule = useCallback(
+    (modelId: number, versionId?: number | null) => {
+      setPendingEditTarget((prev) => ({
+        modelId,
+        versionId: versionId ?? null,
+        token: (prev?.token ?? 0) + 1,
+      }));
+      selectTab('upload');
+    },
+    [selectTab]
+  );
 
   // Jump directly to Model Upload when user clicks the active upload indicator in the top header
   useEffect(() => {
@@ -223,10 +251,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             onAvatarError={() => setAvatarFailed(true)}
             onCoverError={() => setCoverFailed(true)}
             onRefresh={() => void loadProfile(true)}
+            onOpenFullCalendar={() => selectTab('schedule')}
           />
         </div>
 
-        {/* Right Workspace: Tabbed Model Upload, Model Stats, and Articles */}
+        {/* Right Workspace: Tabbed Model Upload, Schedule, Model Stats, Growth, and Articles */}
         <div className="min-w-0 space-y-4">
           <div
             role="tablist"
@@ -273,6 +302,22 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   onClearUploadJob={onClearUploadJob}
                   onPushToast={onPushToast}
                   focusUploadToken={focusUploadToken}
+                  pendingEditTarget={pendingEditTarget}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.has('schedule') && (
+            <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiFullScheduleTab
+                  drafts={scheduledDrafts}
+                  scheduledImages={scheduledImages}
+                  isLoading={isLoadingDrafts}
+                  onRefreshDrafts={loadDrafts}
+                  onEditModel={handleEditModelFromSchedule}
+                  onPushToast={onPushToast}
                 />
               </Suspense>
             </div>

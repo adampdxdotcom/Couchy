@@ -1,0 +1,369 @@
+import React, { useMemo, useState } from 'react';
+import { CalendarDays, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { api } from '../../api/client.ts';
+import type { AppToastMessage } from '../../shared/types.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../../shared/civitaiUploadTypes.ts';
+import {
+  buildMonthGrid,
+  buildRescheduledIsoForDay,
+  extractScheduledReleasesByDay,
+  type ScheduledReleaseEntry,
+} from './civitaiScheduleCalendarUtils.ts';
+import { CivitaiScheduleLegend } from './CivitaiScheduleDayTooltip.tsx';
+import { CivitaiCalendarDayCell } from './CivitaiCalendarDayCell.tsx';
+import { CivitaiCalendarSidePanel } from './CivitaiCalendarSidePanel.tsx';
+import { formatDateTimeLabel } from './civitaiUploadHelpers.ts';
+import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
+
+type ScheduleFilterMode = 'all' | 'model' | 'image';
+
+const WEEKDAY_HEADERS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const IMAGE_MIN_LEAD_MS = 10 * 60 * 1000;
+
+interface CivitaiFullScheduleTabProps {
+  drafts: CivitaiDraftModelItem[];
+  scheduledImages: CivitaiScheduledImagePostItem[];
+  isLoading: boolean;
+  onRefreshDrafts: () => Promise<void> | void;
+  onEditModel: (modelId: number, versionId?: number | null) => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+}
+
+/**
+ * Full-width Civitai Schedule tab displaying scheduled models/versions and image posts
+ * on a 7-column interactive month grid with drag-and-drop rescheduling and a right-hand side panel.
+ */
+export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
+  drafts,
+  scheduledImages,
+  isLoading,
+  onRefreshDrafts,
+  onEditModel,
+  onPushToast,
+}) => {
+  const today = useMemo(() => new Date(), []);
+  const [viewYear, setViewYear] = useState(() => today.getFullYear());
+  const [viewMonth, setViewMonth] = useState(() => today.getMonth());
+  const [filterMode, setFilterMode] = useState<ScheduleFilterMode>('all');
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropTargetDayKey, setDropTargetDayKey] = useState<string | null>(null);
+
+  const allScheduledByDay = useMemo(
+    () => extractScheduledReleasesByDay(drafts, null, scheduledImages),
+    [drafts, scheduledImages]
+  );
+
+  const { filteredByDay, entryByKey, upcomingEntries, counts } = useMemo(() => {
+    const filtered = new Map<string, ScheduledReleaseEntry[]>();
+    const index = new Map<string, ScheduledReleaseEntry>();
+    const allList: ScheduledReleaseEntry[] = [];
+    let modelCount = 0;
+    let imageCount = 0;
+
+    for (const [dayKey, entries] of allScheduledByDay.entries()) {
+      const kept: ScheduledReleaseEntry[] = [];
+      for (const entry of entries) {
+        index.set(entry.key, entry);
+        if (entry.kind === 'image') imageCount += 1;
+        else modelCount += 1;
+        if (filterMode === 'all' || entry.kind === filterMode) {
+          kept.push(entry);
+          allList.push(entry);
+        }
+      }
+      if (kept.length > 0) filtered.set(dayKey, kept);
+    }
+
+    allList.sort((a, b) => new Date(a.iso).getTime() - new Date(b.iso).getTime());
+    const nowMs = Date.now();
+    const upcoming = allList.filter((e) => new Date(e.iso).getTime() >= nowMs);
+
+    return {
+      filteredByDay: filtered,
+      entryByKey: index,
+      upcomingEntries: upcoming.length > 0 ? upcoming : allList,
+      counts: { total: modelCount + imageCount, models: modelCount, images: imageCount },
+    };
+  }, [allScheduledByDay, filterMode]);
+
+  const selectedEntry = selectedKey ? entryByKey.get(selectedKey) ?? null : null;
+  const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
+  const monthHeading = useMemo(
+    () =>
+      new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, {
+        month: 'long',
+        year: 'numeric',
+      }),
+    [viewYear, viewMonth]
+  );
+
+  const shiftMonth = (delta: number) => {
+    const next = new Date(viewYear, viewMonth + delta, 1);
+    setViewYear(next.getFullYear());
+    setViewMonth(next.getMonth());
+  };
+
+  const jumpToToday = () => {
+    const now = new Date();
+    setViewYear(now.getFullYear());
+    setViewMonth(now.getMonth());
+  };
+
+  const handleSelectEntry = (entry: ScheduledReleaseEntry) => {
+    setSelectedKey(entry.key);
+    setActionError(null);
+    const d = new Date(entry.iso);
+    if (!Number.isNaN(d.getTime())) {
+      setViewYear(d.getFullYear());
+      setViewMonth(d.getMonth());
+    }
+  };
+
+  const handleReschedule = async (entry: ScheduledReleaseEntry, nextIso: string) => {
+    setBusyKey(entry.key);
+    setActionError(null);
+    try {
+      if (entry.kind === 'image') {
+        if (!entry.civitaiPostId) throw new Error('Missing Civitai post ID for image post.');
+        await api.publishOrScheduleCivitaiPost(entry.civitaiPostId, {
+          action: 'schedule',
+          scheduledAt: nextIso,
+        });
+      } else {
+        if (!entry.modelId) throw new Error('Missing Civitai model ID.');
+        await api.publishOrRescheduleCivitaiModel({
+          targetType: entry.targetType ?? 'model',
+          modelId: entry.modelId,
+          versionId: entry.targetType === 'version' ? entry.versionId ?? undefined : undefined,
+          versionIds: entry.targetType !== 'version' ? entry.versionIds : undefined,
+          action: 'schedule',
+          scheduledAt: nextIso,
+        });
+      }
+      invalidateCivitaiScheduleCache();
+      await onRefreshDrafts();
+      const when = formatDateTimeLabel(nextIso) ?? nextIso;
+      onPushToast?.(`Rescheduled "${entry.label}" to ${when}`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to reschedule item on Civitai.';
+      setActionError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePublishNow = async (entry: ScheduledReleaseEntry) => {
+    setBusyKey(entry.key);
+    setActionError(null);
+    try {
+      if (entry.kind === 'image') {
+        if (!entry.civitaiPostId) throw new Error('Missing Civitai post ID for image post.');
+        await api.publishOrScheduleCivitaiPost(entry.civitaiPostId, {
+          action: 'publish',
+          scheduledAt: null,
+        });
+      } else {
+        if (!entry.modelId) throw new Error('Missing Civitai model ID.');
+        await api.publishOrRescheduleCivitaiModel({
+          targetType: entry.targetType ?? 'model',
+          modelId: entry.modelId,
+          versionId: entry.targetType === 'version' ? entry.versionId ?? undefined : undefined,
+          versionIds: entry.targetType !== 'version' ? entry.versionIds : undefined,
+          action: 'publish',
+        });
+      }
+      invalidateCivitaiScheduleCache();
+      setSelectedKey(null);
+      await onRefreshDrafts();
+      onPushToast?.(`Published "${entry.label}" on Civitai`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to publish item on Civitai.';
+      setActionError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDropOnDay = (targetDayKey: string, droppedKey: string | null) => {
+    setDraggingKey(null);
+    setDropTargetDayKey(null);
+    if (!droppedKey || busyKey) return;
+    const entry = entryByKey.get(droppedKey);
+    if (!entry || entry.dayKey === targetDayKey) return;
+
+    const nextIso = buildRescheduledIsoForDay(entry.iso, targetDayKey);
+    const minLeadMs = entry.kind === 'image' ? IMAGE_MIN_LEAD_MS - 30_000 : 0;
+    if (!nextIso || new Date(nextIso).getTime() <= Date.now() + minLeadMs) {
+      const msg =
+        entry.kind === 'image'
+          ? `Cannot move "${entry.label}" to that date/time — image posts must be scheduled at least 10 minutes ahead.`
+          : `Cannot move "${entry.label}" to a time in the past.`;
+      onPushToast?.(msg, 'warning');
+      setSelectedKey(entry.key);
+      setActionError(msg);
+      return;
+    }
+
+    setSelectedKey(entry.key);
+    void handleReschedule(entry, nextIso);
+  };
+
+  return (
+    <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4">
+      {/* Toolbar header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CalendarDays className="w-4 h-4 text-indigo-400 shrink-0" />
+          <div>
+            <h3 className="text-sm font-display font-semibold text-zinc-100">
+              Release Schedule
+            </h3>
+            <p className="text-[11px] text-zinc-400">
+              Click any item to edit or reschedule, or drag a row onto another date.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Type filter */}
+          <div className="inline-flex rounded-lg bg-zinc-950 border border-zinc-800 p-0.5 text-[11px]">
+            {(
+              [
+                { id: 'all', label: `All (${counts.total})` },
+                { id: 'model', label: `Models (${counts.models})` },
+                { id: 'image', label: `Images (${counts.images})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFilterMode(opt.id)}
+                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap font-mono tabular-nums ${
+                  filterMode === opt.id
+                    ? 'bg-zinc-800 text-zinc-100 font-medium'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Month controls */}
+          <div className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 border border-zinc-800 px-1 py-0.5">
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              aria-label="Previous month"
+              className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-xs font-semibold text-zinc-100 tabular-nums min-w-[116px] text-center select-none">
+              {monthHeading}
+            </span>
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              aria-label="Next month"
+              className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={jumpToToday}
+            className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium cursor-pointer"
+          >
+            Today
+          </button>
+
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => void onRefreshDrafts()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main split: full month grid + right-hand interactive side panel */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_316px] gap-4 items-start">
+        <div className="space-y-2 min-w-0">
+          <div className="grid grid-cols-7 gap-1.5 text-center">
+            {WEEKDAY_HEADERS.map((day) => (
+              <div
+                key={day}
+                className="text-[11px] font-medium text-zinc-400 py-1 select-none"
+              >
+                {day}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5">
+            {cells.map((cell, index) => (
+              <CivitaiCalendarDayCell
+                key={cell.dayKey}
+                cell={cell}
+                cellIndex={index}
+                entries={filteredByDay.get(cell.dayKey) ?? []}
+                selectedKey={selectedKey}
+                busyKey={busyKey}
+                draggingKey={draggingKey}
+                isDropTarget={
+                  Boolean(draggingKey) &&
+                  dropTargetDayKey === cell.dayKey &&
+                  entryByKey.get(draggingKey!)?.dayKey !== cell.dayKey
+                }
+                onSelectEntry={handleSelectEntry}
+                onDragStartEntry={(entry) => setDraggingKey(entry.key)}
+                onDragEndEntry={() => {
+                  setDraggingKey(null);
+                  setDropTargetDayKey(null);
+                }}
+                onDragOverDay={(dayKey) => setDropTargetDayKey(dayKey)}
+                onDragLeaveDay={(dayKey) =>
+                  setDropTargetDayKey((prev) => (prev === dayKey ? null : prev))
+                }
+                onDropOnDay={handleDropOnDay}
+              />
+            ))}
+          </div>
+
+          <CivitaiScheduleLegend />
+        </div>
+
+        <CivitaiCalendarSidePanel
+          selectedEntry={selectedEntry}
+          upcomingEntries={upcomingEntries}
+          drafts={drafts}
+          scheduledImages={scheduledImages}
+          isBusy={Boolean(busyKey)}
+          actionError={actionError}
+          onSelectEntry={handleSelectEntry}
+          onCloseSelection={() => {
+            setSelectedKey(null);
+            setActionError(null);
+          }}
+          onReschedule={handleReschedule}
+          onPublishNow={handlePublishNow}
+          onEditModel={onEditModel}
+        />
+      </div>
+    </section>
+  );
+};

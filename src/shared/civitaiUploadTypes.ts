@@ -141,6 +141,7 @@ export interface CivitaiScheduledImagePostItem {
   thumbnailUrl: string;
   characterName: string | null;
   filename: string;
+  draftUrl?: string | null;
 }
 
 export interface CivitaiModelUploadContextResponse {

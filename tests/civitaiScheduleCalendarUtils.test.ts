@@ -7,6 +7,7 @@ import type {
 } from '../src/shared/civitaiUploadTypes.ts';
 import {
   buildMonthGrid,
+  buildRescheduledIsoForDay,
   classifyScheduledDay,
   extractScheduledReleasesByDay,
   formatSameDayScheduleMessage,
@@ -261,5 +262,52 @@ describe('civitaiScheduleCalendarUtils', () => {
     assert.equal(results[0].thumbnailUrl, '/api/images/10/thumb');
     assert.equal(results[0].characterName, 'Violet');
     assert.equal(results[0].title, 'Holiday Set');
+    assert.equal(results[0].draftUrl, 'https://civitai.com/posts/9001/edit');
+  });
+
+  it('preserves local HH:mm time when moving a scheduled item to another calendar day', () => {
+    const originalIso = makeLocalIso(2026, 11, 10, 15, 45);
+    const movedIso = buildRescheduledIsoForDay(originalIso, '2026-12-18');
+    assert.ok(movedIso);
+    const moved = new Date(movedIso);
+    assert.equal(toLocalDayKey(moved), '2026-12-18');
+    assert.equal(moved.getHours(), 15);
+    assert.equal(moved.getMinutes(), 45);
+    assert.equal(buildRescheduledIsoForDay(originalIso, 'invalid'), null);
+  });
+
+  it('attaches actionable model, version, and image post metadata for full calendar editing', () => {
+    const scheduledImages: CivitaiScheduledImagePostItem[] = [
+      {
+        civitaiPostId: 812,
+        title: 'Winter Studio',
+        scheduledAt: makeLocalIso(2026, 11, 10, 11, 0),
+        imageId: 55,
+        imageCount: 2,
+        thumbnailUrl: '/api/images/55/thumb',
+        characterName: 'Donna',
+        filename: 'donna_winter.png',
+        draftUrl: 'https://civitai.com/posts/812/edit',
+      },
+    ];
+
+    const byDay = extractScheduledReleasesByDay(sampleDrafts, null, scheduledImages);
+    const dec10 = byDay.get('2026-12-10') ?? [];
+    const versionEntry = dec10.find((e) => e.key === 'version-501');
+    const imageEntry = dec10.find((e) => e.key === 'post-812');
+    const modelEntry = dec10.find((e) => e.key === 'model-101');
+
+    assert.equal(versionEntry?.targetType, 'version');
+    assert.equal(versionEntry?.modelId, 103);
+    assert.equal(versionEntry?.versionId, 501);
+    assert.equal(versionEntry?.baseModel, 'Flux.1 D');
+
+    assert.equal(modelEntry?.targetType, 'model');
+    assert.equal(modelEntry?.modelId, 101);
+    assert.equal(modelEntry?.url, 'https://civitai.com/models/101');
+
+    assert.equal(imageEntry?.civitaiPostId, 812);
+    assert.equal(imageEntry?.imageId, 55);
+    assert.equal(imageEntry?.draftUrl, 'https://civitai.com/posts/812/edit');
   });
 });

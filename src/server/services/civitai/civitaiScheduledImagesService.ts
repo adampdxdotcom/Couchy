@@ -7,6 +7,7 @@ interface ScheduledImageRow {
   image_id: number;
   title: string | null;
   scheduled_at: string | null;
+  draft_url: string | null;
   filename: string | null;
   character_name: string | null;
 }
@@ -24,6 +25,7 @@ export function listLocalScheduledCivitaiImagePosts(
               d.image_id,
               d.title,
               d.scheduled_at,
+              d.draft_url,
               i.filename,
               (
                 SELECT c.name
@@ -54,6 +56,7 @@ export function listLocalScheduledCivitaiImagePosts(
       imageIds: Set<number>;
       characterName: string | null;
       filename: string;
+      draftUrl: string | null;
     }
   >();
 
@@ -71,6 +74,7 @@ export function listLocalScheduledCivitaiImagePosts(
     const cleanTitle = (row.title || '').trim();
     const cleanChar = (row.character_name || '').trim() || null;
     const cleanFilename = (row.filename || '').trim();
+    const cleanDraftUrl = (row.draft_url || '').trim() || null;
 
     if (!existing) {
       grouped.set(postId, {
@@ -81,11 +85,13 @@ export function listLocalScheduledCivitaiImagePosts(
         imageIds: new Set([imageId]),
         characterName: cleanChar,
         filename: cleanFilename,
+        draftUrl: cleanDraftUrl,
       });
     } else {
       existing.imageIds.add(imageId);
       if (!existing.title && cleanTitle) existing.title = cleanTitle;
       if (!existing.characterName && cleanChar) existing.characterName = cleanChar;
+      if (!existing.draftUrl && cleanDraftUrl) existing.draftUrl = cleanDraftUrl;
     }
   }
 
@@ -99,6 +105,7 @@ export function listLocalScheduledCivitaiImagePosts(
       thumbnailUrl: `/api/images/${entry.imageId}/thumb`,
       characterName: entry.characterName,
       filename: entry.filename,
+      draftUrl: entry.draftUrl,
     }))
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
 }

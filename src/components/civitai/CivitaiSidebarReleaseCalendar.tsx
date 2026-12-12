@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarClock, ChevronLeft, ChevronRight, Maximize2 } from 'lucide-react';
 import type {
   CivitaiDraftModelItem,
   CivitaiScheduledImagePostItem,
@@ -20,6 +20,7 @@ interface CivitaiSidebarReleaseCalendarProps {
   drafts: CivitaiDraftModelItem[];
   scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoading?: boolean;
+  onOpenFullCalendar?: () => void;
 }
 
 const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
@@ -62,6 +63,7 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
   drafts,
   scheduledImages = [],
   isLoading = false,
+  onOpenFullCalendar,
 }) => {
   const canHover = useSupportsHover();
   const today = useMemo(() => new Date(), []);
@@ -150,10 +152,23 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
     <div className="p-4 space-y-2.5">
       {/* Header row matching Badges / Leaderboard sidebar sections */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-zinc-400">
-          Release Calendar{' '}
-          <span className="font-mono tabular-nums text-zinc-500">({totalScheduledCount})</span>
-        </span>
+        <div className="inline-flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] font-medium text-zinc-400 truncate">
+            Release Calendar{' '}
+            <span className="font-mono tabular-nums text-zinc-500">({totalScheduledCount})</span>
+          </span>
+          {onOpenFullCalendar && (
+            <button
+              type="button"
+              onClick={onOpenFullCalendar}
+              title="Open full Schedule calendar"
+              aria-label="Open full Schedule calendar"
+              className="p-1 rounded-md text-zinc-500 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer transition-colors shrink-0"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
         <div className="inline-flex items-center gap-1 shrink-0">
           <button
             type="button"
