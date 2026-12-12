@@ -25,11 +25,18 @@ export function listLocalScheduledCivitaiImagePosts(
               d.title,
               d.scheduled_at,
               i.filename,
-              c.name AS character_name
+              (
+                SELECT c.name
+                FROM image_characters ic
+                JOIN characters c ON c.id = ic.character_id
+                WHERE ic.image_content_hash = i.content_hash
+                  AND ic.status IN ('confirmed', 'suggested')
+                ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, ic.id ASC
+                LIMIT 1
+              ) AS character_name
        FROM image_civitai_drafts d
        JOIN images i ON i.id = d.image_id
-       LEFT JOIN characters c ON c.id = i.character_id
-       WHERE d.status = 'scheduled'
+       WHERE LOWER(d.status) = 'scheduled'
          AND d.scheduled_at IS NOT NULL
          AND TRIM(d.scheduled_at) != ''
          AND COALESCE(i.is_missing, 0) = 0

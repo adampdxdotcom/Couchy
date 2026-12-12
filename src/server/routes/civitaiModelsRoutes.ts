@@ -119,7 +119,16 @@ civitaiModelsRouter.get('/upload-context', async (_req, res) => {
 civitaiModelsRouter.get('/drafts', async (_req, res) => {
   try {
     const data = await listCivitaiDraftAndScheduledModels();
-    const scheduledImages = listLocalScheduledCivitaiImagePosts();
+    let scheduledImages: ReturnType<typeof listLocalScheduledCivitaiImagePosts> = [];
+    try {
+      scheduledImages = listLocalScheduledCivitaiImagePosts();
+    } catch (localErr) {
+      logger.warn(
+        'CivitaiScheduledImages',
+        'Failed to load local scheduled image posts for drafts calendar',
+        getErrorMessage(localErr, 'Unknown SQLite error')
+      );
+    }
     res.json({ ...data, scheduledImages });
   } catch (err) {
     const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;

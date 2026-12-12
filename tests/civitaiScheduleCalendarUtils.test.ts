@@ -13,6 +13,7 @@ import {
   toLocalDayKey,
 } from '../src/components/civitai/civitaiScheduleCalendarUtils.ts';
 import { listLocalScheduledCivitaiImagePosts } from '../src/server/services/civitai/civitaiScheduledImagesService.ts';
+import { runMigrations } from '../src/server/db.ts';
 
 function makeLocalIso(year: number, monthIndex: number, day: number, hour: number, minute: number): string {
   return new Date(year, monthIndex, day, hour, minute, 0, 0).toISOString();
@@ -220,43 +221,36 @@ describe('civitaiScheduleCalendarUtils', () => {
     assert.equal(classifyScheduledDay(withoutPost.get('2026-12-10') ?? []), 'model');
   });
 
-  it('groups locally scheduled Civitai image posts by post ID and omits missing/non-scheduled rows', () => {
+  it('groups locally scheduled Civitai image posts against real migrated schema and resolves linked characters', () => {
     const memDb = new Database(':memory:');
-    memDb.exec(`
-      CREATE TABLE characters (id INTEGER PRIMARY KEY, name TEXT);
-      CREATE TABLE images (id INTEGER PRIMARY KEY, filename TEXT, character_id INTEGER, is_missing INTEGER DEFAULT 0);
-      CREATE TABLE image_civitai_drafts (
-        id INTEGER PRIMARY KEY,
-        image_id INTEGER NOT NULL,
-        civitai_post_id INTEGER NOT NULL,
-        title TEXT,
-        status TEXT NOT NULL,
-        scheduled_at TEXT
-      );
-    `);
+    runMigrations(memDb);
 
     memDb.prepare('INSERT INTO characters (id, name) VALUES (1, ?)').run('Violet');
+    const insertImg = memDb.prepare(
+      `INSERT INTO images (id, content_hash, relative_path, filename, file_size, file_mtime, is_missing)
+       VALUES (?, ?, ?, ?, 1024, '2026-12-10T00:00:00.000Z', ?)`
+    );
+    insertImg.run(10, 'hash-10', 'stack_1.png', 'stack_1.png', 0);
+    insertImg.run(11, 'hash-11', 'stack_2.png', 'stack_2.png', 0);
+    insertImg.run(12, 'hash-12', 'draft_only.png', 'draft_only.png', 0);
+    insertImg.run(13, 'hash-13', 'missing.png', 'missing.png', 1);
+
     memDb
-      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
-      .run(10, 'stack_1.png', 1, 0);
-    memDb
-      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
-      .run(11, 'stack_2.png', 1, 0);
-    memDb
-      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
-      .run(12, 'draft_only.png', 1, 0);
-    memDb
-      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
-      .run(13, 'missing.png', 1, 1);
+      .prepare(
+        `INSERT INTO image_characters (image_id, image_content_hash, character_id, status)
+         VALUES (10, 'hash-10', 1, 'confirmed')`
+      )
+      .run();
 
     const t1 = '2026-12-20T18:00:00.000Z';
     const insertDraft = memDb.prepare(
-      'INSERT INTO image_civitai_drafts (image_id, civitai_post_id, title, status, scheduled_at) VALUES (?, ?, ?, ?, ?)'
+      `INSERT INTO image_civitai_drafts (image_id, image_content_hash, civitai_post_id, draft_url, title, status, scheduled_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
-    insertDraft.run(10, 9001, 'Holiday Set', 'scheduled', t1);
-    insertDraft.run(11, 9001, 'Holiday Set', 'scheduled', t1);
-    insertDraft.run(12, 9002, 'Draft Only', 'draft', t1);
-    insertDraft.run(13, 9003, 'Missing Image', 'scheduled', t1);
+    insertDraft.run(10, 'hash-10', 9001, 'https://civitai.com/posts/9001/edit', 'Holiday Set', 'scheduled', t1);
+    insertDraft.run(11, 'hash-11', 9001, 'https://civitai.com/posts/9001/edit', 'Holiday Set', 'scheduled', t1);
+    insertDraft.run(12, 'hash-12', 9002, 'https://civitai.com/posts/9002/edit', 'Draft Only', 'draft', t1);
+    insertDraft.run(13, 'hash-13', 9003, 'https://civitai.com/posts/9003/edit', 'Missing Image', 'scheduled', t1);
 
     const results = listLocalScheduledCivitaiImagePosts(memDb);
     memDb.close();
