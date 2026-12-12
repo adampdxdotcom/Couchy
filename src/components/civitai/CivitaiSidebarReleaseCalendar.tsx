@@ -1,14 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../../shared/civitaiUploadTypes.ts';
 import {
   buildMonthGrid,
+  classifyScheduledDay,
   extractScheduledReleasesByDay,
   type ScheduledReleaseEntry,
 } from './civitaiScheduleCalendarUtils.ts';
+import {
+  CivitaiScheduleDayTooltip,
+  CivitaiScheduleLegend,
+  getScheduledDayStyles,
+} from './CivitaiScheduleDayTooltip.tsx';
 
 interface CivitaiSidebarReleaseCalendarProps {
   drafts: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoading?: boolean;
 }
 
@@ -45,11 +55,12 @@ function formatSelectedDayMessage(entries: ScheduledReleaseEntry[]): string | nu
 
 /**
  * Always-visible mini release calendar rendered at the bottom of the Civitai profile sidebar.
- * Highlights dates with scheduled releases, previews them on desktop hover, and reveals
- * an inline summary on tap/click (no hover popovers on mobile).
+ * Highlights dates with scheduled models (amber), scheduled images (blue), or both (green),
+ * previews them with thumbnails on desktop hover, and reveals an inline summary on tap/click.
  */
 export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalendarProps> = ({
   drafts,
+  scheduledImages = [],
   isLoading = false,
 }) => {
   const canHover = useSupportsHover();
@@ -59,7 +70,10 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
   const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
   const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
 
-  const scheduledByDay = useMemo(() => extractScheduledReleasesByDay(drafts), [drafts]);
+  const scheduledByDay = useMemo(
+    () => extractScheduledReleasesByDay(drafts, null, scheduledImages),
+    [drafts, scheduledImages]
+  );
 
   const { totalScheduledCount, viewedMonthScheduledCount, nextScheduledEntry } = useMemo(() => {
     let total = 0;
@@ -115,7 +129,22 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
   };
 
   const selectedEntries = selectedDayKey ? scheduledByDay.get(selectedDayKey) ?? [] : [];
+  const selectedCategory = classifyScheduledDay(selectedEntries);
   const selectedNotice = formatSelectedDayMessage(selectedEntries);
+  const selectedImageThumbs = selectedEntries.filter((e) => e.kind === 'image' && e.thumbnailUrl);
+
+  const summaryClasses =
+    selectedCategory === 'both'
+      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+      : selectedCategory === 'image'
+      ? 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+      : 'bg-amber-500/10 border-amber-500/30 text-amber-200';
+  const summaryIconClass =
+    selectedCategory === 'both'
+      ? 'text-emerald-400'
+      : selectedCategory === 'image'
+      ? 'text-sky-400'
+      : 'text-amber-400';
 
   return (
     <div className="p-4 space-y-2.5">
@@ -162,17 +191,13 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
           {cells.map((cell, index) => {
             const entries = scheduledByDay.get(cell.dayKey) ?? [];
             const hasScheduled = entries.length > 0;
+            const category = classifyScheduledDay(entries);
             const isSelected = selectedDayKey === cell.dayKey;
             const showDesktopTooltip = canHover && hasScheduled && hoveredDayKey === cell.dayKey;
-
-            // Keep hover tooltip anchored inside the narrow sidebar boundaries
-            const colIndex = index % 7;
-            const tooltipPositionClass =
-              colIndex <= 1
-                ? 'left-0'
-                : colIndex >= 5
-                ? 'right-0'
-                : 'left-1/2 -translate-x-1/2';
+            const { cellClass, dotClass } = getScheduledDayStyles(category, {
+              isSelected,
+              inCurrentMonth: cell.inCurrentMonth,
+            });
 
             return (
               <div
@@ -196,70 +221,64 @@ export const CivitaiSidebarReleaseCalendar: React.FC<CivitaiSidebarReleaseCalend
                       : cell.dayKey
                   }
                   aria-pressed={isSelected}
-                  className={`w-full min-h-[30px] rounded-md flex flex-col items-center justify-center gap-0.5 text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-amber-500/20 border border-amber-500/70 text-amber-100 font-semibold'
-                      : hasScheduled
-                      ? 'bg-amber-500/10 border border-amber-500/25 text-amber-200 hover:bg-amber-500/20'
-                      : cell.inCurrentMonth
-                      ? 'text-zinc-300 hover:bg-zinc-800/70 border border-transparent'
-                      : 'text-zinc-600 hover:bg-zinc-900 border border-transparent'
-                  } ${cell.isToday && !isSelected ? 'ring-1 ring-zinc-600' : ''}`}
+                  className={`w-full min-h-[30px] rounded-md flex flex-col items-center justify-center gap-0.5 text-[11px] font-mono tabular-nums transition-colors ${cellClass} ${
+                    cell.isToday && !isSelected ? 'ring-1 ring-zinc-600' : ''
+                  }`}
                 >
                   <span className="leading-none">{cell.dayNumber}</span>
-                  <span
-                    className={`w-1 h-1 rounded-full ${
-                      hasScheduled ? 'bg-amber-400' : 'bg-transparent'
-                    }`}
-                    aria-hidden="true"
-                  />
+                  <span className={`w-1 h-1 rounded-full ${dotClass}`} aria-hidden="true" />
                 </button>
 
                 {/* Desktop-only hover preview; omitted on touch/mobile */}
                 {showDesktopTooltip && (
-                  <div
-                    role="tooltip"
-                    className={`pointer-events-none absolute z-30 bottom-full ${tooltipPositionClass} mb-1.5 w-44 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 shadow-lg text-left space-y-1`}
-                  >
-                    <div className="text-[10px] font-medium text-amber-300">
-                      Scheduled releases
-                    </div>
-                    {entries.slice(0, 4).map((entry) => (
-                      <div key={entry.key} className="text-[11px] text-zinc-200 leading-snug">
-                        <span className="font-medium break-words">{entry.label}</span>
-                        <span className="text-zinc-500"> · </span>
-                        <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
-                          {entry.timeLabel}
-                        </span>
-                      </div>
-                    ))}
-                    {entries.length > 4 && (
-                      <div className="text-[10px] text-zinc-400">
-                        +{entries.length - 4} more scheduled
-                      </div>
-                    )}
-                  </div>
+                  <CivitaiScheduleDayTooltip
+                    entries={entries}
+                    category={category}
+                    cellIndex={index}
+                    heading="Scheduled releases"
+                  />
                 )}
               </div>
             );
           })}
         </div>
+
+        <CivitaiScheduleLegend />
       </div>
 
       {/* Inline summary on tap/click (primary read-out on mobile, persistent summary on desktop) */}
       {selectedNotice ? (
         <div
           role="status"
-          className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-snug"
+          className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-[11px] leading-snug ${summaryClasses}`}
         >
-          <CalendarClock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-          <span>{selectedNotice}</span>
+          <CalendarClock className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${summaryIconClass}`} />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <span>{selectedNotice}</span>
+            {selectedImageThumbs.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {selectedImageThumbs.slice(0, 4).map((entry) => (
+                  <img
+                    key={entry.key}
+                    src={entry.thumbnailUrl!}
+                    alt={entry.label}
+                    title={`${entry.label} · ${entry.timeLabel}`}
+                    className="w-7 h-7 rounded object-cover border border-sky-500/40 bg-zinc-950"
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : viewedMonthScheduledCount === 0 && nextScheduledEntry ? (
         <button
           type="button"
           onClick={() => jumpToEntryMonth(nextScheduledEntry)}
-          className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer text-left transition-colors"
+          className={`text-[11px] cursor-pointer text-left transition-colors ${
+            nextScheduledEntry.kind === 'image'
+              ? 'text-sky-300 hover:text-sky-200'
+              : 'text-amber-300 hover:text-amber-200'
+          }`}
         >
           Next scheduled:{' '}
           {new Date(nextScheduledEntry.iso).toLocaleDateString(undefined, {

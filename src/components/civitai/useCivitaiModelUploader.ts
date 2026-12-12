@@ -10,7 +10,9 @@ import type {
   CivitaiModelUploadContextResponse,
   CivitaiModelUploadJob,
   CivitaiModelUploadMode,
+  CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
+import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
 import type { CivitaiUploadFormFieldsState } from './CivitaiModelDetailsFields.tsx';
 import { getDefaultScheduleLocalValue, isLoraAlreadyOnCivitai } from './civitaiUploadHelpers.ts';
 import {
@@ -30,6 +32,7 @@ export type UploaderSubTab = 'upload' | 'drafts';
 interface UseCivitaiModelUploaderOptions {
   onRefreshWorkspaceProfile?: () => void;
   drafts?: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoadingDrafts?: boolean;
   draftsError?: string | null;
   onRefreshDrafts?: () => Promise<void> | void;
@@ -47,6 +50,7 @@ interface UseCivitaiModelUploaderOptions {
 export function useCivitaiModelUploader({
   onRefreshWorkspaceProfile,
   drafts: externalDrafts,
+  scheduledImages: externalScheduledImages,
   isLoadingDrafts: externalIsLoadingDrafts,
   draftsError: externalDraftsError,
   onRefreshDrafts,
@@ -61,12 +65,16 @@ export function useCivitaiModelUploader({
   const [subTab, setSubTab] = useState<UploaderSubTab>('upload');
   const [context, setContext] = useState<CivitaiModelUploadContextResponse | null>(null);
   const [localDrafts, setLocalDrafts] = useState<CivitaiDraftModelItem[]>([]);
+  const [localScheduledImages, setLocalScheduledImages] = useState<CivitaiScheduledImagePostItem[]>(
+    []
+  );
   const [isLoadingContext, setIsLoadingContext] = useState(true);
   const [localIsLoadingDrafts, setLocalIsLoadingDrafts] = useState(!isDraftsControlled);
   const [contextError, setContextError] = useState<string | null>(null);
   const [localDraftsError, setLocalDraftsError] = useState<string | null>(null);
 
   const drafts = externalDrafts ?? localDrafts;
+  const scheduledImages = externalScheduledImages ?? localScheduledImages;
   const isLoadingDrafts = externalIsLoadingDrafts ?? localIsLoadingDrafts;
   const draftsError = externalDraftsError !== undefined ? externalDraftsError : localDraftsError;
 
@@ -148,6 +156,7 @@ export function useCivitaiModelUploader({
     try {
       const data = await api.listCivitaiDraftAndScheduledModels();
       setLocalDrafts(data.items);
+      setLocalScheduledImages(data.scheduledImages ?? []);
     } catch (err: any) {
       setLocalDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
     } finally {
@@ -263,6 +272,7 @@ export function useCivitaiModelUploader({
   );
 
   const handleUploadCompleted = useCallback(() => {
+    invalidateCivitaiScheduleCache();
     void loadUploadContext();
     void loadDrafts();
     onRefreshWorkspaceProfile?.();
@@ -379,6 +389,7 @@ export function useCivitaiModelUploader({
     setSubTab,
     context,
     drafts,
+    scheduledImages,
     isLoadingContext,
     isLoadingDrafts,
     contextError,

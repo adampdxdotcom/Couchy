@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarClock, FileEdit, Loader2, Send } from 'lucide-react';
 import type { CivitaiPostPublishMode } from '../../shared/apiTypes.ts';
+import { CivitaiScheduleCalendarPicker } from '../civitai/CivitaiScheduleCalendarPicker.tsx';
+import {
+  invalidateCivitaiScheduleCache,
+  useCivitaiScheduleData,
+} from '../civitai/useCivitaiScheduleData.ts';
 
 const MIN_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 
@@ -81,7 +86,7 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
   onChangePublishMode,
   onChangeScheduledAtLocal,
 }) => {
-  const minLocal = formatDefaultLocalSchedule(10);
+  const { drafts, scheduledImages } = useCivitaiScheduleData(publishMode === 'schedule');
 
   return (
     <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-3 space-y-2.5">
@@ -121,21 +126,13 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
       </div>
 
       {publishMode === 'schedule' && (
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-0.5">
-          <label
-            htmlFor="civitai-post-schedule-at"
-            className="text-[11px] text-zinc-400 whitespace-nowrap"
-          >
-            Publish at (local time):
-          </label>
-          <input
-            id="civitai-post-schedule-at"
-            type="datetime-local"
+        <div className="pt-1">
+          <CivitaiScheduleCalendarPicker
             value={scheduledAtLocal}
-            min={minLocal}
+            onChange={onChangeScheduledAtLocal}
+            drafts={drafts}
+            scheduledImages={scheduledImages}
             disabled={disabled}
-            onChange={(e) => onChangeScheduledAtLocal(e.target.value)}
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100 text-[11px] font-mono tabular-nums focus:outline-none focus:border-violet-500 disabled:opacity-60"
           />
         </div>
       )}
@@ -155,6 +152,8 @@ export const CivitaiPublishModeSelector: React.FC<CivitaiPublishModeSelectorProp
 interface CivitaiExistingPostPublishBarProps {
   status: 'draft' | 'scheduled';
   scheduledAt?: string | null;
+  /** Excludes the current post from same-day calendar warnings while rescheduling. */
+  excludePostId?: number | null;
   isBusy: boolean;
   errorMsg?: string | null;
   onPublishNow: () => Promise<void> | void;
@@ -168,6 +167,7 @@ interface CivitaiExistingPostPublishBarProps {
 export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishBarProps> = ({
   status,
   scheduledAt,
+  excludePostId = null,
   isBusy,
   errorMsg,
   onPublishNow,
@@ -176,20 +176,29 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
   const [localInput, setLocalInput] = useState(() => isoToLocalScheduleInput(scheduledAt));
   const [localError, setLocalError] = useState<string | null>(null);
+  const { drafts, scheduledImages } = useCivitaiScheduleData(showSchedulePicker);
 
   useEffect(() => {
     setLocalInput(isoToLocalScheduleInput(scheduledAt));
     setLocalError(null);
+    setShowSchedulePicker(false);
   }, [scheduledAt]);
 
-  const handleApplySchedule = () => {
+  const handlePublishClick = async () => {
+    setLocalError(null);
+    await onPublishNow();
+    invalidateCivitaiScheduleCache();
+  };
+
+  const handleApplySchedule = async () => {
     const validated = validateLocalScheduleInput(localInput);
     if (!validated.ok) {
       setLocalError(validated.error);
       return;
     }
     setLocalError(null);
-    void onSchedule(validated.iso);
+    await onSchedule(validated.iso);
+    invalidateCivitaiScheduleCache();
   };
 
   const displayError = localError || errorMsg;
@@ -200,10 +209,7 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => {
-            setLocalError(null);
-            void onPublishNow();
-          }}
+          onClick={() => void handlePublishClick()}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
         >
           {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
@@ -229,27 +235,40 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
       </div>
 
       {showSchedulePicker && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <input
-            type="datetime-local"
+        <div className="space-y-2 pt-1">
+          <CivitaiScheduleCalendarPicker
             value={localInput}
-            min={formatDefaultLocalSchedule(10)}
-            disabled={isBusy}
-            onChange={(e) => {
+            onChange={(nextVal) => {
               setLocalError(null);
-              setLocalInput(e.target.value);
+              setLocalInput(nextVal);
             }}
-            className="flex-1 min-w-[175px] px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100 text-[11px] font-mono tabular-nums focus:outline-none focus:border-violet-500 disabled:opacity-50"
-          />
-          <button
-            type="button"
+            drafts={drafts}
+            scheduledImages={scheduledImages}
+            excludeKey={excludePostId ? `post-${excludePostId}` : null}
             disabled={isBusy}
-            onClick={handleApplySchedule}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
-          >
-            {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{status === 'scheduled' ? 'Save Time' : 'Confirm Schedule'}</span>
-          </button>
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleApplySchedule()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+            >
+              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{status === 'scheduled' ? 'Save Time' : 'Confirm Schedule'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setLocalError(null);
+                setShowSchedulePicker(false);
+              }}
+              className="px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 

@@ -14,6 +14,7 @@ import type {
   CivitaiDraftModelItem,
   CivitaiDraftModelVersionSummary,
   CivitaiPublishActionRequest,
+  CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 import {
   formatDateTimeLabel,
@@ -23,9 +24,11 @@ import {
 } from './civitaiUploadHelpers.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
+import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
 
 interface CivitaiDraftsAndScheduledPanelProps {
   items: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoading: boolean;
   error: string | null;
   onRefresh: () => void;
@@ -45,6 +48,7 @@ interface ScheduleEditorState {
  */
 export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledPanelProps> = ({
   items,
+  scheduledImages = [],
   isLoading,
   error,
   onRefresh,
@@ -72,6 +76,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
             ? `Scheduled for ${formatDateTimeLabel(res.publishedAt) ?? res.publishedAt}.`
             : 'Published on Civitai.',
       });
+      invalidateCivitaiScheduleCache();
       onActionSuccess();
     } catch (err: any) {
       setFeedback({
@@ -132,6 +137,7 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
             value={scheduleEditor.value}
             onChange={(nextVal) => setScheduleEditor({ key, value: nextVal })}
             drafts={items}
+            scheduledImages={scheduledImages}
             excludeKey={key}
             disabled={isBusy}
           />

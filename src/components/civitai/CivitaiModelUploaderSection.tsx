@@ -5,6 +5,7 @@ import type {
   CivitaiDraftModelItem,
   CivitaiModelUploadJob,
   CivitaiModelUploadMode,
+  CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiLoraSelectorDropdown } from './CivitaiLoraSelectorDropdown.tsx';
 import { CivitaiEditTargetSelector } from './CivitaiEditTargetSelector.tsx';
@@ -19,6 +20,7 @@ interface CivitaiModelUploaderSectionProps {
   characters: CharacterProfile[];
   onRefreshWorkspaceProfile?: () => void;
   drafts?: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoadingDrafts?: boolean;
   draftsError?: string | null;
   onRefreshDrafts?: () => Promise<void> | void;
@@ -44,6 +46,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   characters,
   onRefreshWorkspaceProfile,
   drafts,
+  scheduledImages,
   isLoadingDrafts,
   draftsError,
   onRefreshDrafts,
@@ -57,6 +60,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   const uploader = useCivitaiModelUploader({
     onRefreshWorkspaceProfile,
     drafts,
+    scheduledImages,
     isLoadingDrafts,
     draftsError,
     onRefreshDrafts,
@@ -77,7 +81,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
   const { context, form, uploadMode, activeJob, isSubmitting, isLoadingEditDetails } = uploader;
 
   return (
-    <section className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+    <section className="bg-zinc-900 border border-zinc-800 rounded-xl">
       {/* Section Header */}
       <div className="px-5 py-3.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -145,6 +149,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
         {uploader.subTab === 'drafts' ? (
           <CivitaiDraftsAndScheduledPanel
             items={uploader.drafts}
+            scheduledImages={uploader.scheduledImages}
             isLoading={uploader.isLoadingDrafts}
             error={uploader.draftsError}
             onRefresh={() => void uploader.loadDrafts()}
@@ -297,6 +302,7 @@ export const CivitaiModelUploaderSection: React.FC<CivitaiModelUploaderSectionPr
               publishMode={uploader.publishMode}
               scheduleLocalValue={uploader.scheduleLocalValue}
               drafts={uploader.drafts}
+              scheduledImages={uploader.scheduledImages}
               selectedLora={uploader.selectedLora}
               editDetails={uploader.editDetails}
               editVersionId={uploader.editVersionId}

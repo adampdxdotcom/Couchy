@@ -14,6 +14,7 @@ import {
   CivitaiExistingPostPublishBar,
   formatScheduledLabel,
 } from './CivitaiPostScheduleControls.tsx';
+import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
 import type {
   CivitaiCommentRecord,
   CivitaiPostStatus,
@@ -108,6 +109,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
           'success'
         );
       }
+      invalidateCivitaiScheduleCache();
       onPostStatusUpdated?.();
     } catch (err: any) {
       setPublishError(err?.message || 'Failed to update Civitai post publish state.');
@@ -206,10 +208,11 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
             <CivitaiExistingPostPublishBar
               status={status}
               scheduledAt={scheduledAt}
+              excludePostId={primaryPostId}
               isBusy={isUpdatingPublish}
               errorMsg={publishError}
-              onPublishNow={() => void handlePublishAction('publish')}
-              onSchedule={(iso) => void handlePublishAction('schedule', iso)}
+              onPublishNow={() => handlePublishAction('publish')}
+              onSchedule={(iso) => handlePublishAction('schedule', iso)}
             />
           )}
         </div>

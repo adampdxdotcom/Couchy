@@ -1,19 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
-import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../../shared/civitaiUploadTypes.ts';
 import {
   buildMonthGrid,
+  classifyScheduledDay,
   extractScheduledReleasesByDay,
   formatSameDayScheduleMessage,
   parseLocalDayKey,
   splitDateTimeLocal,
 } from './civitaiScheduleCalendarUtils.ts';
+import {
+  CivitaiScheduleDayTooltip,
+  CivitaiScheduleLegend,
+  getScheduledDayStyles,
+} from './CivitaiScheduleDayTooltip.tsx';
 
 interface CivitaiScheduleCalendarPickerProps {
   value: string;
   onChange: (nextValue: string) => void;
   drafts: CivitaiDraftModelItem[];
-  /** Excludes the current item (e.g. `model-123` or `version-456`) when rescheduling. */
+  scheduledImages?: CivitaiScheduledImagePostItem[];
+  /** Excludes the current item (e.g. `model-123`, `version-456`, or `post-789`) when rescheduling. */
   excludeKey?: string | null;
   disabled?: boolean;
 }
@@ -37,14 +47,15 @@ function useSupportsHover(): boolean {
 }
 
 /**
- * Compact release-date calendar + time picker for scheduling Civitai uploads and drafts.
- * Marks days that already have scheduled releases, shows hover previews on desktop only,
- * and renders a non-blocking inline notice whenever the chosen day already has a release.
+ * Compact release-date calendar + time picker for scheduling Civitai models and image posts.
+ * Marks days with scheduled models (amber), scheduled images (blue), or both (green),
+ * shows desktop hover previews with thumbnails, and displays a non-blocking same-day summary.
  */
 export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPickerProps> = ({
   value,
   onChange,
   drafts,
+  scheduledImages = [],
   excludeKey = null,
   disabled = false,
 }) => {
@@ -63,8 +74,8 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
   }, [selectedDate]);
 
   const scheduledByDay = useMemo(
-    () => extractScheduledReleasesByDay(drafts, excludeKey),
-    [drafts, excludeKey]
+    () => extractScheduledReleasesByDay(drafts, excludeKey, scheduledImages),
+    [drafts, excludeKey, scheduledImages]
   );
 
   const cells = useMemo(() => buildMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
@@ -89,7 +100,9 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
   );
 
   const sameDayEntries = scheduledByDay.get(datePart) ?? [];
+  const sameDayCategory = classifyScheduledDay(sameDayEntries);
   const sameDayNotice = formatSameDayScheduleMessage(sameDayEntries);
+  const sameDayImageThumbs = sameDayEntries.filter((e) => e.kind === 'image' && e.thumbnailUrl);
 
   const shiftMonth = (delta: number) => {
     const next = new Date(viewYear, viewMonth + delta, 1);
@@ -107,6 +120,19 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
     if (disabled || !nextTime) return;
     onChange(`${datePart}T${nextTime.slice(0, 5)}`);
   };
+
+  const noticeClasses =
+    sameDayCategory === 'both'
+      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+      : sameDayCategory === 'image'
+      ? 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+      : 'bg-amber-500/10 border-amber-500/30 text-amber-200';
+  const noticeIconClass =
+    sameDayCategory === 'both'
+      ? 'text-emerald-400'
+      : sameDayCategory === 'image'
+      ? 'text-sky-400'
+      : 'text-amber-400';
 
   return (
     <div className="w-full max-w-[300px] space-y-2">
@@ -147,11 +173,17 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
 
         {/* Calendar day cells */}
         <div className="grid grid-cols-7 gap-1">
-          {cells.map((cell) => {
+          {cells.map((cell, index) => {
             const entries = scheduledByDay.get(cell.dayKey) ?? [];
             const hasScheduled = entries.length > 0;
+            const category = classifyScheduledDay(entries);
             const isSelected = cell.dayKey === datePart;
             const showDesktopTooltip = canHover && hasScheduled && hoveredDayKey === cell.dayKey;
+            const { cellClass, dotClass } = getScheduledDayStyles(category, {
+              isSelected,
+              inCurrentMonth: cell.inCurrentMonth,
+              isPast: cell.isPast,
+            });
 
             return (
               <div
@@ -174,54 +206,28 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
                       : cell.dayKey
                   }
                   aria-pressed={isSelected}
-                  className={`w-full min-h-[34px] sm:min-h-[30px] rounded-md flex flex-col items-center justify-center gap-0.5 text-xs font-mono tabular-nums transition-colors ${
-                    cell.isPast
-                      ? 'text-zinc-700 cursor-not-allowed'
-                      : isSelected
-                      ? 'bg-amber-500/20 border border-amber-500/70 text-amber-100 font-semibold cursor-pointer'
-                      : cell.inCurrentMonth
-                      ? 'text-zinc-200 hover:bg-zinc-800/80 border border-transparent cursor-pointer'
-                      : 'text-zinc-500 hover:bg-zinc-900 border border-transparent cursor-pointer'
-                  } ${cell.isToday && !isSelected ? 'ring-1 ring-zinc-700' : ''}`}
+                  className={`w-full min-h-[34px] sm:min-h-[30px] rounded-md flex flex-col items-center justify-center gap-0.5 text-xs font-mono tabular-nums transition-colors ${cellClass} ${
+                    cell.isToday && !isSelected ? 'ring-1 ring-zinc-600' : ''
+                  }`}
                 >
                   <span className="leading-none">{cell.dayNumber}</span>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      hasScheduled ? 'bg-amber-400' : 'bg-transparent'
-                    }`}
-                    aria-hidden="true"
-                  />
+                  <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
                 </button>
 
                 {/* Desktop-only hover preview (never rendered on touch/mobile devices) */}
                 {showDesktopTooltip && (
-                  <div
-                    role="tooltip"
-                    className="pointer-events-none absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1.5 w-48 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 shadow-lg text-left space-y-1"
-                  >
-                    <div className="text-[10px] font-medium text-amber-300">
-                      Scheduled on this day
-                    </div>
-                    {entries.slice(0, 4).map((entry) => (
-                      <div key={entry.key} className="text-[11px] text-zinc-200 leading-snug">
-                        <span className="font-medium break-words">{entry.label}</span>
-                        <span className="text-zinc-500"> · </span>
-                        <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
-                          {entry.timeLabel}
-                        </span>
-                      </div>
-                    ))}
-                    {entries.length > 4 && (
-                      <div className="text-[10px] text-zinc-400">
-                        +{entries.length - 4} more scheduled
-                      </div>
-                    )}
-                  </div>
+                  <CivitaiScheduleDayTooltip
+                    entries={entries}
+                    category={category}
+                    cellIndex={index}
+                  />
                 )}
               </div>
             );
           })}
         </div>
+
+        <CivitaiScheduleLegend />
 
         {/* Selected date + time picker footer */}
         <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
@@ -243,10 +249,25 @@ export const CivitaiScheduleCalendarPicker: React.FC<CivitaiScheduleCalendarPick
       {sameDayNotice && (
         <div
           role="status"
-          className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-snug"
+          className={`flex items-start gap-2 px-2.5 py-1.5 rounded-md border text-[11px] leading-snug ${noticeClasses}`}
         >
-          <CalendarClock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-          <span>{sameDayNotice}</span>
+          <CalendarClock className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${noticeIconClass}`} />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <span>{sameDayNotice}</span>
+            {sameDayImageThumbs.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {sameDayImageThumbs.slice(0, 4).map((entry) => (
+                  <img
+                    key={entry.key}
+                    src={entry.thumbnailUrl!}
+                    alt={entry.label}
+                    title={`${entry.label} · ${entry.timeLabel}`}
+                    className="w-7 h-7 rounded object-cover border border-sky-500/40 bg-zinc-950"
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

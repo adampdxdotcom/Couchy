@@ -1,11 +1,20 @@
-import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../../shared/civitaiUploadTypes.ts';
+
+export type ScheduledReleaseKind = 'model' | 'image';
+export type ScheduledDayCategory = 'none' | 'model' | 'image' | 'both';
 
 export interface ScheduledReleaseEntry {
   key: string;
+  kind: ScheduledReleaseKind;
   label: string;
   iso: string;
   dayKey: string;
   timeLabel: string;
+  thumbnailUrl?: string | null;
+  imageCount?: number;
 }
 
 export interface CalendarCell {
@@ -62,17 +71,38 @@ export function parseLocalDayKey(dayKey: string): Date | null {
   return parsed;
 }
 
+/** Classifies a calendar day's scheduled entries into none, model-only, image-only, or both. */
+export function classifyScheduledDay(entries: ScheduledReleaseEntry[]): ScheduledDayCategory {
+  let hasModel = false;
+  let hasImage = false;
+  for (const entry of entries) {
+    if (entry.kind === 'image') hasImage = true;
+    else hasModel = true;
+    if (hasModel && hasImage) return 'both';
+  }
+  if (hasModel) return 'model';
+  if (hasImage) return 'image';
+  return 'none';
+}
+
 /**
- * Indexes scheduled Civitai models and scheduled versions by local calendar day (`YYYY-MM-DD`).
- * Optionally excludes `excludeKey` (`model-<id>` or `version-<id>`) when rescheduling an item.
+ * Indexes scheduled Civitai models/versions and scheduled image posts by local calendar day (`YYYY-MM-DD`).
+ * Optionally excludes `excludeKey` (`model-<id>`, `version-<id>`, or `post-<id>`) when rescheduling an item.
  */
 export function extractScheduledReleasesByDay(
   drafts: CivitaiDraftModelItem[],
-  excludeKey?: string | null
+  excludeKey?: string | null,
+  scheduledImages: CivitaiScheduledImagePostItem[] = []
 ): Map<string, ScheduledReleaseEntry[]> {
   const byDay = new Map<string, ScheduledReleaseEntry[]>();
 
-  const pushEntry = (key: string, label: string, iso: string | null) => {
+  const pushEntry = (
+    key: string,
+    kind: ScheduledReleaseKind,
+    label: string,
+    iso: string | null,
+    extra?: { thumbnailUrl?: string | null; imageCount?: number }
+  ) => {
     if (!iso || (excludeKey && key === excludeKey)) return;
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return;
@@ -80,10 +110,12 @@ export function extractScheduledReleasesByDay(
     const list = byDay.get(dayKey) ?? [];
     list.push({
       key,
+      kind,
       label,
       iso,
       dayKey,
       timeLabel: formatLocalTimeLabel(parsed),
+      ...(extra ?? {}),
     });
     byDay.set(dayKey, list);
   };
@@ -96,7 +128,7 @@ export function extractScheduledReleasesByDay(
 
     if (modelStatus === 'scheduled') {
       if (item.publishedAt) {
-        pushEntry(`model-${item.id}`, item.name, item.publishedAt);
+        pushEntry(`model-${item.id}`, 'model', item.name, item.publishedAt);
       } else if (scheduledVersions.length > 0) {
         // Civitai's getMyDraftModels stores scheduled dates on modelVersions
         const uniqueDays = new Set(
@@ -106,16 +138,16 @@ export function extractScheduledReleasesByDay(
             .map((d) => toLocalDayKey(d))
         );
         if (uniqueDays.size <= 1) {
-          pushEntry(`model-${item.id}`, item.name, scheduledVersions[0].publishedAt);
+          pushEntry(`model-${item.id}`, 'model', item.name, scheduledVersions[0].publishedAt);
         } else {
           for (const ver of scheduledVersions) {
             const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
-            pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
+            pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt);
           }
         }
       } else {
         const anyVersionDate = item.versions.find((v) => Boolean(v.publishedAt))?.publishedAt ?? null;
-        pushEntry(`model-${item.id}`, item.name, anyVersionDate);
+        pushEntry(`model-${item.id}`, 'model', item.name, anyVersionDate);
       }
       continue;
     }
@@ -123,8 +155,20 @@ export function extractScheduledReleasesByDay(
     // For published or draft models, include any individual versions scheduled for a future date
     for (const ver of scheduledVersions) {
       const versionLabel = ver.name ? `${item.name} (${ver.name})` : item.name;
-      pushEntry(`version-${ver.id}`, versionLabel, ver.publishedAt);
+      pushEntry(`version-${ver.id}`, 'model', versionLabel, ver.publishedAt);
     }
+  }
+
+  for (const imgPost of scheduledImages) {
+    const label =
+      imgPost.title.trim() ||
+      imgPost.characterName?.trim() ||
+      imgPost.filename.trim() ||
+      `Image Post #${imgPost.civitaiPostId}`;
+    pushEntry(`post-${imgPost.civitaiPostId}`, 'image', label, imgPost.scheduledAt, {
+      thumbnailUrl: imgPost.thumbnailUrl,
+      imageCount: imgPost.imageCount,
+    });
   }
 
   for (const entries of byDay.values()) {

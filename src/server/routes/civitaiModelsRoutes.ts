@@ -4,6 +4,7 @@ import {
   listCivitaiDraftAndScheduledModels,
   publishOrRescheduleCivitaiModel,
 } from '../services/civitai/civitaiModelDraftsService.ts';
+import { listLocalScheduledCivitaiImagePosts } from '../services/civitai/civitaiScheduledImagesService.ts';
 import {
   CivitaiModelUploadValidationError,
   getCivitaiModelUploadJob,
@@ -113,15 +114,28 @@ civitaiModelsRouter.get('/upload-context', async (_req, res) => {
 
 /**
  * GET /api/civitai/models/drafts
- * Lists the user's Civitai Draft models, Scheduled models, and Published models with Scheduled versions.
+ * Lists the user's Civitai Draft/Scheduled models alongside locally scheduled Civitai image posts.
  */
 civitaiModelsRouter.get('/drafts', async (_req, res) => {
   try {
     const data = await listCivitaiDraftAndScheduledModels();
-    res.json(data);
+    const scheduledImages = listLocalScheduledCivitaiImagePosts();
+    res.json({ ...data, scheduledImages });
   } catch (err) {
     const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to load Civitai drafts') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/scheduled-images
+ * Fast local-only endpoint listing Civitai image posts scheduled from Couchy.
+ */
+civitaiModelsRouter.get('/scheduled-images', (_req, res) => {
+  try {
+    res.json({ items: listLocalScheduledCivitaiImagePosts() });
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load scheduled image posts') });
   }
 });
 

@@ -12,7 +12,10 @@ import {
   User,
 } from 'lucide-react';
 import type { CivitaiDomain, CivitaiLeaderboardRank, CivitaiUserProfileResponse } from '../../shared/apiTypes.ts';
-import type { CivitaiDraftModelItem } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiSidebarReleaseCalendar } from './CivitaiSidebarReleaseCalendar.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
@@ -40,6 +43,7 @@ function resolveDomainLeaderboardRanks(
 interface CivitaiProfileSidebarProps {
   profile: CivitaiUserProfileResponse | null;
   scheduledDrafts?: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   isLoadingDrafts?: boolean;
   isLoading: boolean;
   isRefreshing: boolean;
@@ -80,6 +84,7 @@ function formatLinkLabel(url: string, type: string): string {
 export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   profile,
   scheduledDrafts = [],
+  scheduledImages = [],
   isLoadingDrafts = false,
   isLoading,
   isRefreshing,
@@ -148,10 +153,10 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   const hiddenBadgeCount = Math.max(0, badges.length - COLLAPSED_LIST_LIMIT);
 
   return (
-    <aside className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden text-xs">
+    <aside className="bg-zinc-900 border border-zinc-800 rounded-xl text-xs">
       {/* Optional Compact Cover Banner */}
       {profile?.coverImageUrl && !coverFailed && (
-        <div className="relative h-20 w-full bg-zinc-950 overflow-hidden">
+        <div className="relative h-20 w-full bg-zinc-950 rounded-t-xl overflow-hidden">
           <img
             src={profile.coverImageUrl}
             alt="Civitai profile banner"
@@ -544,6 +549,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
           {/* 4. Always-Visible Mini Release Calendar */}
           <CivitaiSidebarReleaseCalendar
             drafts={scheduledDrafts}
+            scheduledImages={scheduledImages}
             isLoading={isLoadingDrafts}
           />
         </div>

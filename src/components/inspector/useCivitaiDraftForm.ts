@@ -5,6 +5,7 @@ import {
   formatScheduledLabel,
   validateLocalScheduleInput,
 } from './CivitaiPostScheduleControls.tsx';
+import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -313,6 +314,7 @@ export function useCivitaiDraftForm({
       });
 
       setCreatedResult(res);
+      invalidateCivitaiScheduleCache();
       onDraftCreated(res.draft);
 
       const scopeLabel =
@@ -384,6 +386,7 @@ export function useCivitaiDraftForm({
         publishWarning: undefined,
         draft: updatedDraft,
       });
+      invalidateCivitaiScheduleCache();
       onDraftCreated(updatedDraft);
       if (action === 'publish') {
         onPushToast?.(`Published Civitai post #${createdResult.postId}`, 'success');

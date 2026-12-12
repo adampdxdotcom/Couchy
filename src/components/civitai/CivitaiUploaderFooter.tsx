@@ -16,6 +16,7 @@ import type {
   CivitaiModelEditDetailsResponse,
   CivitaiModelPublishMode,
   CivitaiModelUploadMode,
+  CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
@@ -26,6 +27,7 @@ interface CivitaiUploaderFooterProps {
   publishMode: CivitaiModelPublishMode;
   scheduleLocalValue: string;
   drafts: CivitaiDraftModelItem[];
+  scheduledImages?: CivitaiScheduledImagePostItem[];
   selectedLora: CivitaiLocalLoraUploadCandidate | null;
   editDetails: CivitaiModelEditDetailsResponse | null;
   editVersionId: number | null;
@@ -47,6 +49,7 @@ export const CivitaiUploaderFooter: React.FC<CivitaiUploaderFooterProps> = ({
   publishMode,
   scheduleLocalValue,
   drafts,
+  scheduledImages = [],
   selectedLora,
   editDetails,
   editVersionId,
@@ -196,6 +199,7 @@ export const CivitaiUploaderFooter: React.FC<CivitaiUploaderFooterProps> = ({
                   value={scheduleLocalValue}
                   onChange={onChangeScheduleValue}
                   drafts={drafts}
+                  scheduledImages={scheduledImages}
                   disabled={isSubmitting}
                 />
               </div>

@@ -288,11 +288,12 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                       </div>
                       <CivitaiExistingPostPublishBar
                         status="draft"
+                        excludePostId={createdResult.postId}
                         isBusy={draftForm.isRetryingPublish}
                         errorMsg={draftForm.retryPublishError}
-                        onPublishNow={() => void draftForm.handleRetryPublishExisting('publish')}
+                        onPublishNow={() => draftForm.handleRetryPublishExisting('publish')}
                         onSchedule={(iso) =>
-                          void draftForm.handleRetryPublishExisting('schedule', iso)
+                          draftForm.handleRetryPublishExisting('schedule', iso)
                         }
                       />
                     </div>

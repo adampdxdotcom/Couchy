@@ -6,9 +6,11 @@ import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
 import type {
   CivitaiDraftModelItem,
   CivitaiModelUploadJob,
+  CivitaiScheduledImagePostItem,
 } from '../shared/civitaiUploadTypes.ts';
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
+import { invalidateCivitaiScheduleCache } from './civitai/useCivitaiScheduleData.ts';
 
 const CivitaiModelUploaderSection = lazyNamed(
   () => import('./civitai/CivitaiModelUploaderSection.tsx'),
@@ -105,6 +107,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [performanceRefreshToken, setPerformanceRefreshToken] = useState<number>(0);
   const [silentStatsRefreshToken, setSilentStatsRefreshToken] = useState<number>(0);
   const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
+  const [scheduledImages, setScheduledImages] = useState<CivitaiScheduledImagePostItem[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
   const [draftsError, setDraftsError] = useState<string | null>(null);
 
@@ -134,11 +137,20 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const loadDrafts = useCallback(async () => {
     setIsLoadingDrafts(true);
     setDraftsError(null);
+    invalidateCivitaiScheduleCache();
     try {
       const data = await api.listCivitaiDraftAndScheduledModels();
       setScheduledDrafts(data.items);
+      setScheduledImages(data.scheduledImages ?? []);
     } catch (err: any) {
       setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+      // Still load locally scheduled Civitai image posts even if remote drafts fail
+      try {
+        const localRes = await api.listCivitaiScheduledImagePosts();
+        setScheduledImages(localRes.items);
+      } catch {
+        // Ignore secondary local fallback failure
+      }
     } finally {
       setIsLoadingDrafts(false);
     }
@@ -201,6 +213,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           <CivitaiProfileSidebar
             profile={profile}
             scheduledDrafts={scheduledDrafts}
+            scheduledImages={scheduledImages}
             isLoadingDrafts={isLoadingDrafts}
             isLoading={isLoading}
             isRefreshing={isRefreshing}
@@ -250,6 +263,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   characters={characters}
                   onRefreshWorkspaceProfile={() => void loadProfile(true)}
                   drafts={scheduledDrafts}
+                  scheduledImages={scheduledImages}
                   isLoadingDrafts={isLoadingDrafts}
                   draftsError={draftsError}
                   onRefreshDrafts={loadDrafts}

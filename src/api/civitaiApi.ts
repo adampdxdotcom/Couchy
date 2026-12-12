@@ -15,6 +15,7 @@ import type {
   CivitaiModelUploadRequest,
   CivitaiPerformancePeriod,
   CivitaiPublishActionRequest,
+  CivitaiScheduledImagePostItem,
   CivitaiUploadedModelsPerformanceResponse,
   CivitaiUserProfileResponse,
 } from '../shared/apiTypes.ts';
@@ -34,9 +35,14 @@ export const civitaiApi = {
     requestJson<CivitaiModelUploadContextResponse>('/api/civitai/models/upload-context'),
 
   listCivitaiDraftAndScheduledModels: () =>
-    requestJson<{ hasCivitaiKey: boolean; items: CivitaiDraftModelItem[] }>(
-      '/api/civitai/models/drafts'
-    ),
+    requestJson<{
+      hasCivitaiKey: boolean;
+      items: CivitaiDraftModelItem[];
+      scheduledImages?: CivitaiScheduledImagePostItem[];
+    }>('/api/civitai/models/drafts'),
+
+  listCivitaiScheduledImagePosts: () =>
+    requestJson<{ items: CivitaiScheduledImagePostItem[] }>('/api/civitai/models/scheduled-images'),
 
   listCivitaiModelUploadJobs: () =>
     requestJson<{ items: CivitaiModelUploadJob[] }>('/api/civitai/models/upload-jobs'),

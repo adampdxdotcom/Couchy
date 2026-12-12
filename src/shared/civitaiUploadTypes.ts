@@ -132,6 +132,17 @@ export interface CivitaiDraftModelItem {
   versions: CivitaiDraftModelVersionSummary[];
 }
 
+export interface CivitaiScheduledImagePostItem {
+  civitaiPostId: number;
+  title: string;
+  scheduledAt: string;
+  imageId: number;
+  imageCount: number;
+  thumbnailUrl: string;
+  characterName: string | null;
+  filename: string;
+}
+
 export interface CivitaiModelUploadContextResponse {
   hasCivitaiKey: boolean;
   localLoras: CivitaiLocalLoraUploadCandidate[];

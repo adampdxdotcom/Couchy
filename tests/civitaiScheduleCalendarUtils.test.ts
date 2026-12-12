@@ -1,12 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CivitaiDraftModelItem } from '../src/shared/civitaiUploadTypes.ts';
+import Database from 'better-sqlite3';
+import type {
+  CivitaiDraftModelItem,
+  CivitaiScheduledImagePostItem,
+} from '../src/shared/civitaiUploadTypes.ts';
 import {
   buildMonthGrid,
+  classifyScheduledDay,
   extractScheduledReleasesByDay,
   formatSameDayScheduleMessage,
   toLocalDayKey,
 } from '../src/components/civitai/civitaiScheduleCalendarUtils.ts';
+import { listLocalScheduledCivitaiImagePosts } from '../src/server/services/civitai/civitaiScheduledImagesService.ts';
 
 function makeLocalIso(year: number, monthIndex: number, day: number, hour: number, minute: number): string {
   return new Date(year, monthIndex, day, hour, minute, 0, 0).toISOString();
@@ -102,22 +108,22 @@ describe('civitaiScheduleCalendarUtils', () => {
     assert.equal(formatSameDayScheduleMessage([]), null);
     assert.equal(
       formatSameDayScheduleMessage([
-        { key: 'model-1', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
+        { key: 'model-1', kind: 'model', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
       ]),
       'Alpha is also scheduled on that day.'
     );
     assert.equal(
       formatSameDayScheduleMessage([
-        { key: 'model-1', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
-        { key: 'model-2', label: 'Beta', iso: '', dayKey: '2026-12-10', timeLabel: '4:00 PM' },
+        { key: 'model-1', kind: 'model', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
+        { key: 'model-2', kind: 'model', label: 'Beta', iso: '', dayKey: '2026-12-10', timeLabel: '4:00 PM' },
       ]),
       'Alpha and Beta are also scheduled on that day.'
     );
     assert.equal(
       formatSameDayScheduleMessage([
-        { key: 'model-1', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
-        { key: 'model-2', label: 'Beta', iso: '', dayKey: '2026-12-10', timeLabel: '4:00 PM' },
-        { key: 'model-3', label: 'Gamma', iso: '', dayKey: '2026-12-10', timeLabel: '6:00 PM' },
+        { key: 'model-1', kind: 'model', label: 'Alpha', iso: '', dayKey: '2026-12-10', timeLabel: '2:00 PM' },
+        { key: 'model-2', kind: 'model', label: 'Beta', iso: '', dayKey: '2026-12-10', timeLabel: '4:00 PM' },
+        { key: 'model-3', kind: 'model', label: 'Gamma', iso: '', dayKey: '2026-12-10', timeLabel: '6:00 PM' },
       ]),
       'Alpha, Beta and 1 more are also scheduled on that day.'
     );
@@ -168,5 +174,98 @@ describe('civitaiScheduleCalendarUtils', () => {
       byDay.get('2026-12-15')?.map((e) => e.label),
       ['Scheduled Without Top PublishedAt']
     );
+  });
+
+  it('merges scheduled image posts with models, classifies day colors, and excludes current post-<id>', () => {
+    const scheduledImages: CivitaiScheduledImagePostItem[] = [
+      {
+        civitaiPostId: 777,
+        title: 'Neon Portrait Stack',
+        scheduledAt: makeLocalIso(2026, 11, 10, 11, 15),
+        imageId: 42,
+        imageCount: 3,
+        thumbnailUrl: '/api/images/42/thumb',
+        characterName: 'Violet',
+        filename: 'violet_01.png',
+      },
+      {
+        civitaiPostId: 778,
+        title: '',
+        scheduledAt: makeLocalIso(2026, 11, 12, 18, 0),
+        imageId: 43,
+        imageCount: 1,
+        thumbnailUrl: '/api/images/43/thumb',
+        characterName: 'Amanda',
+        filename: 'amanda_01.png',
+      },
+    ];
+
+    const byDay = extractScheduledReleasesByDay(sampleDrafts, null, scheduledImages);
+    const dec10 = byDay.get('2026-12-10') ?? [];
+    const dec12 = byDay.get('2026-12-12') ?? [];
+
+    assert.equal(classifyScheduledDay([]), 'none');
+    assert.equal(classifyScheduledDay(dec10), 'both');
+    assert.equal(classifyScheduledDay(dec12), 'image');
+    assert.deepEqual(
+      dec10.map((e) => e.label),
+      ['Studio Lighting (v2.0)', 'Neon Portrait Stack', 'Cyberpunk Portrait LoRA']
+    );
+    assert.equal(dec10[1]?.thumbnailUrl, '/api/images/42/thumb');
+    assert.equal(dec10[1]?.imageCount, 3);
+    assert.equal(dec12[0]?.label, 'Amanda');
+
+    // Excluding post-777 leaves Dec 10 model-only
+    const withoutPost = extractScheduledReleasesByDay(sampleDrafts, 'post-777', scheduledImages);
+    assert.equal(classifyScheduledDay(withoutPost.get('2026-12-10') ?? []), 'model');
+  });
+
+  it('groups locally scheduled Civitai image posts by post ID and omits missing/non-scheduled rows', () => {
+    const memDb = new Database(':memory:');
+    memDb.exec(`
+      CREATE TABLE characters (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE TABLE images (id INTEGER PRIMARY KEY, filename TEXT, character_id INTEGER, is_missing INTEGER DEFAULT 0);
+      CREATE TABLE image_civitai_drafts (
+        id INTEGER PRIMARY KEY,
+        image_id INTEGER NOT NULL,
+        civitai_post_id INTEGER NOT NULL,
+        title TEXT,
+        status TEXT NOT NULL,
+        scheduled_at TEXT
+      );
+    `);
+
+    memDb.prepare('INSERT INTO characters (id, name) VALUES (1, ?)').run('Violet');
+    memDb
+      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
+      .run(10, 'stack_1.png', 1, 0);
+    memDb
+      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
+      .run(11, 'stack_2.png', 1, 0);
+    memDb
+      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
+      .run(12, 'draft_only.png', 1, 0);
+    memDb
+      .prepare('INSERT INTO images (id, filename, character_id, is_missing) VALUES (?, ?, ?, ?)')
+      .run(13, 'missing.png', 1, 1);
+
+    const t1 = '2026-12-20T18:00:00.000Z';
+    const insertDraft = memDb.prepare(
+      'INSERT INTO image_civitai_drafts (image_id, civitai_post_id, title, status, scheduled_at) VALUES (?, ?, ?, ?, ?)'
+    );
+    insertDraft.run(10, 9001, 'Holiday Set', 'scheduled', t1);
+    insertDraft.run(11, 9001, 'Holiday Set', 'scheduled', t1);
+    insertDraft.run(12, 9002, 'Draft Only', 'draft', t1);
+    insertDraft.run(13, 9003, 'Missing Image', 'scheduled', t1);
+
+    const results = listLocalScheduledCivitaiImagePosts(memDb);
+    memDb.close();
+
+    assert.equal(results.length, 1);
+    assert.equal(results[0].civitaiPostId, 9001);
+    assert.equal(results[0].imageCount, 2);
+    assert.equal(results[0].thumbnailUrl, '/api/images/10/thumb');
+    assert.equal(results[0].characterName, 'Violet');
+    assert.equal(results[0].title, 'Holiday Set');
   });
 });
