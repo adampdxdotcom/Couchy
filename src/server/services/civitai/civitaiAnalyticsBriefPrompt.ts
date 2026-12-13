@@ -13,36 +13,76 @@ const FOCUS_INSTRUCTIONS: Record<CivitaiAnalyticsBriefFocus, string> = {
   models:
     'Focus deeply on LoRA/model downloads, thumbs-up/collect stickiness ratios, on-site generation multiples, and per-version splits.',
   posts:
-    'Stay strictly focused on photo posts & visual content (skip general model download velocity or launch-rate summaries unless directly tied to 48h post-to-download lift). Explicitly contrast `topPosts` vs `bottomPosts` by `reactionsPerImage`, compare `civitai.com` vs `civitai.red` (`byDomain`), analyze `tagCorrelations` as visual image themes (citing `postCount`), and compare Model Showcase vs Standalone gallery posts.',
+    'Stay strictly focused on photo posts & visual content (skip general model download velocity or launch-rate summaries unless directly tied to 48h post-to-download lift). Explicitly contrast top vs bottom posts by reactions per image, compare civitai.com vs civitai.red, analyze visual image themes (citing post count), and compare Model Showcase vs Standalone gallery posts.',
   monetization:
-    'Stay strictly focused on Buzz & on-site reach: Buzz generation compensation per model/version (`buzzCompWindow`), portfolio Buzz comp/flow, Creator Score (`creatorScore`), on-site generation volume (`portfolio.generations` and `users30d`/`jobs30d`), and tipping. Skip unrelated visual tag or showcase commentary unless tied directly to Buzz earnings.',
+    'Stay strictly focused on Buzz earnings & on-site reach: Buzz generation compensation earned (in Buzz currency, NOT days) per model/version, which models convert downloads into on-site generations (gen-to-download ratio and on-site generation volume), Buzz gained vs spent, Creator Score momentum, and tipping. Do NOT discuss unrelated photo posts, visual tags, or post-to-download lift.',
 };
 
 /**
- * Strips URLs and caps array lengths so the JSON digest stays compact (~1.5k-3.5k tokens)
- * even for smaller local LLMs with tight context windows.
+ * Strips URLs, renames ambiguous fields with explicit units (e.g. `buzzCompEarnedBuzz`),
+ * and optionally trims off-lens sections so local LLMs stay focused and accurate.
  */
-export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse): Record<string, unknown> {
-  return {
+export function buildCompactDigestForLlm(
+  digest: CivitaiAnalyticsDigestResponse,
+  focus: CivitaiAnalyticsBriefFocus = 'overall'
+): Record<string, unknown> {
+  const portfolio = {
+    followers: digest.portfolio.followers,
+    followersDelta: digest.portfolio.followersDelta,
+    downloads: digest.portfolio.downloads,
+    downloadsDelta: digest.portfolio.downloadsDelta,
+    onSiteGenerationsTotal: digest.portfolio.generations,
+    onSiteGenerationsDelta: digest.portfolio.generationsDelta,
+    creatorScore: digest.portfolio.creatorScore,
+    creatorScoreDelta: digest.portfolio.creatorScoreDelta,
+    uniqueGenerators30d: digest.portfolio.users30d,
+    generationJobs30d: digest.portfolio.jobs30d,
+    avgJobCostBuzz: digest.portfolio.avgJobCost,
+    buzzCompEarnedBuzz: digest.portfolio.buzzCompWindow,
+    buzzGainedBuzz: digest.portfolio.buzzGainedWindow,
+    buzzSpentBuzz: digest.portfolio.buzzSpentWindow,
+  };
+
+  const models = digest.models.slice(0, 15).map((m) => ({
+    id: m.civitaiModelId,
+    name: m.name,
+    character: m.characterName,
+    baseModel: m.baseModel,
+    downloadsTotal: m.downloadsTotal,
+    downloadsDelta: m.downloadsDelta,
+    downloadsPerDay: m.downloadsPerDay,
+    thumbsUpRate: m.thumbsUpRate,
+    collectRate: m.collectRate,
+    onSiteGenerationsTotal: m.generationTotal,
+    genPerDownload: m.genPerDownload,
+    tippedBuzzTotal: m.tippedBuzzTotal,
+    buzzCompEarnedBuzz: m.buzzCompWindow,
+    versions: m.versions.slice(0, 5).map((v) => ({
+      versionId: v.versionId,
+      versionName: v.versionName,
+      baseModel: v.baseModel,
+      downloadsTotal: v.downloadsTotal,
+      downloadsDelta: v.downloadsDelta,
+      thumbsUpTotal: v.thumbsUpTotal,
+      buzzCompEarnedBuzz: v.buzzCompWindow,
+    })),
+  }));
+
+  const basePayload: Record<string, unknown> = {
     windowDays: digest.windowDays,
     modelIdFilter: digest.modelIdFilter,
     dataCoverage: digest.dataCoverage,
-    portfolio: digest.portfolio,
-    models: digest.models.slice(0, 15).map((m) => ({
-      id: m.civitaiModelId,
-      name: m.name,
-      character: m.characterName,
-      baseModel: m.baseModel,
-      downloadsTotal: m.downloadsTotal,
-      downloadsDelta: m.downloadsDelta,
-      downloadsPerDay: m.downloadsPerDay,
-      thumbsUpRate: m.thumbsUpRate,
-      collectRate: m.collectRate,
-      genPerDownload: m.genPerDownload,
-      tippedBuzzTotal: m.tippedBuzzTotal,
-      buzzCompWindow: m.buzzCompWindow,
-      versions: m.versions.slice(0, 5),
-    })),
+    portfolio,
+    models,
+  };
+
+  // Keep the Buzz & Reach lens strictly scoped so local models don't wander into post/tag metrics
+  if (focus === 'monetization') {
+    return basePayload;
+  }
+
+  return {
+    ...basePayload,
     topPosts: digest.topPosts.slice(0, 8).map((p) => ({
       postId: p.postId,
       title: p.title,
@@ -82,12 +122,13 @@ export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse)
 
 const CIVITAI_DOMAIN_RULES = [
   'CIVITAI DOMAIN INTERPRETATION RULES (CRITICAL — AVOID FALSE CONCLUSIONS):',
-  '- Thumbs-up norms: 2%–6% thumbs-up per download (0.02–0.06) is normal on Civitai because most downloaders never return to vote. Judge models RELATIVE to this creator\'s own portfolio range/median rather than inventing arbitrary pass/fail thresholds.',
-  '- On-site generations & Buzz comp: Civitai\'s Buzz generation compensation (`buzzCompWindow`) ONLY pays out from paid on-site generation jobs (NOT downloads). If a model has `buzzCompWindow > 0` OR `portfolio.generations > 0`, users ARE generating on-site even if per-model `genPerDownload` is null (because some Civitai REST endpoints omit per-model `generationCount`). Only call a portfolio local-only if `portfolio.generations` is 0/null AND `buzzCompWindow` is 0 across all models.',
-  '- Multi-image & Showcase mechanics: Post `reactionCount` is the SUM across all images in the post. ALWAYS compare `avgReactionsPerImage` / `reactionsPerImage` (NOT raw `avgReactions`) across stacks, domains, tags, or weekdays. Creators only get ONE Model Showcase post per model/version upload (attached to the model page, which naturally gets higher organic traffic than standalone gallery posts) — so frame showcase advantages as curating your strongest images into each release showcase, NOT "posting more showcases instead of standalone posts."',
-  '- Visual tags are NOT text captions: `tagCorrelations` and `topVisualTags` are WD-ViT visual tags auto-detected from the image pixels (what is visually depicted in the image), NOT post descriptions or hashtags. Always cite `postCount` (and note when related tags likely overlap on the same small set of posts), and recommend visual themes/compositions — NEVER tell the creator to "add these tags to captions."',
-  '- Post-to-download lift & launch decay: New LoRAs naturally spike during Days 1–7 ("Newest" feed) and then decay. Never claim a photo post "suppressed" or "caused a drop in" downloads; negative post-vs-baseline velocity usually reflects natural decay, and posts inside the first 7 days of launch are already excluded (`excludedLaunchDecayCount`).',
-  '- Small samples: Do not draw weekday timing conclusions when a day has `postCount < 3` or is skewed by a single multi-image showcase.',
+  '- Buzz comp units: `buzzCompEarnedBuzz` is the amount of Buzz currency EARNED in the selected window (e.g., 214 Buzz, 98 Buzz) — NEVER a count of days or a remaining compensation window.',
+  '- On-site generations & Buzz comp: Civitai Buzz generation compensation ONLY pays out from paid on-site generation jobs (NOT downloads). If `buzzCompEarnedBuzz > 0`, `onSiteGenerationsTotal > 0`, or `onSiteGenerationsDelta > 0`, users ARE actively generating on-site. If `uniqueGenerators30d` or `generationJobs30d` is `null`, Civitai simply did not expose those summary counters — NEVER claim "zero on-site generations" or "base model incompatibility" when Buzz comp or on-site generation counts are positive.',
+  '- Thumbs-up norms: 2%–6% thumbs-up per download (0.02–0.06) is normal on Civitai because most downloaders never return to vote. NEVER claim "low thumbs-up rates across all models" when most models sit within or above 2%–6%; only call out specific below-baseline outliers (<2%) relative to the creator\'s own portfolio range.',
+  '- Multi-image & Showcase mechanics: Post reaction count is the SUM across all images in the post. ALWAYS compare reactions per image across stacks, domains, tags, or weekdays. Creators only get ONE Model Showcase post per model/version upload (attached to the model page, which naturally gets higher organic traffic than standalone gallery posts) — so frame showcase advantages as curating your strongest images into each release showcase, NOT "posting more showcases instead of standalone posts."',
+  '- Visual tags are NOT text captions: Visual tags are WD-ViT tags auto-detected from image pixels (what is visually depicted), NOT post descriptions or hashtags. Always cite post count and recommend visual themes/compositions — NEVER tell the creator to "add these tags to captions."',
+  '- Post-to-download lift & launch decay: New LoRAs naturally spike during Days 1–7 ("Newest" feed) and then decay. Never claim a photo post "suppressed" or "caused a drop in" downloads; posts inside the first 7 days of launch are excluded from lift averages.',
+  '- Small samples: Do not draw weekday timing conclusions when a day has fewer than 3 posts or is skewed by a single multi-image showcase.',
 ];
 
 /**
@@ -100,11 +141,12 @@ export function buildBriefPromptMessages(params: {
 }): Array<{ role: string; content: string }> {
   const systemPrompt = [
     'You are an analytical Civitai creator performance strategist reviewing a deterministic local telemetry JSON digest.',
-    'STRICT GROUNDING RULES:',
+    'STRICT GROUNDING & STYLE RULES:',
     '1. Cite ONLY exact numbers, model names, tags, and dates present in the provided JSON digest. Never invent metrics.',
-    '2. If a metric is null, 0, or `viewsActive` is false, do NOT fabricate it; mention missing data briefly in caveats if relevant.',
-    '3. Respect sample size: if `dataCoverage.historyDays < 7` or `sampleCount < 3`, flag low-sample caveats clearly instead of overstating trends.',
-    '4. Be concrete, concise, and practical — avoid generic marketing fluff.',
+    '2. If a metric is null or image views are inactive, do NOT fabricate it or treat null as zero; mention missing data briefly in caveats if relevant.',
+    '3. Respect sample size: if history is under 7 days or sample count is under 3, flag low-sample caveats clearly instead of overstating trends.',
+    '4. Write in clear, plain creator-facing English — NEVER paste raw camelCase JSON keys (like `buzzCompEarnedBuzz`, `uniqueGenerators30d`, `genPerDownload`, `thumbsUpRate`, or `viewsActive`) into headlines, summaries, findings, recommendations, or caveats. Use human labels like "30d Buzz comp", "gen-to-download ratio", "thumbs-up rate", or "image views".',
+    '5. Be concrete, concise, and practical — avoid generic marketing fluff.',
     '',
     ...CIVITAI_DOMAIN_RULES,
     '',
@@ -113,17 +155,17 @@ export function buildBriefPromptMessages(params: {
     '  "headline": "One punchy 8-16 word headline summarizing the most important takeaway",',
     '  "summary": "2-3 sentence executive synthesis grounded in exact metrics from the digest",',
     '  "findings": [',
-    '    { "title": "Short finding title", "detail": "1-2 sentences explaining why it matters", "evidence": "Exact numbers/models/tags from digest", "sentiment": "positive" | "neutral" | "warning" }',
+    '    { "title": "Short finding title", "detail": "1-2 sentences explaining why it matters", "evidence": "Concise human-readable numbers/models/tags from digest", "sentiment": "positive" | "neutral" | "warning" }',
     '  ],',
     '  "recommendations": [',
     '    { "title": "Concrete next action", "rationale": "1-2 sentences tied directly to observed data", "impact": "high" | "medium" | "low" }',
     '  ],',
-    '  "caveats": ["Short data-coverage or sample-size caveat if applicable"]',
+    '  "caveats": ["Short plain-English data-coverage or sample-size caveat if applicable"]',
     '}',
     'Provide 3-5 findings and 2-4 recommendations.',
   ].join('\n');
 
-  const compactDigest = buildCompactDigestForLlm(params.digest);
+  const compactDigest = buildCompactDigestForLlm(params.digest, params.focus);
   const userLines = [
     `Analysis lens: ${params.focus.toUpperCase()} — ${FOCUS_INSTRUCTIONS[params.focus]}`,
     params.customQuestion ? `Creator's specific question to address: ${params.customQuestion}` : '',
@@ -150,6 +192,7 @@ export function buildFollowupPromptMessages(params: {
   const systemPrompt = [
     'You are an analytical Civitai creator performance strategist answering a follow-up question about the telemetry digest below.',
     'Cite ONLY exact numbers, models, tags, and posts present in the JSON digest. If the digest does not contain enough data to answer, say so clearly and explain what data is needed.',
+    'Write in plain creator-facing English — never paste raw camelCase JSON field names into your reply.',
     ...CIVITAI_DOMAIN_RULES,
     'Respond in concise plain text (no HTML, 1-3 short paragraphs or simple dash bullets).',
     '',

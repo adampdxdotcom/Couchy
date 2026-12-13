@@ -293,5 +293,16 @@ describe('Civitai deterministic analytics digest (Phase 2A)', () => {
     assert.equal(scoped.models[0].civitaiModelId, '9002');
     assert.equal(scoped.topPosts.length, 1);
     assert.equal(scoped.topPosts[0].postId, 5003);
+
+    // Unavailable 0/0 earnPotential alongside active Buzz comp normalizes to null (not misleading 0)
+    db.prepare(
+      `INSERT INTO civitai_earn_potential_snapshots (captured_at, users_30d, jobs_30d, avg_job_cost, creator_comp_30d, tips_30d, total_30d)
+       VALUES (?, 0, 0, 0, 0, 0, 0)`
+    ).run('2026-12-13T11:30:00.000Z');
+    const withEmptyEarn = digestSvc.buildCivitaiAnalyticsDigest({ windowDays: 30, nowIso });
+    assert.equal(withEmptyEarn.portfolio.buzzCompWindow, 600);
+    assert.equal(withEmptyEarn.portfolio.users30d, null);
+    assert.equal(withEmptyEarn.portfolio.jobs30d, null);
+    assert.equal(withEmptyEarn.portfolio.avgJobCost, null);
   });
 });

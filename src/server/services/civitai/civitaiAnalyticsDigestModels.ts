@@ -233,6 +233,24 @@ export function computePortfolioDigest(
     )
     .get(cutoffDate) as { gained: number; spent: number } | undefined;
 
+  const buzzCompWindow = Number(buzzCompRow?.total || 0);
+  const generationsDelta =
+    creatorLatest && creatorBaseline
+      ? Number(creatorLatest.generation_count) - Number(creatorBaseline.generation_count)
+      : null;
+
+  // If Civitai returned 0/0 for earnPotential despite active Buzz comp or on-site gen growth,
+  // treat those fields as unavailable (null) so neither the UI nor LLM mistakes them for zero usage.
+  if (
+    resolvedUsers30d === 0 &&
+    resolvedJobs30d === 0 &&
+    (buzzCompWindow > 0 || (generationsDelta !== null && generationsDelta > 0))
+  ) {
+    resolvedUsers30d = null;
+    resolvedJobs30d = null;
+    resolvedAvgJobCost = null;
+  }
+
   void windowDays;
   return {
     followers: creatorLatest ? Number(creatorLatest.follower_count) : null,
@@ -246,10 +264,7 @@ export function computePortfolioDigest(
         ? Number(creatorLatest.download_count) - Number(creatorBaseline.download_count)
         : null,
     generations: creatorLatest ? Number(creatorLatest.generation_count) : null,
-    generationsDelta:
-      creatorLatest && creatorBaseline
-        ? Number(creatorLatest.generation_count) - Number(creatorBaseline.generation_count)
-        : null,
+    generationsDelta,
     creatorScore: scoreLatest ? Number(scoreLatest.total_score) : null,
     creatorScoreDelta:
       scoreLatest && scoreBaseline
@@ -259,7 +274,7 @@ export function computePortfolioDigest(
     jobs30d: resolvedJobs30d,
     avgJobCost:
       resolvedAvgJobCost !== null ? Math.round(resolvedAvgJobCost * 100) / 100 : null,
-    buzzCompWindow: Number(buzzCompRow?.total || 0),
+    buzzCompWindow,
     buzzGainedWindow: Number(buzzFlowRow?.gained || 0),
     buzzSpentWindow: Number(buzzFlowRow?.spent || 0),
   };

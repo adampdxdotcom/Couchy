@@ -160,4 +160,91 @@ describe('Civitai Local LLM analytics briefs (Phase 2B)', () => {
     });
     assert.equal(afterDelete.items.length, 0);
   });
+
+  it('uses unit-explicit Buzz keys and trims off-lens post metrics for monetization focus', () => {
+    const sampleDigest = {
+      generatedAt: '2026-12-13T12:00:00.000Z',
+      windowDays: 30 as const,
+      modelIdFilter: null,
+      dataCoverage: {
+        historyDays: 11,
+        modelSnapshots: 15,
+        postSnapshots: 12,
+        versionSnapshots: 15,
+        buzzCompDays: 8,
+        viewsActive: false,
+        modelsWithOnSiteGens: 1,
+      },
+      portfolio: {
+        followers: 50,
+        followersDelta: 10,
+        downloads: 1800,
+        downloadsDelta: 349,
+        generations: 169,
+        generationsDelta: 26,
+        creatorScore: 16000,
+        creatorScoreDelta: 500,
+        users30d: null,
+        jobs30d: null,
+        avgJobCost: null,
+        buzzCompWindow: 214,
+        buzzGainedWindow: 300,
+        buzzSpentWindow: 20,
+      },
+      models: [
+        {
+          civitaiModelId: '101',
+          name: 'xnaomix',
+          characterName: 'Naomi',
+          baseModel: 'Krea 2',
+          snapshotCount: 5,
+          downloadsTotal: 127,
+          downloadsDelta: 88,
+          downloadsPerDay: 8.1,
+          thumbsUpTotal: 10,
+          thumbsUpDelta: 6,
+          collectedTotal: 12,
+          generationTotal: 45,
+          tippedBuzzTotal: 0,
+          photoReactionsTotal: 20,
+          photoReactionsDelta: 10,
+          thumbsUpRate: 0.0787,
+          collectRate: 0.0945,
+          genPerDownload: 0.35,
+          buzzCompWindow: 98,
+          versions: [
+            {
+              versionId: '1011',
+              versionName: 'v1.0',
+              baseModel: 'Krea 2',
+              downloadsTotal: 127,
+              downloadsDelta: 88,
+              thumbsUpTotal: 10,
+              buzzCompWindow: 98,
+            },
+          ],
+        },
+      ],
+      topPosts: [],
+      bottomPosts: [],
+      tagCorrelations: [],
+      postToDownloadLift: { sampleCount: 3, excludedLaunchDecayCount: 1, avgLiftPercent: -52, events: [] },
+      formatBreakdown: { overallAvgReactions: 10, overallAvgReactionsPerImage: 5, byDomain: [], byStackType: [], byPostType: [], byDayOfWeek: [] },
+      recentComments: [],
+    };
+
+    const monetizationPayload = promptSvc.buildCompactDigestForLlm(sampleDigest, 'monetization') as any;
+    assert.equal(monetizationPayload.portfolio.buzzCompEarnedBuzz, 214);
+    assert.equal(monetizationPayload.portfolio.buzzCompWindow, undefined);
+    assert.equal(monetizationPayload.portfolio.uniqueGenerators30d, null);
+    assert.equal(monetizationPayload.models[0].buzzCompEarnedBuzz, 98);
+    assert.equal(monetizationPayload.models[0].versions[0].buzzCompEarnedBuzz, 98);
+    assert.equal(monetizationPayload.topPosts, undefined);
+    assert.equal(monetizationPayload.postToDownloadLift, undefined);
+    assert.equal(monetizationPayload.tagCorrelations, undefined);
+
+    const overallPayload = promptSvc.buildCompactDigestForLlm(sampleDigest, 'overall') as any;
+    assert.ok(Array.isArray(overallPayload.topPosts));
+    assert.ok(overallPayload.postToDownloadLift);
+  });
 });
