@@ -3,6 +3,7 @@ import {
   listMyCivitaiUploads,
   type CivitaiCreatorModelsDeps,
 } from './civitaiCreatorModelsService.ts';
+import { recordCivitaiModelVersionMetricSnapshots } from './civitaiTelemetrySnapshotsService.ts';
 import type {
   CivitaiModelHistoryBucket,
   CivitaiModelPerformanceHistoryResponse,
@@ -371,8 +372,13 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
     };
   });
 
-  // Persist deduplicated snapshots locally for historical trend charts
+  // Persist deduplicated model and per-version snapshots locally for historical trend charts
   recordCivitaiModelMetricSnapshots(enriched, syncedAt);
+  try {
+    recordCivitaiModelVersionMetricSnapshots(enriched, syncedAt);
+  } catch {
+    // Keep parent model performance response resilient if version snapshot write fails
+  }
 
   const metaRows = db
     .prepare(`

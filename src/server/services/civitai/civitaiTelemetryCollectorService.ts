@@ -1,0 +1,479 @@
+import { db } from '../../db.ts';
+import { appConfig } from '../../config.ts';
+import { logger } from '../../logger.ts';
+import { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
+import { collectCivitaiCreatorEngagement } from './civitaiTelemetryEngagementCollector.ts';
+import type {
+  CivitaiTelemetrySourceHealth,
+  CivitaiTelemetrySourceKey,
+} from '../../../shared/civitaiPerformanceTypes.ts';
+
+const BUZZ_COMP_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+const STANDARD_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const ERROR_RETRY_COOLDOWN_MS = 60 * 60 * 1000;
+const GATED_BACKOFF_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+export interface CivitaiTelemetryCollectorDeps {
+  apiKey?: string;
+  fetchFn?: typeof fetch;
+  nowIso?: string;
+}
+
+export interface CivitaiTelemetrySweepResult {
+  ranSources: CivitaiTelemetrySourceKey[];
+  insertedTotal: number;
+  skippedNotDue: number;
+  errors: string[];
+}
+
+function parseUtcMs(raw: string | null | undefined): number {
+  if (!raw || !String(raw).trim()) return 0;
+  const s = String(raw).trim();
+  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isSourceDue(sourceKey: CivitaiTelemetrySourceKey, nowMs: number, force: boolean): boolean {
+  if (force) return true;
+  const row = db
+    .prepare(`SELECT next_due_at FROM civitai_telemetry_collector_state WHERE source_key = ?`)
+    .get(sourceKey) as { next_due_at: string | null } | undefined;
+  if (!row?.next_due_at) return true;
+  const dueMs = parseUtcMs(row.next_due_at);
+  return dueMs <= 0 || nowMs >= dueMs;
+}
+
+function saveCollectorState(params: {
+  sourceKey: CivitaiTelemetrySourceKey;
+  status: CivitaiTelemetrySourceHealth;
+  nowIso: string;
+  succeeded: boolean;
+  nextDueMs: number;
+  itemsLastRun: number;
+  lastError: string | null;
+  meta?: Record<string, unknown> | null;
+}): void {
+  const nextDueIso = new Date(params.nextDueMs).toISOString();
+  const metaJson = params.meta ? JSON.stringify(params.meta) : null;
+  db.prepare(
+    `INSERT INTO civitai_telemetry_collector_state (
+       source_key, status, last_attempt_at, last_success_at,
+       next_due_at, items_last_run, last_error, meta_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source_key) DO UPDATE SET
+       status = excluded.status,
+       last_attempt_at = excluded.last_attempt_at,
+       last_success_at = CASE WHEN ? = 1 THEN excluded.last_success_at ELSE last_success_at END,
+       next_due_at = excluded.next_due_at,
+       items_last_run = excluded.items_last_run,
+       last_error = excluded.last_error,
+       meta_json = COALESCE(excluded.meta_json, meta_json)`
+  ).run(
+    params.sourceKey,
+    params.status,
+    params.nowIso,
+    params.succeeded ? params.nowIso : null,
+    nextDueIso,
+    params.itemsLastRun,
+    params.lastError,
+    metaJson,
+    params.succeeded ? 1 : 0
+  );
+}
+
+/**
+ * Collects per-model-version daily Buzz compensation from ClickHouse via tRPC.
+ * Automatically backfills the previous 2 calendar months on the first run.
+ */
+async function collectBuzzCompensation(
+  trpc: CivitaiTrpcClient,
+  nowMs: number,
+  nowIso: string
+): Promise<number> {
+  const existingCount = Number(
+    (
+      db.prepare(`SELECT COUNT(*) AS c FROM civitai_buzz_compensation_daily`).get() as {
+        c: number;
+      }
+    )?.c || 0
+  );
+
+  // Query current month always; backfill prior 2 months on first collection
+  const baseDate = new Date(nowMs);
+  const monthsToQuery = existingCount === 0 ? [0, 1, 2] : [0];
+
+  const upsertStmt = db.prepare(
+    `INSERT INTO civitai_buzz_compensation_daily (
+       comp_date, civitai_version_id, account_type, source,
+       model_name, version_name, total_buzz, updated_at
+     ) VALUES (?, ?, ?, 'compensation', ?, ?, ?, ?)
+     ON CONFLICT(comp_date, civitai_version_id, account_type, source) DO UPDATE SET
+       model_name = COALESCE(excluded.model_name, model_name),
+       version_name = COALESCE(excluded.version_name, version_name),
+       total_buzz = excluded.total_buzz,
+       updated_at = excluded.updated_at`
+  );
+
+  let upserted = 0;
+
+  for (const offset of monthsToQuery) {
+    const targetDate = new Date(
+      Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() - offset, 15)
+    );
+    const res = await trpc.query<{
+      resources?: Array<{
+        id: number;
+        name?: string;
+        modelName?: string;
+        data?: Array<{ createdAt: string; total: number }>;
+        cashData?: Array<{ createdAt: string; total: number }>;
+      }>;
+    }>('buzz.getDailyBuzzCompensation', {
+      date: targetDate.toISOString(),
+      source: 'compensation',
+    });
+
+    const resources = Array.isArray(res?.resources) ? res.resources : [];
+    const tx = db.transaction(() => {
+      for (const r of resources) {
+        const versionId = String(r.id || '').trim();
+        if (!versionId) continue;
+        for (const pt of Array.isArray(r.data) ? r.data : []) {
+          const day = String(pt.createdAt || '').slice(0, 10);
+          if (!day) continue;
+          upsertStmt.run(
+            day,
+            versionId,
+            'yellow',
+            r.modelName || null,
+            r.name || null,
+            Math.max(0, Math.round(Number(pt.total || 0))),
+            nowIso
+          );
+          upserted += 1;
+        }
+        for (const pt of Array.isArray(r.cashData) ? r.cashData : []) {
+          const day = String(pt.createdAt || '').slice(0, 10);
+          if (!day) continue;
+          upsertStmt.run(
+            day,
+            versionId,
+            'cash_cents',
+            r.modelName || null,
+            r.name || null,
+            Math.max(0, Math.round(Number(pt.total || 0))),
+            nowIso
+          );
+          upserted += 1;
+        }
+      }
+    });
+    tx();
+  }
+
+  return upserted;
+}
+
+/**
+ * Collects rolling 30-day unique generating users, job volume, and average job cost via tRPC.
+ */
+async function collectEarnPotential(
+  trpc: CivitaiTrpcClient,
+  nowMs: number,
+  nowIso: string
+): Promise<number> {
+  const res = await trpc.query<Record<string, any>>('buzz.getEarnPotential', {});
+  if (!res || typeof res !== 'object') return 0;
+
+  const users30d = Math.max(0, Math.round(Number(res.users ?? 0)));
+  const jobs30d = Math.max(0, Math.round(Number(res.jobs ?? 0)));
+  const avgJobCost = Number.isFinite(Number(res.avg_job_cost)) ? Number(res.avg_job_cost) : 0;
+  const creatorComp30d = Number.isFinite(Number(res.creator_comp ?? res.total_comp))
+    ? Number(res.creator_comp ?? res.total_comp)
+    : 0;
+  const tips30d = Number.isFinite(Number(res.tip ?? res.tips)) ? Number(res.tip ?? res.tips) : 0;
+  const total30d = Number.isFinite(Number(res.total)) ? Number(res.total) : creatorComp30d + tips30d;
+
+  const latest = db
+    .prepare(
+      `SELECT captured_at, users_30d, jobs_30d, total_30d
+       FROM civitai_earn_potential_snapshots
+       ORDER BY captured_at DESC, id DESC
+       LIMIT 1`
+    )
+    .get() as
+    | { captured_at: string; users_30d: number; jobs_30d: number; total_30d: number }
+    | undefined;
+
+  const changed =
+    !latest ||
+    Number(latest.users_30d) !== users30d ||
+    Number(latest.jobs_30d) !== jobs30d ||
+    Math.round(Number(latest.total_30d)) !== Math.round(total30d);
+  const lastMs = latest ? parseUtcMs(latest.captured_at) : 0;
+  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= STANDARD_COOLDOWN_MS);
+
+  if (!changed && !heartbeatDue) return 0;
+
+  db.prepare(
+    `INSERT INTO civitai_earn_potential_snapshots (
+       captured_at, users_30d, jobs_30d, avg_job_cost,
+       creator_comp_30d, tips_30d, total_30d, raw_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    nowIso,
+    users30d,
+    jobs30d,
+    avgJobCost,
+    creatorComp30d,
+    tips30d,
+    total30d,
+    JSON.stringify(res)
+  );
+  return 1;
+}
+
+/**
+ * Collects daily gained/spent Buzz buckets from `buzz.getTransactionsReport`.
+ */
+async function collectBuzzTransactionsReport(
+  trpc: CivitaiTrpcClient,
+  nowIso: string
+): Promise<number> {
+  const rows = await trpc.query<
+    Array<{
+      date?: string;
+      accounts?: Array<{ accountType?: string; gained?: number; spent?: number }>;
+    }>
+  >('buzz.getTransactionsReport', {
+    accountType: 'yellow',
+    window: 'day',
+  });
+
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+
+  const upsertStmt = db.prepare(
+    `INSERT INTO civitai_buzz_report_buckets (
+       bucket_date, window_type, account_type, gained_buzz, spent_buzz, updated_at
+     ) VALUES (?, 'day', ?, ?, ?, ?)
+     ON CONFLICT(bucket_date, window_type, account_type) DO UPDATE SET
+       gained_buzz = excluded.gained_buzz,
+       spent_buzz = excluded.spent_buzz,
+       updated_at = excluded.updated_at`
+  );
+
+  let upserted = 0;
+  const tx = db.transaction(() => {
+    for (const bucket of rows) {
+      const bucketDate = String(bucket?.date || '').slice(0, 10);
+      if (!bucketDate) continue;
+      for (const acct of Array.isArray(bucket?.accounts) ? bucket.accounts : []) {
+        const acctType = String(acct?.accountType || 'yellow').toLowerCase();
+        upsertStmt.run(
+          bucketDate,
+          acctType,
+          Math.max(0, Math.round(Number(acct?.gained || 0))),
+          Math.max(0, Math.round(Number(acct?.spent || 0))),
+          nowIso
+        );
+        upserted += 1;
+      }
+    }
+  });
+  tx();
+  return upserted;
+}
+
+/**
+ * Collects Creator Score and achieved milestone count from `creatorJourney.getMine`.
+ */
+async function collectCreatorScore(
+  trpc: CivitaiTrpcClient,
+  nowMs: number,
+  nowIso: string
+): Promise<number> {
+  const res = await trpc.query<Record<string, any>>('creatorJourney.getMine', {});
+  if (!res || typeof res !== 'object') return 0;
+
+  // Handle varying Civitai journey payload shapes defensively
+  const scoresObj =
+    (res.scores && typeof res.scores === 'object' ? res.scores : null) ??
+    (res.score && typeof res.score === 'object' ? res.score : null);
+
+  let totalScore = Number(
+    res.totalScore ?? res.creatorScore ?? res.aggregateScore ?? scoresObj?.total ?? NaN
+  );
+  if (!Number.isFinite(totalScore) && scoresObj) {
+    totalScore = Object.values(scoresObj)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      .reduce((sum, v) => sum + v, 0);
+  }
+  const safeTotalScore = Number.isFinite(totalScore) ? Math.max(0, Math.round(totalScore)) : 0;
+
+  const achievedList = Array.isArray(res.achieved)
+    ? res.achieved
+    : Array.isArray(res.milestones)
+      ? res.milestones.filter((m: any) => Boolean(m?.achievedAt || m?.achieved))
+      : Array.isArray(res.achievements)
+        ? res.achievements
+        : [];
+  const achievedCount = achievedList.length;
+
+  const latest = db
+    .prepare(
+      `SELECT captured_at, total_score, achieved_count
+       FROM civitai_creator_score_snapshots
+       ORDER BY captured_at DESC, id DESC
+       LIMIT 1`
+    )
+    .get() as { captured_at: string; total_score: number; achieved_count: number } | undefined;
+
+  const changed =
+    !latest ||
+    Number(latest.total_score) !== safeTotalScore ||
+    Number(latest.achieved_count) !== achievedCount;
+  const lastMs = latest ? parseUtcMs(latest.captured_at) : 0;
+  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= STANDARD_COOLDOWN_MS * 2);
+
+  if (!changed && !heartbeatDue) return 0;
+
+  db.prepare(
+    `INSERT INTO civitai_creator_score_snapshots (
+       captured_at, total_score, achieved_count, scores_json
+     ) VALUES (?, ?, ?, ?)`
+  ).run(nowIso, safeTotalScore, achievedCount, scoresObj ? JSON.stringify(scoresObj) : null);
+  return 1;
+}
+
+let isTelemetrySweepRunning = false;
+
+/**
+ * Runs due background Civitai Creator Dashboard & engagement telemetry collectors.
+ * Each source manages its own cooldown and catches errors independently so no single
+ * endpoint failure or 404 rollout gate interrupts the main activity poller.
+ */
+export async function syncCivitaiTelemetryIfDue(options?: {
+  force?: boolean;
+  deps?: CivitaiTelemetryCollectorDeps;
+}): Promise<CivitaiTelemetrySweepResult> {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    return { ranSources: [], insertedTotal: 0, skippedNotDue: 0, errors: [] };
+  }
+  if (isTelemetrySweepRunning) {
+    return { ranSources: [], insertedTotal: 0, skippedNotDue: 0, errors: [] };
+  }
+
+  isTelemetrySweepRunning = true;
+  const force = Boolean(options?.force);
+  const nowIso = options?.deps?.nowIso ?? new Date().toISOString();
+  const nowMs = parseUtcMs(nowIso) || Date.now();
+  const trpc = new CivitaiTrpcClient(apiKey, {
+    fetchFn: options?.deps?.fetchFn,
+    timeoutMs: 12_000,
+  });
+
+  const result: CivitaiTelemetrySweepResult = {
+    ranSources: [],
+    insertedTotal: 0,
+    skippedNotDue: 0,
+    errors: [],
+  };
+
+  const runTrpcSource = async (
+    sourceKey: CivitaiTelemetrySourceKey,
+    cooldownMs: number,
+    runner: () => Promise<number>
+  ): Promise<void> => {
+    if (!isSourceDue(sourceKey, nowMs, force)) {
+      result.skippedNotDue += 1;
+      return;
+    }
+    result.ranSources.push(sourceKey);
+    try {
+      const count = await runner();
+      result.insertedTotal += count;
+      saveCollectorState({
+        sourceKey,
+        status: 'active',
+        nowIso,
+        succeeded: true,
+        nextDueMs: nowMs + cooldownMs,
+        itemsLastRun: count,
+        lastError: null,
+      });
+    } catch (err: any) {
+      const msg = err?.message || `Failed to collect ${sourceKey}`;
+      const isGated = err?.status === 404 || err?.status === 403;
+      result.errors.push(`${sourceKey}: ${msg}`);
+      saveCollectorState({
+        sourceKey,
+        status: isGated ? 'gated' : 'error',
+        nowIso,
+        succeeded: false,
+        nextDueMs: nowMs + (isGated ? GATED_BACKOFF_COOLDOWN_MS : ERROR_RETRY_COOLDOWN_MS),
+        itemsLastRun: 0,
+        lastError: msg.slice(0, 300),
+      });
+    }
+  };
+
+  try {
+    await runTrpcSource('buzz_compensation', BUZZ_COMP_COOLDOWN_MS, () =>
+      collectBuzzCompensation(trpc, nowMs, nowIso)
+    );
+    await runTrpcSource('earn_potential', STANDARD_COOLDOWN_MS, () =>
+      collectEarnPotential(trpc, nowMs, nowIso)
+    );
+    await runTrpcSource('buzz_report', STANDARD_COOLDOWN_MS, () =>
+      collectBuzzTransactionsReport(trpc, nowIso)
+    );
+    await runTrpcSource('creator_score', STANDARD_COOLDOWN_MS, () =>
+      collectCreatorScore(trpc, nowMs, nowIso)
+    );
+
+    if (isSourceDue('creator_engagement', nowMs, force)) {
+      result.ranSources.push('creator_engagement');
+      const engRes = await collectCivitaiCreatorEngagement({
+        apiKey,
+        fetchFn: options?.deps?.fetchFn,
+        nowIso,
+      });
+      result.insertedTotal += engRes.insertedCount;
+      const nextDueMs =
+        engRes.status === 'active'
+          ? nowMs + STANDARD_COOLDOWN_MS
+          : engRes.status === 'gated'
+            ? nowMs + GATED_BACKOFF_COOLDOWN_MS
+            : nowMs + ERROR_RETRY_COOLDOWN_MS;
+      saveCollectorState({
+        sourceKey: 'creator_engagement',
+        status: engRes.status,
+        nowIso,
+        succeeded: engRes.status === 'active',
+        nextDueMs,
+        itemsLastRun: engRes.insertedCount,
+        lastError: engRes.status === 'active' ? null : engRes.note,
+        meta: { hasViews: engRes.hasViews, scannedItems: engRes.scannedItems },
+      });
+      if (engRes.status === 'error' && engRes.note) {
+        result.errors.push(`creator_engagement: ${engRes.note}`);
+      }
+    } else {
+      result.skippedNotDue += 1;
+    }
+
+    if (result.ranSources.length > 0) {
+      logger.info(
+        'CivitaiTelemetry',
+        `Collected [${result.ranSources.join(', ')}] | rows=${result.insertedTotal}` +
+          (result.errors.length > 0 ? ` | warnings=${result.errors.length}` : '')
+      );
+    }
+  } finally {
+    isTelemetrySweepRunning = false;
+  }
+
+  return result;
+}

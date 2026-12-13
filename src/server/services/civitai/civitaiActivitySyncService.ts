@@ -23,6 +23,7 @@ import {
   type CivitaiActivitySyncDeps,
 } from './civitaiPostStatsSyncService.ts';
 import { listUnseenCivitaiActivity } from './civitaiUnseenActivityService.ts';
+import { syncCivitaiTelemetryIfDue } from './civitaiTelemetryCollectorService.ts';
 
 // Re-export moved helpers and services so existing routes, services, and tests keep stable imports
 export {
@@ -343,6 +344,11 @@ export async function syncAllCivitaiShareActivity(options?: {
     }
 
     const profileLogSummary = !hasInjectedFetch ? await syncDailyProfilePhase() : 'profile=skip';
+
+    // Run slow-cadence Creator Dashboard & engagement telemetry collectors when due
+    if (!hasInjectedFetch) {
+      await syncCivitaiTelemetryIfDue().catch(() => {});
+    }
 
     const shouldSyncModels =
       (options?.includeModels ?? !hasInjectedFetch) && notificationsEnabled;

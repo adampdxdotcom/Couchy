@@ -6,6 +6,10 @@ import {
   type ListCommentsFn,
 } from './civitaiCommentsService.ts';
 import { resolveAuthenticatedCivitaiUsername } from './civitaiCreatorModelsService.ts';
+import {
+  recordCivitaiPostMetricSnapshots,
+  type PostMetricSnapshotInput,
+} from './civitaiTelemetrySnapshotsService.ts';
 import type { CivitaiPostImageStats } from '../../../shared/apiTypes.ts';
 
 const REQUEST_TIMEOUT_MS = 9000;
@@ -467,6 +471,8 @@ export async function syncAccountCivitaiPosts(options?: {
      WHERE civitai_post_id = ?`
   );
 
+  const postSnapshots: PostMetricSnapshotInput[] = [];
+
   for (let idx = 0; idx < groupedPosts.length; idx++) {
     const post = groupedPosts[idx];
     const existing = existingByPostId.get(post.postId);
@@ -686,6 +692,17 @@ export async function syncAccountCivitaiPosts(options?: {
           changeNotes.push(`#${post.postId} new(R=${post.reactionCount},C=${nextCommentCount})`);
         }
       }
+      postSnapshots.push({
+        postId: post.postId,
+        domain: post.domain,
+        imageCount: post.imageCount,
+        reactionCount: post.reactionCount,
+        heartCount: post.heartCount,
+        likeCount: post.likeCount,
+        laughCount: post.laughCount,
+        cryCount: post.cryCount,
+        commentCount: nextCommentCount,
+      });
       continue;
     }
 
@@ -727,6 +744,26 @@ export async function syncAccountCivitaiPosts(options?: {
           `#${post.postId} R:${prevReaction}->${post.reactionCount} C:${prevComments}->${nextCommentCount}`
         );
       }
+    }
+    postSnapshots.push({
+      postId: post.postId,
+      domain: post.domain,
+      imageCount: post.imageCount,
+      reactionCount: post.reactionCount,
+      heartCount: post.heartCount,
+      likeCount: post.likeCount,
+      laughCount: post.laughCount,
+      cryCount: post.cryCount,
+      commentCount: nextCommentCount,
+    });
+  }
+
+  // Record deduplicated per-post time-series snapshots with zero extra API calls
+  if (postSnapshots.length > 0) {
+    try {
+      recordCivitaiPostMetricSnapshots(postSnapshots);
+    } catch {
+      // Never block account post sync on telemetry snapshot writes
     }
   }
 

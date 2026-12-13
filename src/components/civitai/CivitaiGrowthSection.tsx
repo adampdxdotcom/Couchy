@@ -16,6 +16,7 @@ import type {
 } from '../../shared/civitaiPerformanceTypes.ts';
 import { CivitaiGrowthChart, GROWTH_METRIC_META } from './CivitaiGrowthChart.tsx';
 import { CivitaiGrowthModelOverlayBar } from './CivitaiGrowthModelOverlayBar.tsx';
+import { CivitaiTelemetryCollectorCard } from './CivitaiTelemetryCollectorCard.tsx';
 
 interface CivitaiGrowthSectionProps {
   refreshToken: number;
@@ -305,6 +306,9 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
         onToggleOverlayModel={toggleOverlayModel}
         onClearOverlays={() => setOverlayModelIds([])}
       />
+
+      {/* Compact collapsed-by-default background telemetry status */}
+      <CivitaiTelemetryCollectorCard refreshToken={refreshToken + silentRefreshToken} />
     </div>
   );
 };

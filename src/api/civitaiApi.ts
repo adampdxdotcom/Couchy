@@ -19,6 +19,7 @@ import type {
   CivitaiUploadedModelsPerformanceResponse,
   CivitaiUserProfileResponse,
 } from '../shared/apiTypes.ts';
+import type { CivitaiTelemetryStatusResponse } from '../shared/civitaiPerformanceTypes.ts';
 import { requestJson } from './http.ts';
 
 /**
@@ -122,6 +123,15 @@ export const civitaiApi = {
       `/api/civitai/models/growth?${qs.toString()}`
     );
   },
+
+  getCivitaiTelemetryStatus: () =>
+    requestJson<CivitaiTelemetryStatusResponse>('/api/civitai/models/telemetry/status'),
+
+  collectCivitaiTelemetryNow: () =>
+    requestJson<{
+      sweep: { ranSources: string[]; insertedTotal: number; errors: string[] };
+      status: CivitaiTelemetryStatusResponse;
+    }>('/api/civitai/models/telemetry/collect', { method: 'POST' }),
 
   // Civitai Articles
   listCivitaiArticles: () =>

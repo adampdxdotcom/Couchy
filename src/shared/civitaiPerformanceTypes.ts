@@ -173,3 +173,47 @@ export interface CivitaiCreatorGrowthResponse {
   modelOverlays: CivitaiGrowthModelOverlaySeries[];
   availableModels: CivitaiGrowthAvailableModel[];
 }
+
+export type CivitaiTelemetrySourceKey =
+  | 'post_snapshots'
+  | 'version_snapshots'
+  | 'buzz_compensation'
+  | 'earn_potential'
+  | 'buzz_report'
+  | 'creator_score'
+  | 'creator_engagement';
+
+export type CivitaiTelemetrySourceHealth = 'active' | 'idle' | 'gated' | 'error';
+
+export interface CivitaiTelemetrySourceStatus {
+  key: CivitaiTelemetrySourceKey;
+  label: string;
+  description: string;
+  status: CivitaiTelemetrySourceHealth;
+  rowCount: number;
+  distinctEntities: number;
+  firstCapturedAt: string | null;
+  lastCapturedAt: string | null;
+  lastAttemptAt: string | null;
+  nextDueAt: string | null;
+  itemsLastRun: number;
+  note: string | null;
+}
+
+export interface CivitaiTelemetryStatusResponse {
+  hasCivitaiKey: boolean;
+  totalRows: number;
+  viewsEndpointActive: boolean;
+  highlights: {
+    users30d: number | null;
+    jobs30d: number | null;
+    creatorScore: number | null;
+    trackedPosts: number;
+    trackedVersions: number;
+    buzzCompDays: number;
+    buzzCompTotal30d: number;
+    trackedViewEntities: number;
+  };
+  sources: CivitaiTelemetrySourceStatus[];
+}
+

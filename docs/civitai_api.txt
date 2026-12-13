@@ -791,7 +791,91 @@ your `onUpdate` handler clears validation errors. Always call:
 
 
 --------------------------------------------------------------------------------
-8. QUICK-REFERENCE CHEAT SHEET
+8. CREATOR ANALYTICS, VIEW COUNTS & BUZZ DASHBOARD TELEMETRY
+--------------------------------------------------------------------------------
+
+If you want to build creator performance charts or feed historical data into
+analytics/LLM tooling, Civitai splits its telemetry across standard REST, a
+newer Creator Engagement REST endpoint, and internal tRPC procedures backed by
+ClickHouse.
+
+8.1 View Counts (`GET /api/v1/creator/engagement`)
+--------------------------------------------------
+Standard public REST v1 endpoints (`/api/v1/models`, `/api/v1/images`,
+`/api/v1/posts`) do NOT expose view counts — only downloads, thumbs up/down,
+collects, comments, tipped Buzz, and image reactions.
+
+However, Civitai has a dedicated authenticated REST endpoint that DOES return
+view counts from ClickHouse (`daily_views`):
+
+  GET https://civitai.com/api/v1/creator/engagement?sort=engagement&limit=100
+      Optional query params:
+        - `type`:   "image" | "video" | "model"  (omit for all)
+        - `sort`:   "engagement" | "newest"      (default: "engagement")
+        - `limit`:  1..100                       (default: 20)
+        - `cursor`: base64url pagination cursor from `metadata.nextCursor`
+
+Each returned item includes rolling `d7`, `d30`, and `allTime` windows:
+  - Images & Videos: `views`, `reactions` (`total`, `like`, `heart`, `laugh`,
+    `cry`), `comments`, `collects`, plus `allTime.tippedBuzz`.
+  - Models: `reactions` (reviews: `total`, `thumbsUp`, `thumbsDown`), `comments`,
+    `collects`, plus `allTime.downloads` and `allTime.tippedBuzz`.
+    (Note: `views` is still NOT returned for models — only images and videos.)
+
+GOTCHA #11: Rollout-Gated HTTP 404 & Full-Access Key Requirement
+`GET /api/v1/creator/engagement` requires a **Full Access** API key
+(`requireFullScopeSession`) and is gated behind Civitai's `creatorEngagementApi`
+feature flag. If your account is not yet in the rollout cohort, Civitai
+intentionally returns **HTTP 404** (not 403). Poll it opportunistically and
+back off to a 24-hour retry cooldown on 404 so it stays quiet until enabled.
+
+8.2 Creator / Buzz Dashboard Telemetry via tRPC
+-----------------------------------------------
+Several read-only Creator Dashboard procedures on tRPC accept a Bearer API key
+with **Buzz: Read** and **Profile & Settings: Read** (unlike money-moving
+mutations such as `buzz.tipUser` or `creatorProgram.bankBuzz`, which explicitly
+set `blockApiKeys: true`):
+
+  1) Daily Per-Version On-Site Generation Compensation (ClickHouse):
+       GET /api/trpc/buzz.getDailyBuzzCompensation
+       Input: { "date": "2026-12-15T00:00:00.000Z", "source": "compensation" }
+       (`date` uses `z.coerce.date()`, so an ISO string works directly.)
+       Returns `{ hasPublishedResources, resources: [...] }` covering the full
+       UTC calendar month of `date`. Each resource contains:
+         - `id` (modelVersionId), `name` (versionName), `modelName`
+         - `data`:     `[{ createdAt: "YYYY-MM-DD", total: <buzz> }]`
+         - `cashData`: `[{ createdAt: "YYYY-MM-DD", total: <cents> }]`
+       Tip: Pass earlier months on first run to backfill prior-month history.
+
+  2) Rolling 30-Day Reach & Job Economics (ClickHouse):
+       GET /api/trpc/buzz.getEarnPotential
+       Input: {}
+       Returns `{ users, jobs, avg_job_cost, creator_comp, tip, total }`
+       reflecting unique users generating with your published resources and
+       total on-site generation jobs over the last 30 days.
+
+  3) Daily / Windowed Buzz Flow Aggregates:
+       GET /api/trpc/buzz.getTransactionsReport
+       Input: { "accountType": "yellow", "window": "day" }
+       (`window` accepts `"hour" | "day" | "week" | "month"`.)
+       Returns `[{ date, start, end, accounts: [{ accountType, gained, spent }] }]`.
+
+  4) Creator Score & Milestone Progress:
+       GET /api/trpc/creatorJourney.getMine
+       Input: {}
+       Returns Creator Score components and achieved milestones.
+
+8.3 MCP Server Analytics Scope Check (`mcp.civitai.com/mcp`)
+------------------------------------------------------------
+Verified live via `tools/list`: Civitai's Site MCP server currently exposes
+**55 tools** covering search/browse, posting, articles, comments, reactions,
+collections, notifications, DMs/chats, bounties, announcements/changelogs,
+platform feedback, and `whoami`. It does **not** expose any creator analytics,
+Buzz dashboard, or view-count tools — use REST + tRPC for telemetry.
+
+
+--------------------------------------------------------------------------------
+9. QUICK-REFERENCE CHEAT SHEET
 --------------------------------------------------------------------------------
 
 AUTH HEADER (all 4 surfaces)
@@ -802,11 +886,12 @@ REST v1 (Read-Only)
   GET  https://civitai.com/api/v1/models/:id        (fallback: civitai.red)
   GET  https://civitai.com/api/v1/models
   GET  https://civitai.com/api/v1/images
+  GET  https://civitai.com/api/v1/creator/engagement (Full Access key; image/video views; flag-gated 404)
 
-MCP SERVER (JSON-RPC 2.0 over Streamable HTTP)
+MCP SERVER (JSON-RPC 2.0 over Streamable HTTP — 55 tools, no analytics tools)
   POST https://mcp.civitai.com/mcp
   Methods: initialize -> notifications/initialized -> tools/call
-  Tools:   whoami | upload_image | create_post | list_comments
+  Tools:   whoami | upload_image | create_post | list_comments (+ social/DMs/bounties)
 
 MULTIPART WEIGHTS UPLOAD (S3 / Backblaze B2)
   POST https://civitai.com/api/upload               (start session)
@@ -822,8 +907,10 @@ INTERNAL tRPC (GET = query, POST = mutation)
   Posts:     post.getEdit           | post.update   | post.addImage
   Articles:  article.getMyDraftArticles | article.getInfinite
              article.getById        | article.upsert
+  Analytics: buzz.getDailyBuzzCompensation | buzz.getEarnPotential
+             buzz.getTransactionsReport    | creatorJourney.getMine
 
-TOP 12 GOTCHAS SUMMARY
+TOP 14 GOTCHAS SUMMARY
   1. Always send `meta: { values: { publishedAt: ["Date"] } }` with ISO dates.
   2. Parse bracketed JSON strings inside `error.json.message` for real Zod errors.
   3. MCP responses may be either JSON or SSE (`data: ...`), and results may be
@@ -846,10 +933,16 @@ TOP 12 GOTCHAS SUMMARY
  12. Fetch `/api/v1/enums` + authenticated `tag.getAll` (`categories: true`) for
      always-fresh base models, model types, and category IDs — and preserve
      untouched keys inside `version.settings` (like `turbo`) on edits.
+ 13. `GET /api/v1/creator/engagement` exposes ClickHouse `views` for images and
+     videos (not models), requires a Full Access key, and returns HTTP 404 when
+     the `creatorEngagementApi` feature flag is off for your account.
+ 14. Read-only Buzz/Creator Dashboard tRPC queries (`buzz.getDailyBuzzCompensation`,
+     `buzz.getEarnPotential`, `buzz.getTransactionsReport`, `creatorJourney.getMine`)
+     work with Bearer API keys (`Buzz: Read`), while money mutations block API keys.
 
 
 --------------------------------------------------------------------------------
-9. SOURCES & REFERENCES
+10. SOURCES & REFERENCES
 --------------------------------------------------------------------------------
 
 Because Civitai's creator write endpoints are largely undocumented on the
@@ -857,8 +950,8 @@ developer portal, this guide combines three types of primary sources:
 Civitai's open-source codebase, live API endpoints, and direct empirical
 testing against production.
 
-9.1 Civitai Open-Source Codebase (Primary Schema & Form Reference)
-------------------------------------------------------------------
+10.1 Civitai Open-Source Codebase (Primary Schema & Form Reference)
+-------------------------------------------------------------------
 Repository:
   https://github.com/civitai/civitai
 
@@ -879,6 +972,16 @@ Key server Zod schemas & constants directly inspected:
       https://github.com/civitai/civitai/blob/main/src/server/common/constants.ts
   - Monetization & Usage Controls documentation (`usageControl`, `paidAccess`):
       https://github.com/civitai/civitai/blob/main/docs/features/monetization-rules.md
+  - Creator Engagement REST endpoint & ClickHouse `daily_views` service:
+      https://github.com/civitai/civitai/blob/main/src/pages/api/v1/creator/engagement.ts
+      https://github.com/civitai/civitai/blob/main/src/server/services/creator-engagement.service.ts
+      https://github.com/civitai/civitai/blob/main/src/server/services/feature-flags.service.ts
+  - Buzz & Creator Journey analytics routers, schemas & ClickHouse queries:
+      https://github.com/civitai/civitai/blob/main/src/server/routers/buzz.router.ts
+      https://github.com/civitai/civitai/blob/main/src/server/schema/buzz.schema.ts
+      https://github.com/civitai/civitai/blob/main/src/server/services/buzz.service.ts
+      https://github.com/civitai/civitai/blob/main/src/server/routers/creator-journey.router.ts
+      https://github.com/civitai/civitai/blob/main/src/server/services/creator-journey.service.ts
 
 Frontend forms inspected for exact client-side tRPC mutation payloads:
   - Model create/edit form (category merging into `tagsOnModels`, `allowCommercialUse`,
@@ -888,14 +991,16 @@ Frontend forms inspected for exact client-side tRPC mutation payloads:
     `paidAccess`):
       https://github.com/civitai/civitai/blob/main/src/components/Resource/Forms/ModelVersionUpsertForm.tsx
 
-9.2 Official Civitai Docs & Live Endpoints
-------------------------------------------
+10.2 Official Civitai Docs & Live Endpoints
+-------------------------------------------
   - Civitai Developer Portal (Public REST API v1 docs):
       https://developer.civitai.com/
   - Public Enums endpoint (live `ModelType`, `ActiveBaseModel`, `BaseModel`, `BaseModelType`):
       https://civitai.com/api/v1/enums
   - Public Tags endpoint:
       https://civitai.com/api/v1/tags
+  - Creator Engagement endpoint (Full Access key; feature-flag gated):
+      https://civitai.com/api/v1/creator/engagement
   - Civitai Streamable HTTP MCP Server:
       https://mcp.civitai.com/mcp
   - Civitai Multipart Upload endpoints:
@@ -903,8 +1008,8 @@ Frontend forms inspected for exact client-side tRPC mutation payloads:
       https://civitai.com/api/upload/complete
       https://civitai.com/api/upload/abort
 
-9.3 Protocol & Editor Specs
----------------------------
+10.3 Protocol & Editor Specs
+----------------------------
   - Model Context Protocol (Streamable HTTP transport, `2025-03-26`):
       https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
   - tRPC Data Transformers (SuperJSON `{ json, meta: { values } }` wire format):
@@ -912,8 +1017,8 @@ Frontend forms inspected for exact client-side tRPC mutation payloads:
   - TipTap Editor API (`editor.setEditable(editable, emitUpdate)`):
       https://tiptap.dev/docs/editor/api/editor
 
-9.4 Empirical Findings (Observed Against Production)
-----------------------------------------------------
+10.4 Empirical Findings (Observed Against Production)
+-----------------------------------------------------
 The following behaviors are not written down in public docs and were confirmed
 directly via live requests, error responses, and debugging against Civitai:
   - Node.js Undici `fetch()` stalling on 100 MB Backblaze B2 `PUT`s vs. native
@@ -923,6 +1028,8 @@ directly via live requests, error responses, and debugging against Civitai:
   - `/api/upload` omitting `chunkSize` in some sessions
   - MCP `upload_image` returning HTTP 413 on large base64 PNGs and returning
     either raw JSON or SSE (`data: ...`) payloads
+  - Live MCP `tools/list` exposing 55 tools (social, posting, DMs, bounties)
+    with no creator analytics or view-count tools
   - Zod validation errors serialized as a JSON string inside `error.json.message`
   - `model.upsert` requiring `status` on edits and `model.getById` briefly
     serving cached/read-replica data immediately after a write

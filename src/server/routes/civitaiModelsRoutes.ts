@@ -20,6 +20,8 @@ import {
   getCivitaiCreatorGrowthHistory,
   recordCivitaiCreatorProfileSnapshots,
 } from '../services/civitai/civitaiCreatorGrowthService.ts';
+import { syncCivitaiTelemetryIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
+import { getCivitaiTelemetryStatus } from '../services/civitai/civitaiTelemetryStatusService.ts';
 import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
 import {
   CivitaiModelEditValidationError,
@@ -95,6 +97,32 @@ civitaiModelsRouter.get('/growth', async (req, res) => {
     res.json(growth);
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai growth analytics') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/telemetry/status
+ * Returns row counts, timestamps, and per-source health for locally banked Civitai telemetry.
+ */
+civitaiModelsRouter.get('/telemetry/status', (_req, res) => {
+  try {
+    res.json(getCivitaiTelemetryStatus());
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai telemetry status') });
+  }
+});
+
+/**
+ * POST /api/civitai/models/telemetry/collect
+ * Runs an immediate sweep across all background Civitai telemetry collectors and returns fresh status.
+ */
+civitaiModelsRouter.post('/telemetry/collect', async (_req, res) => {
+  try {
+    const sweep = await syncCivitaiTelemetryIfDue({ force: true });
+    const status = getCivitaiTelemetryStatus();
+    res.json({ sweep, status });
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to run Civitai telemetry sweep') });
   }
 });
 
