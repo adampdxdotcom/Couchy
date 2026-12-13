@@ -13,6 +13,7 @@ interface CivitaiInsightsPostsPanelProps {
   tagCorrelations: CivitaiDigestTagCorrelation[];
   postToDownloadLift: {
     sampleCount: number;
+    excludedLaunchDecayCount: number;
     avgLiftPercent: number | null;
     events: CivitaiDigestPostLiftEvent[];
   };
@@ -21,7 +22,7 @@ interface CivitaiInsightsPostsPanelProps {
 
 /**
  * Displays deterministic photo analytics: top/bottom posts, visual tag lift vs. baseline,
- * domain/stack/day-of-week comparisons, and 48-hour photo-to-model download lift.
+ * domain/stack/showcase/day-of-week per-image comparisons, and 48-hour photo-to-model download lift.
  */
 export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps> = ({
   topPosts,
@@ -30,7 +31,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
   postToDownloadLift,
   formatBreakdown,
 }) => {
-  const maxDayAvg = Math.max(1, ...formatBreakdown.byDayOfWeek.map((d) => d.avgReactions));
+  const maxDayAvg = Math.max(1, ...formatBreakdown.byDayOfWeek.map((d) => d.avgReactionsPerImage));
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -42,7 +43,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
             <h3 className="text-xs font-semibold text-zinc-100">Top Performing Posts</h3>
           </div>
           <span className="text-[11px] text-zinc-400 tabular-nums">
-            Avg {formatBreakdown.overallAvgReactions} reactions
+            Avg {formatBreakdown.overallAvgReactionsPerImage}/img · {formatBreakdown.overallAvgReactions}/post
           </span>
         </div>
 
@@ -78,9 +79,17 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
                     {p.imageCount > 1 && (
                       <span className="text-[10px] text-zinc-400 shrink-0">({p.imageCount} img)</span>
                     )}
+                    {p.isModelShowcase && (
+                      <span className="text-[9px] uppercase tracking-wider px-1 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 shrink-0">
+                        Showcase
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-zinc-400 mt-0.5 tabular-nums">
-                    <span className="text-rose-300 font-medium">{p.reactionCount} reactions</span>
+                    <span className="text-rose-300 font-medium">
+                      {p.reactionCount} reactions
+                      {p.imageCount > 1 ? ` (${p.reactionsPerImage}/img)` : ''}
+                    </span>
                     {p.commentCount > 0 && (
                       <span className="inline-flex items-center gap-0.5">
                         <MessageSquare className="w-2.5 h-2.5" />
@@ -136,7 +145,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
                 <tr className="border-b border-zinc-800/80 text-[10px] uppercase tracking-wider text-zinc-400 bg-zinc-950/40">
                   <th className="py-2 px-3 font-medium">Tag</th>
                   <th className="py-2 px-2 font-medium text-right">Posts</th>
-                  <th className="py-2 px-2 font-medium text-right">Avg React</th>
+                  <th className="py-2 px-2 font-medium text-right">React/Img</th>
                   <th className="py-2 px-3 font-medium text-right">vs Baseline</th>
                 </tr>
               </thead>
@@ -148,7 +157,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
                       {t.postCount}
                     </td>
                     <td className="py-1.5 px-2 text-right tabular-nums text-zinc-200">
-                      {t.avgReactions.toFixed(1)}
+                      {t.avgReactionsPerImage.toFixed(1)}
                     </td>
                     <td className="py-1.5 px-3 text-right tabular-nums">
                       <span
@@ -171,25 +180,37 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
         )}
       </div>
 
-      {/* 3. Format & Posting Day Breakdown */}
+      {/* 3. Format & Posting Day Breakdown (normalized per-image) */}
       <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-          <h3 className="text-xs font-semibold text-zinc-100">Format & Timing Split</h3>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+            <h3 className="text-xs font-semibold text-zinc-100">Format & Timing Split</h3>
+          </div>
+          <span className="text-[10px] text-zinc-400">Normalized per image</span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          {[...formatBreakdown.byDomain, ...formatBreakdown.byStackType].map((g) => (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {[
+            ...formatBreakdown.byDomain,
+            ...formatBreakdown.byStackType,
+            ...formatBreakdown.byPostType,
+          ].map((g) => (
             <div
               key={g.key}
-              className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2"
+              className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-2.5 py-2"
             >
               <div className="text-[10px] text-zinc-400 truncate">{g.label}</div>
-              <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
-                <span className="text-sm font-semibold text-zinc-100">{g.avgReactions}</span>
+              <div className="mt-1 flex items-baseline justify-between gap-1.5 tabular-nums">
+                <span className="text-sm font-semibold text-zinc-100">
+                  {g.avgReactionsPerImage}
+                  <span className="text-[10px] font-normal text-zinc-400">/img</span>
+                </span>
                 <span className="text-[10px] text-zinc-500">n={g.postCount}</span>
               </div>
-              <div className="text-[10px] text-zinc-500">avg reactions</div>
+              <div className="text-[10px] text-zinc-500 tabular-nums">
+                {g.avgReactions}/post · {g.avgImageCount} img avg
+              </div>
             </div>
           ))}
         </div>
@@ -197,15 +218,15 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
         {formatBreakdown.byDayOfWeek.length > 0 && (
           <div className="pt-1 space-y-1.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-              Avg Reactions by Day (UTC)
+              Avg Reactions / Image by Day (UTC)
             </div>
             <div className="grid grid-cols-7 gap-1.5">
               {formatBreakdown.byDayOfWeek.map((d) => {
-                const pct = Math.max(8, Math.round((d.avgReactions / maxDayAvg) * 100));
+                const pct = Math.max(8, Math.round((d.avgReactionsPerImage / maxDayAvg) * 100));
                 return (
                   <div
                     key={d.key}
-                    title={`${d.label}: ${d.avgReactions} avg reactions (n=${d.postCount})`}
+                    title={`${d.label}: ${d.avgReactionsPerImage}/img (${d.avgReactions}/post, n=${d.postCount})`}
                     className="flex flex-col items-center gap-1"
                   >
                     <div className="h-12 w-full rounded bg-zinc-950/70 border border-zinc-800/70 flex items-end p-0.5">
@@ -243,9 +264,18 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
         </div>
 
         {postToDownloadLift.events.length === 0 ? (
-          <div className="px-4 py-6 text-center text-xs text-zinc-500">
-            Requires model snapshots before and 48h after linked photo posts. As snapshots accumulate,
-            download lift events will appear here automatically.
+          <div className="px-4 py-6 text-center text-xs text-zinc-500 space-y-1">
+            <div>
+              Requires model snapshots before and 48h after linked photo posts on models past their
+              initial 7-day launch window.
+            </div>
+            {postToDownloadLift.excludedLaunchDecayCount > 0 && (
+              <div className="text-[11px] text-zinc-400">
+                Skipped {postToDownloadLift.excludedLaunchDecayCount} post
+                {postToDownloadLift.excludedLaunchDecayCount === 1 ? '' : 's'} within 7d of model
+                launch to prevent launch-decay distortion.
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-zinc-800/60">

@@ -23,6 +23,7 @@ function parseUtcMs(raw: string | null | undefined): number {
 export interface ModelMetadataLookup {
   name: string;
   characterName: string | null;
+  baseModel: string | null;
   versionIds: Set<string>;
 }
 
@@ -42,6 +43,7 @@ export function buildModelMetadataLookup(): {
       `SELECT
          m.civitai_id AS civitaiId,
          m.civitai_version_id AS versionId,
+         m.base_model AS baseModel,
          COALESCE(NULLIF(TRIM(m.nickname), ''), NULLIF(TRIM(m.name), ''), m.filename) AS displayName,
          c.name AS characterName
        FROM models m
@@ -52,6 +54,7 @@ export function buildModelMetadataLookup(): {
     .all() as Array<{
     civitaiId: string;
     versionId: string | null;
+    baseModel: string | null;
     displayName: string;
     characterName: string | null;
   }>;
@@ -61,10 +64,14 @@ export function buildModelMetadataLookup(): {
     const existing = byModelId.get(mid) || {
       name: row.displayName,
       characterName: row.characterName ?? null,
+      baseModel: row.baseModel?.trim() || null,
       versionIds: new Set<string>(),
     };
     if (!existing.characterName && row.characterName) {
       existing.characterName = row.characterName;
+    }
+    if (!existing.baseModel && row.baseModel?.trim()) {
+      existing.baseModel = row.baseModel.trim();
     }
     if (row.versionId && String(row.versionId).trim()) {
       const vid = String(row.versionId).trim();
@@ -90,6 +97,7 @@ export function buildModelMetadataLookup(): {
     const entry = byModelId.get(mid) || {
       name: `Model #${mid}`,
       characterName: null,
+      baseModel: null,
       versionIds: new Set<string>(),
     };
     entry.versionIds.add(vid);
@@ -414,6 +422,7 @@ export function computeModelDigestRows(params: {
       civitaiModelId: mid,
       name: meta?.name || `Model #${mid}`,
       characterName: meta?.characterName ?? null,
+      baseModel: meta?.baseModel ?? versions.find((v) => v.baseModel)?.baseModel ?? null,
       snapshotCount: Number(m.cnt || 0),
       downloadsTotal: dlTotal,
       downloadsDelta: dlDelta,
@@ -427,7 +436,8 @@ export function computeModelDigestRows(params: {
       photoReactionsDelta: prDelta,
       thumbsUpRate: roundRatio(tuTotal, dlTotal),
       collectRate: roundRatio(colTotal, dlTotal),
-      genPerDownload: roundRatio(genTotal, dlTotal, 2),
+      // Only report gen/download when model actually has on-site generation activity
+      genPerDownload: genTotal > 0 ? roundRatio(genTotal, dlTotal, 2) : null,
       buzzCompWindow,
       versions,
     });

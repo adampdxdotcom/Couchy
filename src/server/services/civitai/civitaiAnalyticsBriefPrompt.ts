@@ -32,6 +32,7 @@ export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse)
       id: m.civitaiModelId,
       name: m.name,
       character: m.characterName,
+      baseModel: m.baseModel,
       downloadsTotal: m.downloadsTotal,
       downloadsDelta: m.downloadsDelta,
       downloadsPerDay: m.downloadsPerDay,
@@ -47,8 +48,10 @@ export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse)
       title: p.title,
       domain: p.domain,
       imageCount: p.imageCount,
+      isModelShowcase: p.isModelShowcase,
       postCreatedAt: p.postCreatedAt,
       reactionCount: p.reactionCount,
+      reactionsPerImage: p.reactionsPerImage,
       commentCount: p.commentCount,
       reactionDeltaWindow: p.reactionDeltaWindow,
       viewsAll: p.viewsAll,
@@ -60,12 +63,15 @@ export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse)
       title: p.title,
       domain: p.domain,
       imageCount: p.imageCount,
+      isModelShowcase: p.isModelShowcase,
       reactionCount: p.reactionCount,
+      reactionsPerImage: p.reactionsPerImage,
       tags: p.topVisualTags.slice(0, 5),
     })),
     tagCorrelations: digest.tagCorrelations.slice(0, 12),
     postToDownloadLift: {
       sampleCount: digest.postToDownloadLift.sampleCount,
+      excludedLaunchDecayCount: digest.postToDownloadLift.excludedLaunchDecayCount,
       avgLiftPercent: digest.postToDownloadLift.avgLiftPercent,
       events: digest.postToDownloadLift.events.slice(0, 8),
     },
@@ -73,6 +79,15 @@ export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse)
     recentComments: digest.recentComments.slice(0, 10),
   };
 }
+
+const CIVITAI_DOMAIN_RULES = [
+  'CIVITAI DOMAIN INTERPRETATION RULES (CRITICAL — AVOID FALSE CONCLUSIONS):',
+  '- Thumbs-up norms: 2%–6% thumbs-up per download (0.02–0.06) is normal on Civitai because most downloaders never return to vote. Judge models RELATIVE to this creator\'s own portfolio range/median rather than inventing arbitrary pass/fail thresholds.',
+  '- On-site generations: Many newer or niche base models (e.g., Flux 2 / Krea 2 / custom architectures) are NOT supported or enabled on Civitai\'s on-site generator. If `genPerDownload` is null or `modelsWithOnSiteGens` is 0, treat them as local-only models — NEVER call that "zero stickiness" or a failure.',
+  '- Multi-image reaction math: Post `reactionCount` is the SUM across all images in the post. ALWAYS compare `avgReactionsPerImage` / `reactionsPerImage` (NOT raw `avgReactions`) when comparing multi-image stacks vs single images, domains, tags, or weekdays. Also note that Model Showcase posts naturally get higher model-page traffic than standalone gallery posts.',
+  '- Post-to-download lift & launch decay: New LoRAs naturally spike during Days 1–7 ("Newest" feed) and then decay. Never claim a photo post "suppressed" or "caused a drop in" downloads; negative post-vs-baseline velocity usually reflects natural decay, and posts inside the first 7 days of launch are already excluded (`excludedLaunchDecayCount`).',
+  '- Small samples: Do not draw weekday timing conclusions when a day has `postCount < 3` or is skewed by a single multi-image showcase.',
+];
 
 /**
  * Builds the grounded system + user prompt messages for a structured Local LLM performance brief.
@@ -89,6 +104,8 @@ export function buildBriefPromptMessages(params: {
     '2. If a metric is null, 0, or `viewsActive` is false, do NOT fabricate it; mention missing data briefly in caveats if relevant.',
     '3. Respect sample size: if `dataCoverage.historyDays < 7` or `sampleCount < 3`, flag low-sample caveats clearly instead of overstating trends.',
     '4. Be concrete, concise, and practical — avoid generic marketing fluff.',
+    '',
+    ...CIVITAI_DOMAIN_RULES,
     '',
     'Respond with ONLY a valid JSON object matching this exact schema (no markdown fences or commentary outside JSON):',
     '{',
@@ -132,6 +149,7 @@ export function buildFollowupPromptMessages(params: {
   const systemPrompt = [
     'You are an analytical Civitai creator performance strategist answering a follow-up question about the telemetry digest below.',
     'Cite ONLY exact numbers, models, tags, and posts present in the JSON digest. If the digest does not contain enough data to answer, say so clearly and explain what data is needed.',
+    ...CIVITAI_DOMAIN_RULES,
     'Respond in concise plain text (no HTML, 1-3 short paragraphs or simple dash bullets).',
     '',
     'Analytics Digest JSON:',

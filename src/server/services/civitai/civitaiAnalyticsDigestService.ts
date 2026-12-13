@@ -102,6 +102,7 @@ export function buildCivitaiAnalyticsDigest(options?: {
       versionSnapshots: Number(verSnapRow?.c || 0),
       buzzCompDays: Number(buzzDaysRow?.c || 0),
       viewsActive: Number(viewsRow?.c || 0) > 0,
+      modelsWithOnSiteGens: models.filter((m) => m.generationTotal > 0).length,
     },
     portfolio,
     models,

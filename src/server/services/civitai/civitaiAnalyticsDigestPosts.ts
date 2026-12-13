@@ -106,9 +106,11 @@ function loadEnrichedPosts(params: {
   const titleByPost = new Map<number, string>();
   const hashesByPost = new Map<number, Set<string>>();
   const draftVerByPost = new Map<number, Set<string>>();
+  const draftPostIds = new Set<number>();
 
   for (const d of draftRows) {
     const pid = Number(d.civitai_post_id);
+    draftPostIds.add(pid);
     if (d.title && d.title.trim() && !titleByPost.has(pid)) {
       titleByPost.set(pid, d.title.trim());
     }
@@ -223,15 +225,22 @@ function loadEnrichedPosts(params: {
     const engagementRate =
       viewsAll !== null && viewsAll > 0 ? Math.round((reactionCount / viewsAll) * 10000) / 10000 : null;
 
+    const imageCount = Math.max(1, Number(row.image_count || 1));
+    // Model release showcases link directly to a model version outside Image Inspector drafts
+    const isModelShowcase =
+      linkedModelIds.length > 0 && !draftPostIds.has(pid) && imageCount >= 2;
+
     posts.push({
       postId: pid,
       title: titleByPost.get(pid) ?? null,
       domain: row.domain || 'civitai.com',
-      imageCount: Math.max(1, Number(row.image_count || 1)),
+      imageCount,
+      isModelShowcase,
       publishedUrl: row.published_url,
       thumbnailUrl: row.thumbnail_url ?? null,
       postCreatedAt: row.post_created_at ?? null,
       reactionCount,
+      reactionsPerImage: round1(reactionCount / imageCount),
       heartCount: Number(row.heart_count || 0),
       likeCount: Number(row.like_count || 0),
       laughCount: Number(row.laugh_count || 0),
@@ -251,13 +260,33 @@ function loadEnrichedPosts(params: {
 
 /**
  * Estimates 48h model download velocity lift after linked photo posts using local snapshots.
+ * Excludes posts within a model's initial 7-day launch window to avoid mistaking natural
+ * post-launch decay for negative post lift.
  */
 function computePostToDownloadLift(
   posts: InternalPostRecord[],
   lookup: Map<string, ModelMetadataLookup>
-): { sampleCount: number; avgLiftPercent: number | null; events: CivitaiDigestPostLiftEvent[] } {
+): {
+  sampleCount: number;
+  excludedLaunchDecayCount: number;
+  avgLiftPercent: number | null;
+  events: CivitaiDigestPostLiftEvent[];
+} {
   const events: CivitaiDigestPostLiftEvent[] = [];
+  let excludedLaunchDecayCount = 0;
   const snapCache = new Map<string, Array<{ ms: number; dl: number }>>();
+
+  // Track earliest showcase post per model as an indicator of model release date
+  const earliestShowcaseMsByModel = new Map<string, number>();
+  for (const post of posts) {
+    if (!post.isModelShowcase) continue;
+    const ms = parseUtcMs(post.postCreatedAt);
+    if (!ms) continue;
+    for (const mid of post.linkedModelIds) {
+      const prev = earliestShowcaseMsByModel.get(mid);
+      if (!prev || ms < prev) earliestShowcaseMsByModel.set(mid, ms);
+    }
+  }
 
   const getModelSeries = (modelId: string) => {
     const cached = snapCache.get(modelId);
@@ -300,6 +329,17 @@ function computePostToDownloadLift(
       const postDays = (postLast.ms - postFirst.ms) / DAY_MS;
       if (postDays < 0.5) continue;
 
+      // Guard against post-launch decay: if model first appeared near 0 downloads or had its
+      // initial showcase < 7 days before this post, skip to avoid false negative lift
+      const firstSnap = series[0];
+      const showcaseMs = earliestShowcaseMsByModel.get(modelId);
+      const trackedFromLaunch = firstSnap.dl <= 40 && postMs - firstSnap.ms < 7 * DAY_MS;
+      const withinShowcaseLaunch = showcaseMs !== undefined && postMs - showcaseMs < 7 * DAY_MS;
+      if (trackedFromLaunch || withinShowcaseLaunch) {
+        excludedLaunchDecayCount += 1;
+        continue;
+      }
+
       const baselineDaily = Math.max(0, (preLast.dl - preFirst.dl) / preDays);
       const post48hDaily = Math.max(0, (postLast.dl - postFirst.dl) / postDays);
       const liftPercent =
@@ -330,27 +370,34 @@ function computePostToDownloadLift(
 
   return {
     sampleCount: events.length,
+    excludedLaunchDecayCount,
     avgLiftPercent,
     events: events.slice(0, 12),
   };
 }
 
-function summarizeGroups(
-  groups: Map<string, { label: string; reactions: number[]; comments: number[] }>
-): CivitaiDigestGroupStat[] {
-  return Array.from(groups.entries()).map(([key, g]) => ({
-    key,
-    label: g.label,
-    postCount: g.reactions.length,
-    avgReactions:
-      g.reactions.length > 0
-        ? round1(g.reactions.reduce((s, v) => s + v, 0) / g.reactions.length)
-        : 0,
-    avgComments:
-      g.comments.length > 0
-        ? round1(g.comments.reduce((s, v) => s + v, 0) / g.comments.length)
-        : 0,
-  }));
+interface GroupAccumulator {
+  label: string;
+  reactions: number[];
+  reactionsPerImage: number[];
+  imageCounts: number[];
+  comments: number[];
+}
+
+function summarizeGroups(groups: Map<string, GroupAccumulator>): CivitaiDigestGroupStat[] {
+  return Array.from(groups.entries()).map(([key, g]) => {
+    const n = g.reactions.length;
+    return {
+      key,
+      label: g.label,
+      postCount: n,
+      avgImageCount: n > 0 ? round1(g.imageCounts.reduce((s, v) => s + v, 0) / n) : 0,
+      avgReactions: n > 0 ? round1(g.reactions.reduce((s, v) => s + v, 0) / n) : 0,
+      avgReactionsPerImage:
+        n > 0 ? round1(g.reactionsPerImage.reduce((s, v) => s + v, 0) / n) : 0,
+      avgComments: n > 0 ? round1(g.comments.reduce((s, v) => s + v, 0) / n) : 0,
+    };
+  });
 }
 
 /**
@@ -438,6 +485,7 @@ export function computePostsAndCorrelationsDigest(params: {
   tagCorrelations: CivitaiDigestTagCorrelation[];
   postToDownloadLift: {
     sampleCount: number;
+    excludedLaunchDecayCount: number;
     avgLiftPercent: number | null;
     events: CivitaiDigestPostLiftEvent[];
   };
@@ -460,73 +508,109 @@ export function computePostsAndCorrelationsDigest(params: {
       ? sortedByReactions.slice(-5).reverse().map(stripInternal)
       : [];
 
-  // Visual tag correlations (only tags seen on >= 2 published posts)
+  // Visual tag correlations normalized per-image (only tags seen on >= 2 published posts)
   const taggedPosts = posts.filter((p) => p.topVisualTags.length > 0);
-  const taggedBaselineAvg =
+  const taggedBaselinePerImg =
     taggedPosts.length > 0
-      ? taggedPosts.reduce((s, p) => s + p.reactionCount, 0) / taggedPosts.length
+      ? taggedPosts.reduce((s, p) => s + p.reactionsPerImage, 0) / taggedPosts.length
       : 0;
-  const reactionsByTag = new Map<string, number[]>();
+  const statsByTag = new Map<string, { totals: number[]; perImage: number[] }>();
   for (const p of taggedPosts) {
     for (const tag of p.topVisualTags) {
-      const arr = reactionsByTag.get(tag) || [];
-      arr.push(p.reactionCount);
-      reactionsByTag.set(tag, arr);
+      const entry = statsByTag.get(tag) || { totals: [], perImage: [] };
+      entry.totals.push(p.reactionCount);
+      entry.perImage.push(p.reactionsPerImage);
+      statsByTag.set(tag, entry);
     }
   }
 
-  const tagCorrelations: CivitaiDigestTagCorrelation[] = Array.from(reactionsByTag.entries())
-    .filter(([, vals]) => vals.length >= 2)
-    .map(([tag, vals]) => {
-      const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
+  const tagCorrelations: CivitaiDigestTagCorrelation[] = Array.from(statsByTag.entries())
+    .filter(([, entry]) => entry.totals.length >= 2)
+    .map(([tag, entry]) => {
+      const avg = entry.totals.reduce((s, v) => s + v, 0) / entry.totals.length;
+      const avgPerImg = entry.perImage.reduce((s, v) => s + v, 0) / entry.perImage.length;
       return {
         tag,
-        postCount: vals.length,
+        postCount: entry.totals.length,
         avgReactions: round1(avg),
-        medianReactions: round1(median(vals)),
-        baselineMultiple: taggedBaselineAvg > 0 ? Math.round((avg / taggedBaselineAvg) * 100) / 100 : 1,
+        avgReactionsPerImage: round1(avgPerImg),
+        medianReactions: round1(median(entry.totals)),
+        baselineMultiple:
+          taggedBaselinePerImg > 0 ? Math.round((avgPerImg / taggedBaselinePerImg) * 100) / 100 : 1,
       };
     })
-    .sort((a, b) => b.avgReactions - a.avgReactions || b.postCount - a.postCount)
+    .sort((a, b) => b.avgReactionsPerImage - a.avgReactionsPerImage || b.postCount - a.postCount)
     .slice(0, 15);
 
-  // Format & timing breakdowns
-  const domainGroups = new Map<string, { label: string; reactions: number[]; comments: number[] }>();
-  const stackGroups = new Map<string, { label: string; reactions: number[]; comments: number[] }>();
-  const dayGroups = new Map<string, { label: string; reactions: number[]; comments: number[] }>();
+  // Format & timing breakdowns with per-image normalization
+  const domainGroups = new Map<string, GroupAccumulator>();
+  const stackGroups = new Map<string, GroupAccumulator>();
+  const postTypeGroups = new Map<string, GroupAccumulator>();
+  const dayGroups = new Map<string, GroupAccumulator>();
+
+  const pushToGroup = (
+    map: Map<string, GroupAccumulator>,
+    key: string,
+    label: string,
+    p: InternalPostRecord
+  ) => {
+    const g = map.get(key) || {
+      label,
+      reactions: [],
+      reactionsPerImage: [],
+      imageCounts: [],
+      comments: [],
+    };
+    g.reactions.push(p.reactionCount);
+    g.reactionsPerImage.push(p.reactionsPerImage);
+    g.imageCounts.push(p.imageCount);
+    g.comments.push(p.commentCount);
+    map.set(key, g);
+  };
 
   for (let i = 0; i < 7; i++) {
-    dayGroups.set(String(i), { label: DAY_NAMES[i], reactions: [], comments: [] });
+    dayGroups.set(String(i), {
+      label: DAY_NAMES[i],
+      reactions: [],
+      reactionsPerImage: [],
+      imageCounts: [],
+      comments: [],
+    });
   }
 
   for (const p of posts) {
     const domKey = p.domain === 'civitai.red' ? 'civitai.red' : 'civitai.com';
-    const dg = domainGroups.get(domKey) || { label: domKey, reactions: [], comments: [] };
-    dg.reactions.push(p.reactionCount);
-    dg.comments.push(p.commentCount);
-    domainGroups.set(domKey, dg);
+    pushToGroup(domainGroups, domKey, domKey, p);
 
     const stackKey = p.imageCount > 1 ? 'multi' : 'single';
-    const sg = stackGroups.get(stackKey) || {
-      label: stackKey === 'multi' ? 'Multi-Image Stack' : 'Single Image',
-      reactions: [],
-      comments: [],
-    };
-    sg.reactions.push(p.reactionCount);
-    sg.comments.push(p.commentCount);
-    stackGroups.set(stackKey, sg);
+    pushToGroup(
+      stackGroups,
+      stackKey,
+      stackKey === 'multi' ? 'Multi-Image Stack' : 'Single Image',
+      p
+    );
+
+    const typeKey = p.isModelShowcase ? 'showcase' : 'standalone';
+    pushToGroup(
+      postTypeGroups,
+      typeKey,
+      typeKey === 'showcase' ? 'Model Showcase' : 'Standalone Post',
+      p
+    );
 
     const ms = parseUtcMs(p.postCreatedAt);
     if (ms > 0) {
       const dow = String(new Date(ms).getUTCDay());
-      const dayEntry = dayGroups.get(dow)!;
-      dayEntry.reactions.push(p.reactionCount);
-      dayEntry.comments.push(p.commentCount);
+      pushToGroup(dayGroups, dow, DAY_NAMES[Number(dow)], p);
     }
   }
 
   const overallAvgReactions =
     posts.length > 0 ? round1(posts.reduce((s, p) => s + p.reactionCount, 0) / posts.length) : 0;
+  const overallAvgReactionsPerImage =
+    posts.length > 0
+      ? round1(posts.reduce((s, p) => s + p.reactionsPerImage, 0) / posts.length)
+      : 0;
 
   return {
     topPosts,
@@ -535,8 +619,10 @@ export function computePostsAndCorrelationsDigest(params: {
     postToDownloadLift: computePostToDownloadLift(posts, params.lookup),
     formatBreakdown: {
       overallAvgReactions,
+      overallAvgReactionsPerImage,
       byDomain: summarizeGroups(domainGroups),
       byStackType: summarizeGroups(stackGroups),
+      byPostType: summarizeGroups(postTypeGroups),
       byDayOfWeek: summarizeGroups(dayGroups).filter((d) => d.postCount > 0),
     },
     recentComments: loadRecentCommentExcerpts(params.modelIdFilter, params.lookup),

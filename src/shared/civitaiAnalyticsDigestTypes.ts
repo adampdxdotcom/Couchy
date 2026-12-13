@@ -14,6 +14,7 @@ export interface CivitaiDigestModelRow {
   civitaiModelId: string;
   name: string;
   characterName: string | null;
+  baseModel: string | null;
   snapshotCount: number;
   downloadsTotal: number;
   downloadsDelta: number;
@@ -29,7 +30,7 @@ export interface CivitaiDigestModelRow {
   thumbsUpRate: number | null;
   /** Collections divided by downloads (0..1+) */
   collectRate: number | null;
-  /** On-site generations divided by downloads */
+  /** On-site generations divided by downloads (null when model has no on-site generation activity) */
   genPerDownload: number | null;
   buzzCompWindow: number;
   versions: CivitaiDigestVersionRow[];
@@ -40,10 +41,12 @@ export interface CivitaiDigestPostSummary {
   title: string | null;
   domain: string;
   imageCount: number;
+  isModelShowcase: boolean;
   publishedUrl: string;
   thumbnailUrl: string | null;
   postCreatedAt: string | null;
   reactionCount: number;
+  reactionsPerImage: number;
   heartCount: number;
   likeCount: number;
   laughCount: number;
@@ -61,8 +64,9 @@ export interface CivitaiDigestTagCorrelation {
   tag: string;
   postCount: number;
   avgReactions: number;
+  avgReactionsPerImage: number;
   medianReactions: number;
-  /** Ratio vs overall tagged-post average reactions (e.g. 1.6 = 1.6x baseline) */
+  /** Ratio vs overall tagged-post average reactions per image (e.g. 1.6 = 1.6x baseline) */
   baselineMultiple: number;
 }
 
@@ -82,14 +86,18 @@ export interface CivitaiDigestGroupStat {
   key: string;
   label: string;
   postCount: number;
+  avgImageCount: number;
   avgReactions: number;
+  avgReactionsPerImage: number;
   avgComments: number;
 }
 
 export interface CivitaiDigestFormatBreakdown {
   overallAvgReactions: number;
+  overallAvgReactionsPerImage: number;
   byDomain: CivitaiDigestGroupStat[];
   byStackType: CivitaiDigestGroupStat[];
+  byPostType: CivitaiDigestGroupStat[];
   byDayOfWeek: CivitaiDigestGroupStat[];
 }
 
@@ -112,6 +120,7 @@ export interface CivitaiAnalyticsDigestResponse {
     versionSnapshots: number;
     buzzCompDays: number;
     viewsActive: boolean;
+    modelsWithOnSiteGens: number;
   };
   portfolio: {
     followers: number | null;
@@ -135,6 +144,7 @@ export interface CivitaiAnalyticsDigestResponse {
   tagCorrelations: CivitaiDigestTagCorrelation[];
   postToDownloadLift: {
     sampleCount: number;
+    excludedLaunchDecayCount: number;
     avgLiftPercent: number | null;
     events: CivitaiDigestPostLiftEvent[];
   };

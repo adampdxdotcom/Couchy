@@ -207,41 +207,73 @@ describe('Civitai deterministic analytics digest (Phase 2A)', () => {
     assert.equal(donna.versions[0].versionId, '90011');
     assert.equal(donna.versions[0].buzzCompWindow, 500);
 
-    // Top posts & view engagement rate (60 / 1200 = 0.05)
+    // Top posts & view engagement rate (60 / 1200 = 0.05) + per-image normalization (60 / 4 = 15)
     assert.equal(digest.topPosts.length, 3);
     assert.equal(digest.topPosts[0].postId, 5001);
     assert.equal(digest.topPosts[0].title, 'Donna Beach Set');
+    assert.equal(digest.topPosts[0].reactionsPerImage, 15);
     assert.equal(digest.topPosts[0].viewsAll, 1200);
     assert.equal(digest.topPosts[0].engagementRate, 0.05);
 
-    // Visual tag correlations ('outdoor' avg 50, 'portrait' avg 25, 'rare_tag' excluded)
+    // Visual tag correlations normalized per-image ('outdoor' = avg(15, 40) = 27.5/img, 'portrait' = avg(40, 10) = 25/img)
     assert.deepEqual(
       digest.tagCorrelations.map((t) => t.tag),
       ['outdoor', 'portrait']
     );
     assert.equal(digest.tagCorrelations[0].avgReactions, 50);
-    assert.equal(digest.tagCorrelations[1].avgReactions, 25);
+    assert.equal(digest.tagCorrelations[0].avgReactionsPerImage, 27.5);
+    assert.equal(digest.tagCorrelations[1].avgReactionsPerImage, 25);
     assert.ok(digest.tagCorrelations[0].baselineMultiple > digest.tagCorrelations[1].baselineMultiple);
 
-    // Format breakdown (.com vs .red, multi vs single)
+    // Format breakdown (.com vs .red, multi vs single, normalized per-image)
     const comGroup = digest.formatBreakdown.byDomain.find((g) => g.key === 'civitai.com');
     const redGroup = digest.formatBreakdown.byDomain.find((g) => g.key === 'civitai.red');
     assert.equal(comGroup?.postCount, 2);
     assert.equal(comGroup?.avgReactions, 50);
+    assert.equal(comGroup?.avgReactionsPerImage, 27.5);
     assert.equal(redGroup?.postCount, 1);
-    assert.equal(redGroup?.avgReactions, 10);
+    assert.equal(redGroup?.avgReactionsPerImage, 10);
 
     const multiGroup = digest.formatBreakdown.byStackType.find((g) => g.key === 'multi');
     assert.equal(multiGroup?.postCount, 1);
     assert.equal(multiGroup?.avgReactions, 60);
+    assert.equal(multiGroup?.avgReactionsPerImage, 15);
 
-    // 48h Photo -> Model Download Lift (+200% lift on post 5001 -> model 9001)
+    // 48h Photo -> Model Download Lift (+200% lift on mature model 9001, 0 launch-decay exclusions)
     assert.equal(digest.postToDownloadLift.sampleCount, 1);
+    assert.equal(digest.postToDownloadLift.excludedLaunchDecayCount, 0);
     assert.equal(digest.postToDownloadLift.avgLiftPercent, 200);
     assert.equal(digest.postToDownloadLift.events[0].postId, 5001);
     assert.equal(digest.postToDownloadLift.events[0].baselineDailyDownloads, 10);
     assert.equal(digest.postToDownloadLift.events[0].post48hDailyDownloads, 30);
     assert.equal(digest.postToDownloadLift.events[0].liftPercent, 200);
+
+    // Launch-decay guard & local-only model (0 on-site gens -> genPerDownload = null)
+    db.prepare(
+      `INSERT INTO models (name, filename, model_type, base_model, civitai_id, civitai_version_id)
+       VALUES ('Fresh Krea LoRA', 'fresh.safetensors', 'lora', 'Flux.2 Krea', '9003', '90031')`
+    ).run();
+    modelSnapStmt.run('9003', '2026-12-08T12:00:00.000Z', 5, 1, 1, 0, 0, 0);
+    modelSnapStmt.run('9003', '2026-12-10T12:00:00.000Z', 85, 4, 8, 0, 0, 10); // 40/day launch spike
+    modelSnapStmt.run('9003', '2026-12-12T12:00:00.000Z', 95, 5, 10, 0, 0, 15); // 5/day natural decay
+    postStmt.run(
+      5004, 'civitai.com', 777004, 'https://civitai.com/posts/5004', 6,
+      30, 20, 10, 0, JSON.stringify([90031]), null,
+      '2026-12-10T12:00:00.000Z'
+    );
+
+    const withFresh = digestSvc.buildCivitaiAnalyticsDigest({ windowDays: 30, nowIso });
+    const freshModel = withFresh.models.find((m) => m.civitaiModelId === '9003');
+    assert.equal(freshModel?.baseModel, 'Flux.2 Krea');
+    assert.equal(freshModel?.genPerDownload, null);
+    assert.equal(withFresh.dataCoverage.modelsWithOnSiteGens, 2);
+    // Fresh launch post (day 2 of launch) is excluded rather than dragging avgLiftPercent negative
+    assert.equal(withFresh.postToDownloadLift.excludedLaunchDecayCount, 1);
+    assert.equal(withFresh.postToDownloadLift.avgLiftPercent, 200);
+    // Showcase detection (not in image_civitai_drafts + multi-image + linked to model 9003)
+    const showcasePost = withFresh.topPosts.find((p) => p.postId === 5004);
+    assert.equal(showcasePost?.isModelShowcase, true);
+    assert.equal(showcasePost?.reactionsPerImage, 5);
 
     // Recent comments (HTML stripped & newest first)
     assert.equal(digest.recentComments.length, 2);
