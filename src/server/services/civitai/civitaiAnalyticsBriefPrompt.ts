@@ -13,7 +13,7 @@ const FOCUS_INSTRUCTIONS: Record<CivitaiAnalyticsBriefFocus, string> = {
   models:
     'Focus deeply on LoRA/model downloads, thumbs-up/collect stickiness ratios, on-site generation multiples, and per-version splits.',
   posts:
-    'Focus deeply on top vs bottom showcase posts, WD-ViT visual tag lift, domain (.com vs .red) and single vs multi-image stack performance, and 48h photo-to-download lift.',
+    'Stay strictly focused on photo posts & visual content (skip general model download velocity or launch-rate summaries unless directly tied to 48h post-to-download lift). Explicitly contrast `topPosts` vs `bottomPosts` by `reactionsPerImage`, compare `civitai.com` vs `civitai.red` (`byDomain`), analyze `tagCorrelations` as visual image themes (citing `postCount`), and compare Model Showcase vs Standalone gallery posts.',
   monetization:
     'Focus deeply on 30-day unique generators, generation jobs, Buzz compensation per model/version, average job cost, and Creator Score trajectory.',
 };
@@ -84,7 +84,8 @@ const CIVITAI_DOMAIN_RULES = [
   'CIVITAI DOMAIN INTERPRETATION RULES (CRITICAL — AVOID FALSE CONCLUSIONS):',
   '- Thumbs-up norms: 2%–6% thumbs-up per download (0.02–0.06) is normal on Civitai because most downloaders never return to vote. Judge models RELATIVE to this creator\'s own portfolio range/median rather than inventing arbitrary pass/fail thresholds.',
   '- On-site generations: Many newer or niche base models (e.g., Flux 2 / Krea 2 / custom architectures) are NOT supported or enabled on Civitai\'s on-site generator. If `genPerDownload` is null or `modelsWithOnSiteGens` is 0, treat them as local-only models — NEVER call that "zero stickiness" or a failure.',
-  '- Multi-image reaction math: Post `reactionCount` is the SUM across all images in the post. ALWAYS compare `avgReactionsPerImage` / `reactionsPerImage` (NOT raw `avgReactions`) when comparing multi-image stacks vs single images, domains, tags, or weekdays. Also note that Model Showcase posts naturally get higher model-page traffic than standalone gallery posts.',
+  '- Multi-image & Showcase mechanics: Post `reactionCount` is the SUM across all images in the post. ALWAYS compare `avgReactionsPerImage` / `reactionsPerImage` (NOT raw `avgReactions`) across stacks, domains, tags, or weekdays. Creators only get ONE Model Showcase post per model/version upload (attached to the model page, which naturally gets higher organic traffic than standalone gallery posts) — so frame showcase advantages as curating your strongest images into each release showcase, NOT "posting more showcases instead of standalone posts."',
+  '- Visual tags are NOT text captions: `tagCorrelations` and `topVisualTags` are WD-ViT visual tags auto-detected from the image pixels (what is visually depicted in the image), NOT post descriptions or hashtags. Always cite `postCount` (and note when related tags likely overlap on the same small set of posts), and recommend visual themes/compositions — NEVER tell the creator to "add these tags to captions."',
   '- Post-to-download lift & launch decay: New LoRAs naturally spike during Days 1–7 ("Newest" feed) and then decay. Never claim a photo post "suppressed" or "caused a drop in" downloads; negative post-vs-baseline velocity usually reflects natural decay, and posts inside the first 7 days of launch are already excluded (`excludedLaunchDecayCount`).',
   '- Small samples: Do not draw weekday timing conclusions when a day has `postCount < 3` or is skewed by a single multi-image showcase.',
 ];
