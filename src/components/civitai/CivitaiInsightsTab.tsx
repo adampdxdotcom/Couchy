@@ -217,9 +217,22 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
               <Users className="w-3.5 h-3.5 text-zinc-500" />
             </div>
             <div className="mt-1.5 flex items-baseline justify-between gap-2 tabular-nums">
-              <span className="text-lg font-semibold text-zinc-100">{fmtCompact(p.users30d)}</span>
-              {p.jobs30d !== null && (
-                <span className="text-[11px] text-zinc-400">{fmtCompact(p.jobs30d)} jobs</span>
+              {p.users30d === 0 && p.jobs30d === 0 && p.buzzCompWindow > 0 ? (
+                <span
+                  className="text-lg font-semibold text-zinc-500"
+                  title="Civitai earnPotential returned 0 despite active Buzz compensation"
+                >
+                  —
+                </span>
+              ) : (
+                <>
+                  <span className="text-lg font-semibold text-zinc-100">
+                    {fmtCompact(p.users30d)}
+                  </span>
+                  {p.jobs30d !== null && p.jobs30d > 0 && (
+                    <span className="text-[11px] text-zinc-400">{fmtCompact(p.jobs30d)} jobs</span>
+                  )}
+                </>
               )}
             </div>
           </div>

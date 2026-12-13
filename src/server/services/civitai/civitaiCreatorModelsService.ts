@@ -22,6 +22,7 @@ import {
   cacheModelPreviewImages,
   invalidateInstalledModelsCache,
 } from './civitaiModelEnrichmentService.ts';
+import { enrichCreatorModelsWithTrpcMetrics } from './civitaiModelTrpcStatsEnricher.ts';
 import {
   extractCivitaiCreatorUsername,
   extractCivitaiModelStats,
@@ -193,7 +194,11 @@ async function fetchAllRawCreatorModels(
     }
   }
 
-  return Array.from(byModelId.values());
+  const entries = Array.from(byModelId.values());
+  if (key && entries.length > 0 && !deps?.fetchFn) {
+    await enrichCreatorModelsWithTrpcMetrics({ entries, username, apiKey: key });
+  }
+  return entries;
 }
 
 function mapRawUploadsWithLocalLinks(
@@ -272,11 +277,26 @@ function mapRawUploadsWithLocalLinks(
 
     const stats = extractCivitaiModelStats(model);
     const mStats = model?.stats || {};
+    const mRank = model?.rank || {};
     const collectedCount = Math.max(
       0,
-      Number(mStats.collectedCount ?? mStats.favoriteCount ?? 0)
+      Number(
+        mStats.collectedCount ??
+          mStats.collectedCountAllTime ??
+          mRank.collectedCountAllTime ??
+          mStats.favoriteCount ??
+          0
+      )
     );
-    const generationCount = Math.max(0, Number(mStats.generationCount ?? 0));
+    const generationCount = Math.max(
+      0,
+      Number(
+        mStats.generationCount ??
+          mStats.generationCountAllTime ??
+          mRank.generationCountAllTime ??
+          0
+      )
+    );
 
     // Resolve earliest publish date across model and versions for accurate launch drop markers
     const publishCandidates: number[] = [];

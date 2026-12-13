@@ -1,4 +1,5 @@
 import { db } from '../../db.ts';
+import { extractEarnPotentialMetrics } from './civitaiTelemetryCollectorService.ts';
 import type {
   CivitaiAnalyticsDigestResponse,
   CivitaiDigestModelRow,
@@ -185,11 +186,36 @@ export function computePortfolioDigest(
 
   const earnLatest = db
     .prepare(
-      `SELECT users_30d, jobs_30d, avg_job_cost
+      `SELECT users_30d, jobs_30d, avg_job_cost, raw_json
        FROM civitai_earn_potential_snapshots
        ORDER BY captured_at DESC, id DESC LIMIT 1`
     )
-    .get() as { users_30d: number; jobs_30d: number; avg_job_cost: number } | undefined;
+    .get() as
+    | { users_30d: number; jobs_30d: number; avg_job_cost: number; raw_json: string | null }
+    | undefined;
+
+  let resolvedUsers30d = earnLatest ? Number(earnLatest.users_30d) : null;
+  let resolvedJobs30d = earnLatest ? Number(earnLatest.jobs_30d) : null;
+  let resolvedAvgJobCost = earnLatest ? Number(earnLatest.avg_job_cost || 0) : null;
+
+  // Recover values from stored raw_json if an earlier collector run stored 0 from an unwrapped ClickHouse array
+  if (
+    earnLatest &&
+    resolvedUsers30d === 0 &&
+    resolvedJobs30d === 0 &&
+    earnLatest.raw_json
+  ) {
+    try {
+      const reparsed = extractEarnPotentialMetrics(JSON.parse(earnLatest.raw_json));
+      if (reparsed.users30d > 0 || reparsed.jobs30d > 0 || reparsed.avgJobCost > 0) {
+        resolvedUsers30d = reparsed.users30d;
+        resolvedJobs30d = reparsed.jobs30d;
+        resolvedAvgJobCost = reparsed.avgJobCost;
+      }
+    } catch {
+      // ignore malformed raw_json
+    }
+  }
 
   const buzzCompRow = db
     .prepare(
@@ -229,9 +255,10 @@ export function computePortfolioDigest(
       scoreLatest && scoreBaseline
         ? Number(scoreLatest.total_score) - Number(scoreBaseline.total_score)
         : null,
-    users30d: earnLatest ? Number(earnLatest.users_30d) : null,
-    jobs30d: earnLatest ? Number(earnLatest.jobs_30d) : null,
-    avgJobCost: earnLatest ? Math.round(Number(earnLatest.avg_job_cost || 0) * 100) / 100 : null,
+    users30d: resolvedUsers30d,
+    jobs30d: resolvedJobs30d,
+    avgJobCost:
+      resolvedAvgJobCost !== null ? Math.round(resolvedAvgJobCost * 100) / 100 : null,
     buzzCompWindow: Number(buzzCompRow?.total || 0),
     buzzGainedWindow: Number(buzzFlowRow?.gained || 0),
     buzzSpentWindow: Number(buzzFlowRow?.spent || 0),

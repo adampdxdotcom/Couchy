@@ -175,6 +175,70 @@ async function collectBuzzCompensation(
   return upserted;
 }
 
+export interface ParsedEarnPotential {
+  users30d: number;
+  jobs30d: number;
+  avgJobCost: number;
+  creatorComp30d: number;
+  tips30d: number;
+  total30d: number;
+}
+
+/**
+ * Defensively parses `buzz.getEarnPotential` payloads, handling ClickHouse row arrays
+ * (`[{ users, jobs, ... }]`), nested `{ data / summary / result }` wrappers, and camelCase/snake_case keys.
+ */
+export function extractEarnPotentialMetrics(raw: unknown): ParsedEarnPotential {
+  const pickObj = (input: unknown): Record<string, any> => {
+    if (!input || typeof input !== 'object') return {};
+    if (Array.isArray(input)) {
+      return input.length > 0 && input[0] && typeof input[0] === 'object' ? input[0] : {};
+    }
+    const rec = input as Record<string, any>;
+    for (const key of ['data', 'summary', 'result', 'earnPotential', 'metrics']) {
+      if (rec[key] && typeof rec[key] === 'object') {
+        const inner = pickObj(rec[key]);
+        if (Object.keys(inner).length > 0) return inner;
+      }
+    }
+    return rec;
+  };
+
+  const num = (...vals: unknown[]): number => {
+    for (const v of vals) {
+      if (v === null || v === undefined || v === '') continue;
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+    return 0;
+  };
+
+  const obj = pickObj(raw);
+  const users30d = Math.max(
+    0,
+    Math.round(num(obj.users, obj.uniqueUsers, obj.unique_users, obj.userCount, obj.user_count))
+  );
+  const jobs30d = Math.max(
+    0,
+    Math.round(
+      num(obj.jobs, obj.totalJobs, obj.total_jobs, obj.jobCount, obj.job_count, obj.generations)
+    )
+  );
+  const avgJobCost = Math.max(
+    0,
+    num(obj.avg_job_cost, obj.avgJobCost, obj.average_job_cost, obj.averageJobCost)
+  );
+  const creatorComp30d = Math.max(
+    0,
+    num(obj.creator_comp, obj.creatorComp, obj.total_comp, obj.totalComp, obj.compensation)
+  );
+  const tips30d = Math.max(0, num(obj.tip, obj.tips, obj.tipped, obj.tipsTotal, obj.tips_total));
+  const totalRaw = num(obj.total, obj.totalPotential, obj.total_potential);
+  const total30d = totalRaw > 0 ? totalRaw : creatorComp30d + tips30d;
+
+  return { users30d, jobs30d, avgJobCost, creatorComp30d, tips30d, total30d };
+}
+
 /**
  * Collects rolling 30-day unique generating users, job volume, and average job cost via tRPC.
  */
@@ -183,17 +247,11 @@ async function collectEarnPotential(
   nowMs: number,
   nowIso: string
 ): Promise<number> {
-  const res = await trpc.query<Record<string, any>>('buzz.getEarnPotential', {});
+  const res = await trpc.query<unknown>('buzz.getEarnPotential', {});
   if (!res || typeof res !== 'object') return 0;
 
-  const users30d = Math.max(0, Math.round(Number(res.users ?? 0)));
-  const jobs30d = Math.max(0, Math.round(Number(res.jobs ?? 0)));
-  const avgJobCost = Number.isFinite(Number(res.avg_job_cost)) ? Number(res.avg_job_cost) : 0;
-  const creatorComp30d = Number.isFinite(Number(res.creator_comp ?? res.total_comp))
-    ? Number(res.creator_comp ?? res.total_comp)
-    : 0;
-  const tips30d = Number.isFinite(Number(res.tip ?? res.tips)) ? Number(res.tip ?? res.tips) : 0;
-  const total30d = Number.isFinite(Number(res.total)) ? Number(res.total) : creatorComp30d + tips30d;
+  const { users30d, jobs30d, avgJobCost, creatorComp30d, tips30d, total30d } =
+    extractEarnPotentialMetrics(res);
 
   const latest = db
     .prepare(

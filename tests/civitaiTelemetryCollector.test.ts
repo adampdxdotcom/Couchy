@@ -227,4 +227,68 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
     assert.equal(eng?.status, 'gated');
     assert.ok(eng?.note?.includes('404'));
   });
+
+  it('unwraps ClickHouse array/nested earn_potential payloads and enriches REST models via tRPC', async () => {
+    const fromArray = collectorSvc.extractEarnPotentialMetrics([
+      { users: 42, jobs: 163, avg_job_cost: 4.5, creator_comp: 214, tip: 0, total: 214 },
+    ]);
+    assert.equal(fromArray.users30d, 42);
+    assert.equal(fromArray.jobs30d, 163);
+    assert.equal(fromArray.avgJobCost, 4.5);
+
+    const fromNested = collectorSvc.extractEarnPotentialMetrics({
+      data: { uniqueUsers: 19, totalJobs: 88, avgJobCost: 3.2 },
+    });
+    assert.equal(fromNested.users30d, 19);
+    assert.equal(fromNested.jobs30d, 88);
+
+    const { enrichCreatorModelsWithTrpcMetrics } = await import(
+      '../src/server/services/civitai/civitaiModelTrpcStatsEnricher.ts'
+    );
+    const entries = [
+      { model: { id: 1001, stats: { downloadCount: 120 } }, domain: 'civitai.com' as const },
+      { model: { id: 1002, stats: { downloadCount: 80 } }, domain: 'civitai.red' as const },
+    ];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('model.getAll')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: {
+                items: [
+                  { id: 1001, rank: { collectedCountAllTime: 24, generationCountAllTime: 95 } },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (url.includes('model.getById')) {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: {
+                id: 1002,
+                rank: { collectedCountAllTime: 11, generationCountAllTime: 37 },
+              },
+            },
+          },
+        });
+      }
+      return makeJsonResponse({}, 404);
+    };
+
+    const enrichedCount = await enrichCreatorModelsWithTrpcMetrics({
+      entries,
+      username: 'creator_one',
+      apiKey: 'test-key',
+      fetchFn: mockFetch,
+    });
+    assert.equal(enrichedCount, 2);
+    assert.equal((entries[0].model.stats as any).collectedCount, 24);
+    assert.equal((entries[0].model.stats as any).generationCount, 95);
+    assert.equal((entries[1].model.stats as any).collectedCount, 11);
+    assert.equal((entries[1].model.stats as any).generationCount, 37);
+  });
 });
