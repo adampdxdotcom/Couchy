@@ -1,5 +1,13 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
-import { BarChart3, CalendarDays, FileText, Loader2, TrendingUp, Upload } from 'lucide-react';
+import {
+  BarChart3,
+  CalendarDays,
+  FileText,
+  Lightbulb,
+  Loader2,
+  TrendingUp,
+  Upload,
+} from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { AppToastMessage, CharacterProfile } from '../shared/types.ts';
 import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
@@ -29,6 +37,10 @@ const CivitaiGrowthSection = lazyNamed(
   () => import('./civitai/CivitaiGrowthSection.tsx'),
   'CivitaiGrowthSection'
 );
+const CivitaiInsightsTab = lazyNamed(
+  () => import('./civitai/CivitaiInsightsTab.tsx'),
+  'CivitaiInsightsTab'
+);
 const CivitaiArticlesSection = lazyNamed(
   () => import('./civitai/CivitaiArticlesSection.tsx'),
   'CivitaiArticlesSection'
@@ -41,7 +53,13 @@ const CivitaiSubTabFallback: React.FC = () => (
   </div>
 );
 
-type CivitaiWorkspaceSubTab = 'upload' | 'schedule' | 'stats' | 'growth' | 'articles';
+type CivitaiWorkspaceSubTab =
+  | 'upload'
+  | 'schedule'
+  | 'stats'
+  | 'growth'
+  | 'insights'
+  | 'articles';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
 const STATS_AUTO_REFRESH_INTERVAL_MS = 60_000;
@@ -55,6 +73,7 @@ const WORKSPACE_TABS: Array<{
   { id: 'schedule', label: 'Schedule', Icon: CalendarDays },
   { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
   { id: 'growth', label: 'Growth', Icon: TrendingUp },
+  { id: 'insights', label: 'Insights', Icon: Lightbulb },
   { id: 'articles', label: 'Articles', Icon: FileText },
 ];
 
@@ -66,6 +85,7 @@ function readInitialTab(): CivitaiWorkspaceSubTab {
       saved === 'schedule' ||
       saved === 'stats' ||
       saved === 'growth' ||
+      saved === 'insights' ||
       saved === 'articles'
     ) {
       return saved;
@@ -356,6 +376,17 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
                 <CivitaiGrowthSection
+                  refreshToken={performanceRefreshToken}
+                  silentRefreshToken={silentStatsRefreshToken}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.has('insights') && (
+            <div className={activeTab === 'insights' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiInsightsTab
                   refreshToken={performanceRefreshToken}
                   silentRefreshToken={silentStatsRefreshToken}
                 />

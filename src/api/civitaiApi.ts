@@ -20,6 +20,10 @@ import type {
   CivitaiUserProfileResponse,
 } from '../shared/apiTypes.ts';
 import type { CivitaiTelemetryStatusResponse } from '../shared/civitaiPerformanceTypes.ts';
+import type {
+  CivitaiAnalyticsDigestResponse,
+  CivitaiDigestWindowDays,
+} from '../shared/civitaiAnalyticsDigestTypes.ts';
 import { requestJson } from './http.ts';
 
 /**
@@ -132,6 +136,19 @@ export const civitaiApi = {
       sweep: { ranSources: string[]; insertedTotal: number; errors: string[] };
       status: CivitaiTelemetryStatusResponse;
     }>('/api/civitai/models/telemetry/collect', { method: 'POST' }),
+
+  getCivitaiAnalyticsDigest: (params?: {
+    days?: CivitaiDigestWindowDays;
+    modelId?: string | null;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.days) qs.set('days', String(params.days));
+    if (params?.modelId) qs.set('modelId', params.modelId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<CivitaiAnalyticsDigestResponse>(
+      `/api/civitai/models/analytics/digest${suffix}`
+    );
+  },
 
   // Civitai Articles
   listCivitaiArticles: () =>

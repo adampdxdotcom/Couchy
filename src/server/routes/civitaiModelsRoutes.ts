@@ -22,6 +22,7 @@ import {
 } from '../services/civitai/civitaiCreatorGrowthService.ts';
 import { syncCivitaiTelemetryIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
 import { getCivitaiTelemetryStatus } from '../services/civitai/civitaiTelemetryStatusService.ts';
+import { buildCivitaiAnalyticsDigest } from '../services/civitai/civitaiAnalyticsDigestService.ts';
 import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
 import {
   CivitaiModelEditValidationError,
@@ -123,6 +124,23 @@ civitaiModelsRouter.post('/telemetry/collect', async (_req, res) => {
     res.json({ sweep, status });
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to run Civitai telemetry sweep') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/analytics/digest?days=7|30|90|365&modelId=...
+ * Returns the deterministic local SQLite analytics digest ("Stats for Nerds" + LLM input).
+ */
+civitaiModelsRouter.get('/analytics/digest', (req, res) => {
+  try {
+    const windowDays = req.query.days !== undefined ? Number(req.query.days) : 30;
+    const modelIdFilter =
+      typeof req.query.modelId === 'string' && req.query.modelId.trim()
+        ? req.query.modelId.trim()
+        : null;
+    res.json(buildCivitaiAnalyticsDigest({ windowDays, modelIdFilter }));
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to build Civitai analytics digest') });
   }
 });
 
