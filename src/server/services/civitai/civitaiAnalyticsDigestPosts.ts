@@ -491,6 +491,9 @@ export function computePostsAndCorrelationsDigest(params: {
   };
   formatBreakdown: CivitaiDigestFormatBreakdown;
   recentComments: CivitaiDigestCommentSample[];
+  earliestShowcaseMsByModel: Map<string, number>;
+  curatedMultiStack: { postCount: number; avgReactionsPerImage: number };
+  largeMultiStack: { postCount: number; avgReactionsPerImage: number };
 } {
   const posts = loadEnrichedPosts({
     cutoffIso: params.cutoffIso,
@@ -612,6 +615,25 @@ export function computePostsAndCorrelationsDigest(params: {
       ? round1(posts.reduce((s, p) => s + p.reactionsPerImage, 0) / posts.length)
       : 0;
 
+  // Track earliest showcase timestamp per model and curated (2-8) vs large (9+) stack averages
+  const earliestShowcaseMsByModel = new Map<string, number>();
+  const curatedMultiRpi: number[] = [];
+  const largeMultiRpi: number[] = [];
+  for (const p of posts) {
+    if (p.imageCount >= 2 && p.imageCount <= 8) curatedMultiRpi.push(p.reactionsPerImage);
+    else if (p.imageCount >= 9) largeMultiRpi.push(p.reactionsPerImage);
+
+    if (p.isModelShowcase) {
+      const ms = parseUtcMs(p.postCreatedAt);
+      if (ms > 0) {
+        for (const mid of p.linkedModelIds) {
+          const prev = earliestShowcaseMsByModel.get(mid);
+          if (!prev || ms < prev) earliestShowcaseMsByModel.set(mid, ms);
+        }
+      }
+    }
+  }
+
   return {
     topPosts,
     bottomPosts,
@@ -626,5 +648,20 @@ export function computePostsAndCorrelationsDigest(params: {
       byDayOfWeek: summarizeGroups(dayGroups).filter((d) => d.postCount > 0),
     },
     recentComments: loadRecentCommentExcerpts(params.modelIdFilter, params.lookup),
+    earliestShowcaseMsByModel,
+    curatedMultiStack: {
+      postCount: curatedMultiRpi.length,
+      avgReactionsPerImage:
+        curatedMultiRpi.length > 0
+          ? round1(curatedMultiRpi.reduce((s, v) => s + v, 0) / curatedMultiRpi.length)
+          : 0,
+    },
+    largeMultiStack: {
+      postCount: largeMultiRpi.length,
+      avgReactionsPerImage:
+        largeMultiRpi.length > 0
+          ? round1(largeMultiRpi.reduce((s, v) => s + v, 0) / largeMultiRpi.length)
+          : 0,
+    },
   };
 }

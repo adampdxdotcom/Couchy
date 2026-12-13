@@ -15,6 +15,8 @@ export interface CivitaiDigestModelRow {
   name: string;
   characterName: string | null;
   baseModel: string | null;
+  /** Estimated age in days since first showcase or launch snapshot (null if predates tracking) */
+  daysSincePublished?: number | null;
   snapshotCount: number;
   downloadsTotal: number;
   downloadsDelta: number;
@@ -109,6 +111,17 @@ export interface CivitaiDigestCommentSample {
   excerpt: string;
 }
 
+export type CivitaiStrategySignalLens = 'overall' | 'models' | 'posts' | 'monetization';
+
+export interface CivitaiStrategySignal {
+  id: string;
+  title: string;
+  priority: 'high' | 'medium' | 'low';
+  lenses: CivitaiStrategySignalLens[];
+  evidence: string;
+  play: string;
+}
+
 export interface CivitaiAnalyticsDigestResponse {
   generatedAt: string;
   windowDays: CivitaiDigestWindowDays;
@@ -150,4 +163,6 @@ export interface CivitaiAnalyticsDigestResponse {
   };
   formatBreakdown: CivitaiDigestFormatBreakdown;
   recentComments: CivitaiDigestCommentSample[];
+  /** Deterministic Civitai growth strategy signals triggered by actual telemetry thresholds */
+  strategySignals?: CivitaiStrategySignal[];
 }

@@ -6,6 +6,7 @@ import type {
   CivitaiAnalyticsBriefFollowup,
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiAnalyticsDigestResponse } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+import { selectStrategySignalsForFocus } from './civitaiAnalyticsStrategySignals.ts';
 
 const FOCUS_INSTRUCTIONS: Record<CivitaiAnalyticsBriefFocus, string> = {
   overall:
@@ -48,6 +49,7 @@ export function buildCompactDigestForLlm(
     name: m.name,
     character: m.characterName,
     baseModel: m.baseModel,
+    daysSincePublished: m.daysSincePublished ?? null,
     downloadsTotal: m.downloadsTotal,
     downloadsDelta: m.downloadsDelta,
     downloadsPerDay: m.downloadsPerDay,
@@ -68,12 +70,25 @@ export function buildCompactDigestForLlm(
     })),
   }));
 
+  // Only include Civitai growth strategies whose deterministic thresholds actually fired for this lens
+  const triggeredStrategySignals = selectStrategySignalsForFocus(
+    digest.strategySignals,
+    focus,
+    4
+  ).map((s) => ({
+    title: s.title,
+    priority: s.priority,
+    evidence: s.evidence,
+    play: s.play,
+  }));
+
   const basePayload: Record<string, unknown> = {
     windowDays: digest.windowDays,
     modelIdFilter: digest.modelIdFilter,
     dataCoverage: digest.dataCoverage,
     portfolio,
     models,
+    ...(triggeredStrategySignals.length > 0 ? { triggeredStrategySignals } : {}),
   };
 
   // Keep the Buzz & Reach lens strictly scoped so local models don't wander into post/tag metrics
@@ -145,8 +160,9 @@ export function buildBriefPromptMessages(params: {
     '1. Cite ONLY exact numbers, model names, tags, and dates present in the provided JSON digest. Never invent metrics.',
     '2. If a metric is null or image views are inactive, do NOT fabricate it or treat null as zero; mention missing data briefly in caveats if relevant.',
     '3. Respect sample size: if history is under 7 days or sample count is under 3, flag low-sample caveats clearly instead of overstating trends.',
-    '4. Write in clear, plain creator-facing English — NEVER paste raw camelCase JSON keys (like `buzzCompEarnedBuzz`, `uniqueGenerators30d`, `genPerDownload`, `thumbsUpRate`, or `viewsActive`) into headlines, summaries, findings, recommendations, or caveats. Use human labels like "30d Buzz comp", "gen-to-download ratio", "thumbs-up rate", or "image views".',
-    '5. Be concrete, concise, and practical — avoid generic marketing fluff.',
+    '4. Write in clear, plain creator-facing English — NEVER paste raw camelCase JSON keys (like `buzzCompEarnedBuzz`, `uniqueGenerators30d`, `genPerDownload`, `thumbsUpRate`, `triggeredStrategySignals`, or `viewsActive`) into headlines, summaries, findings, recommendations, or caveats. Use human labels like "30d Buzz comp", "gen-to-download ratio", "thumbs-up rate", or "image views".',
+    '5. When `triggeredStrategySignals` are present in the digest, weave those verified Civitai growth plays into your `recommendations` (tailored specifically to the creator\'s named models and numbers) instead of giving generic advice. Never invent platform strategies that conflict with the triggered signals.',
+    '6. Be concrete, concise, and practical — avoid generic marketing fluff.',
     '',
     ...CIVITAI_DOMAIN_RULES,
     '',

@@ -289,8 +289,18 @@ export function computeModelDigestRows(params: {
   nowMs: number;
   modelIdFilter: string | null;
   lookup: Map<string, ModelMetadataLookup>;
+  earliestShowcaseMsByModel?: Map<string, number>;
+  modelPublishedMsOut?: Map<string, number>;
 }): CivitaiDigestModelRow[] {
-  const { cutoffIso, cutoffDate, nowMs, modelIdFilter, lookup } = params;
+  const {
+    cutoffIso,
+    cutoffDate,
+    nowMs,
+    modelIdFilter,
+    lookup,
+    earliestShowcaseMsByModel,
+    modelPublishedMsOut,
+  } = params;
 
   // Buzz compensation summed per version over the active window
   const compByVersion = new Map<string, number>();
@@ -460,11 +470,30 @@ export function computeModelDigestRows(params: {
       buzzCompWindow += compByVersion.get(vid) || 0;
     }
 
+    const earliestSnap = baseModelEarliestStmt.get(mid) as
+      | { captured_at: string; download_count: number }
+      | undefined;
+    const showcaseMs = earliestShowcaseMsByModel?.get(mid) ?? 0;
+    const firstSnapMs = parseUtcMs(earliestSnap?.captured_at);
+    // Estimate launch date from showcase post or earliest snapshot when tracked from launch (<=40 DLs)
+    const publishedMs =
+      showcaseMs > 0
+        ? showcaseMs
+        : firstSnapMs > 0 && Number(earliestSnap?.download_count ?? 999) <= 40
+          ? firstSnapMs
+          : 0;
+    if (publishedMs > 0 && modelPublishedMsOut) {
+      modelPublishedMsOut.set(mid, publishedMs);
+    }
+    const daysSincePublished =
+      publishedMs > 0 ? Math.max(0, Math.round((nowMs - publishedMs) / 86_400_000)) : null;
+
     out.push({
       civitaiModelId: mid,
       name: meta?.name || `Model #${mid}`,
       characterName: meta?.characterName ?? null,
       baseModel: meta?.baseModel ?? versions.find((v) => v.baseModel)?.baseModel ?? null,
+      daysSincePublished,
       snapshotCount: Number(m.cnt || 0),
       downloadsTotal: dlTotal,
       downloadsDelta: dlDelta,

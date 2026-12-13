@@ -22,7 +22,8 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
 | Surface | Sync Source | Metrics & Details Pulled |
 |---|---|---|
 | **Shared Posts & Images** *(Inspector & Gallery)* | Civitai REST (`/api/v1/images?postId=...`) & MCP `list_comments` (`image` / `post`) | - **Publish Status**: `Draft`, `Scheduled`, or `Published` + direct image/post links<br>- **Reaction Breakdown**: **Heart** count shown separately from **Emoji** reactions (**Like**, **Laugh**, **Cry**)<br>- **Comments**: Comment count + plain-text comment threads (author `@username`, timestamp, pinned status, reaction/heart count, reply depth, and matched local stack image)<br>- **Unseen Delta**: Compares live totals against your last-seen counts to flag genuinely new activity |
-| **LoRA Models & Creator Uploads** *(LoRA Detail Page)* | Civitai REST (`/api/v1/models`, `/api/v1/model-versions/...`) & MCP `whoami` + `list_comments` (`model`) | - **Creator Attribution**: Author `@username` and automatic **`Uploaded by you`** highlight when matching your Civitai account<br>- **Model Totals**: **Downloads**, **Thumbs Up**, **Thumbs Down** *(shown when > 0)*, **Comments**, and **Total Buzz Tipped**<br>- **Matched Version Stats**: Version name, version downloads, version thumbs up, and version index (`1 of N`)<br>- **Model Comments**: Collapsible plain-text comment thread with author, timestamp, pinned badge, and reaction counts |
+| **LoRA Models & Creator Uploads** *(LoRA Detail Page & Model Stats)* | Civitai REST (`/api/v1/models`, `/api/v1/model-versions/...`), authenticated tRPC (`model.getAll` / `model.getById`), & MCP `whoami` + `list_comments` (`model`) | - **Creator Attribution**: Author `@username` and automatic **`Uploaded by you`** highlight when matching your Civitai account<br>- **Model Totals**: **Downloads**, **Thumbs Up**, **Thumbs Down** *(shown when > 0)*, **Collections** & **On-Site Generations** *(enriched via authenticated tRPC)*, **Comments**, and **Total Buzz Tipped**<br>- **Matched Version Stats**: Version name, version downloads, version thumbs up, and version index (`1 of N`)<br>- **Model Comments**: Collapsible plain-text comment thread with author, timestamp, pinned badge, and reaction counts |
+| **Creator Telemetry & Analytics** *(Growth & Insights)* | Authenticated tRPC (`buzz.getDailyBuzzCompensation`, `buzz.getEarnPotential`, `buzz.getTransactionsReport`, `creatorJourney.getMine`) & optional `/api/v1/creator/engagement` | - **Buzz & Reach**: Daily per-model/version **Generation Compensation** (backfilled 2 prior months on first sync), daily yellow Buzz gained/spent buckets, rolling 30d **Creator Score**, and 30d generator/job totals *(when exposed by Civitai)*<br>- **Engagement Views**: Optional image view counts & engagement rates when your account is enrolled in Civitai's Creator Engagement API *(automatically backs off if rollout-gated with HTTP 404)* |
 
 ## Sharing, Publishing & Scheduling from the Image Inspector
 
@@ -40,9 +41,9 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Civitai Workspace Tab (Profile Rail, Model Upload, Model Stats, Growth & Articles)
+## Civitai Workspace Tab (Profile Rail, Model Upload, Schedule, Model Stats, Growth, Insights & Articles)
 
-When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a four-tab workspace (**Model Upload**, **Model Stats**, **Growth**, **Articles**) on the right (remembering your last-used tab while defaulting to **Model Upload**):
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a six-tab workspace (**Model Upload**, **Schedule**, **Model Stats**, **Growth**, **Insights**, **Articles**) on the right (remembering your last-used tab while defaulting to **Model Upload**):
 
 ### Left Rail: Creator Profile
 Displays your connected Civitai account summary—compact cover banner, avatar, bio, social links, and **Refresh / Profile / Account** actions—ordered with:
@@ -59,18 +60,38 @@ Manage your own LoRA releases from a single unified workspace (`Upload LoRA` and
   - **Edit Existing**: Pick any of your **Draft**, **Scheduled**, or **Published** Civitai models and versions (or click **Edit** on a card in **Drafts & Scheduled**) to load its live metadata and attached showcase post into the same workspace. Update model details, version metadata, and rich-text **Post** title/content, and optionally **append new local gallery sample images** to the showcase post (picking from the linked character or any character gallery). Saving preserves the model's current publish status; destructive actions (deleting models or posts, swapping `.safetensors` files, or removing/reordering existing images) remain restricted with direct **Open on Civitai** links.
 - **Drafts & Scheduled**: Lists your Draft models, Scheduled models, and Published models with Draft/Scheduled versions—offering inline **Edit**, **Schedule / Reschedule**, **Publish Now**, and direct Civitai Wizard links.
 
-### Tab 2: Model Stats (Full-Width Chart & 6×2 Model Grid)
+### Tab 2: Schedule (Unified Release & Post Calendar)
+View and manage all upcoming **Scheduled** models, versions, and image posts alongside drafts in one chronological schedule view—supporting inline **Edit**, **Reschedule**, and **Publish Now** actions.
+
+### Tab 3: Model Stats (Full-Width Chart & 6×2 Model Grid)
 - **Top Panel (Selected Model Stats & D/W/M/Y Trends)**: Displays model metadata (including Base Model), separated **Downloads**, **Model Thumbs Up / Down**, **Photo Reactions** (aggregated across linked published posts and kept distinct from model thumbs-up), **Collections**, **Comments** (model vs. post separated), **Generations / Buzz Tipped**, and a full-width **D / W / M / Y** trend chart (**Growth (+)** and **Total** toggles) backed by local SQLite snapshots (`civitai_model_metric_snapshots`). Includes quick **Prev / Next** stepping and **Sync Stats**.
 - **Uploaded Models Grid (6×2 + Vertical Scroll)**: Directly below the chart, browse **all models uploaded to your Civitai account** (both character-linked and standalone) in a 6-column, 2-row grid with vertical overflow scrolling and inline search filtering.
 
-### Tab 3: Growth (Creator Growth, Leaderboard History & Release Drop Overlays)
+### Tab 4: Growth (Creator Growth, Leaderboard History & Release Drop Overlays)
 Analyze how each model release affects your overall Civitai account performance over **D / W / M / Y** windows in either **Growth (+)** or **Total** mode:
 
 - **Tracked Account Metrics**: Toggleable KPI cards and chart chips for **Leaderboard Placement** (inverted rank axis with `#1` at the top, board selector across both `civitai.com` and `civitai.red`, and clean gaps on unranked days), **Followers**, **Downloads**, **Generations**, and **Total Models**—backed by local deduplicated SQLite snapshots (`civitai_creator_metric_snapshots` and `civitai_leaderboard_snapshots`).
 - **Model Release Drop Markers**: Vertical dashed markers pinpoint when each model published on Civitai; hover to inspect the drop or click any marker to toggle its download overlay.
 - **Overlay Model Downloads (Up to 3)**: Overlay up to 3 models' individual download curves directly onto the overarching chart using the searchable picker below the graph to compare launches side by side.
 
-### Tab 4: Articles (Visual Card Gallery & Editor)
+### Tab 5: Insights (Analytics Digest, Stats for Nerds & Local LLM Briefs)
+Combines a deterministic local analytics engine (computed purely from your SQLite snapshots with zero LLM involvement) with an optional, on-demand **Local LLM Performance Brief** card:
+
+- **Timeframe & Model Scope**: Switch between **`7d`**, **`30d`**, **`90d`**, and **`1y`** windows, and optionally filter the entire digest and AI brief down to a **single LoRA model** (or view **All Models**).
+- **Portfolio & Reach KPI Strip**: Summarizes **Account Downloads** (with window delta), **30d Generators** *(shows `—` when Civitai omits generator summary counters despite active Buzz comp)*, **Gen Comp** (Buzz earned from paid on-site generations in the window), **Creator Score** (with delta), and **On-Site Gens** (with delta).
+- **Model Stickiness & Conversion Ratios**: Sortable per-model table with expandable per-version rows showing total downloads, window delta, downloads/day velocity, **Like %** (thumbs-up rate), **Collect %** (tRPC-enriched collect rate), **Gen/DL** (on-site generation multiple), and **Buzz** earned in the selected window.
+- **Post Resonance, Visual Tag Lift & Format Breakdown**:
+  - **Top / Bottom Posts**: Ranked by **reactions per image** (normalizing multi-image stacks fairly against single images) with `civitai.com` vs. `civitai.red` badges, **Showcase** vs. **Standalone** badges, and view engagement rate when active.
+  - **Visual Tag Correlations**: Correlates Couchy's local **WD-ViT visual image tags** (auto-detected from image pixels—not captions) against average reactions per image and baseline multiples across posts.
+  - **Format & Timing Breakdown**: Compares `civitai.com` vs. `civitai.red`, multi-image stacks vs. single images, Model Showcases vs. Standalone posts, and day-of-week averages.
+  - **48h Photo-to-Model Download Lift**: Measures whether posting linked photos lifted a model's 48h download velocity over its prior baseline, automatically excluding models inside their first 7 days of launch so natural "Newest" feed decay does not skew lift averages.
+- **Raw Analytics Digest JSON**: Collapsible inspector at the bottom showing the exact compact JSON digest (with estimated token count and one-click **Copy JSON**) for external inspection or custom workflows.
+- **On-Demand Local LLM Performance Briefs**:
+  - Runs only when you click **Analyze with Local LLM** (never in the background) using your configured Local LLM endpoint in **System &rarr; Local LLM**.
+  - Choose an analysis lens—**Overall**, **Models**, **Posts & Tags**, or **Buzz & Reach**—plus an optional custom question. Before calling the LLM, Couchy deterministically evaluates conditional **Civitai growth strategy signals** (40K Creator Program gate, leaderboard thumbs-up weighting, peer on-site/Remix conversion gaps, `.com` vs. `.red` dual-domain funneling, showcase reaction splitting, release pacing, and version-update opportunities) and passes only the signals that actually fired for that lens alongside exact digest metrics.
+  - Outputs a structured card with a **Headline**, **Executive Summary**, **Key Findings** (with evidence & sentiment), **Recommended Next Moves** (ranked High / Medium / Low), and **Data Caveats**—automatically persisted to local SQLite (`civitai_analytics_briefs`) with a **Saved Brief History** switcher and inline **Follow-Up Q&A** scoped to that brief's frozen digest.
+
+### Tab 6: Articles (Visual Card Gallery & Editor)
 Browse, draft, and edit Civitai articles directly from Couchy using the same rich-text editor:
 
 - **Card Gallery Default View**: Opens to a visual card grid of your Civitai articles displaying each article's featured cover image, **All / Draft / Published** status filters, live engagement stats (**Views**, **Reactions**, **Comments**, **Saves**, and **Buzz Tipped**), inline **Edit** and external **Civitai** actions, and a **New Article** button in the header (with an **All Articles** button to return to the gallery when editing).

@@ -9,6 +9,7 @@ import {
   computePortfolioDigest,
 } from './civitaiAnalyticsDigestModels.ts';
 import { computePostsAndCorrelationsDigest } from './civitaiAnalyticsDigestPosts.ts';
+import { computeCivitaiStrategySignals } from './civitaiAnalyticsStrategySignals.ts';
 
 const VALID_WINDOWS = new Set<CivitaiDigestWindowDays>([7, 30, 90, 365]);
 
@@ -31,7 +32,7 @@ function parseUtcMs(raw: string | null | undefined): number {
 /**
  * Builds a deterministic, purely local SQLite analytics digest summarizing model stickiness,
  * conversion ratios, post resonance, visual tag correlations, 48h photo-to-download lift,
- * and Buzz/reach trends. Powers both the "Stats for Nerds" UI and future local LLM briefs.
+ * Buzz/reach trends, and triggered Civitai growth strategy signals.
  */
 export function buildCivitaiAnalyticsDigest(options?: {
   windowDays?: number;
@@ -49,21 +50,34 @@ export function buildCivitaiAnalyticsDigest(options?: {
   const { byModelId, modelIdByVersionId } = buildModelMetadataLookup();
 
   const portfolio = computePortfolioDigest(windowDays, cutoffIso, cutoffDate);
-  const models = computeModelDigestRows({
-    cutoffIso,
-    cutoffDate,
-    nowMs,
-    modelIdFilter,
-    lookup: byModelId,
-  });
   const postsPart = computePostsAndCorrelationsDigest({
     cutoffIso,
     modelIdFilter,
     lookup: byModelId,
     modelIdByVersionId,
   });
+  const modelPublishedMsById = new Map<string, number>();
+  const models = computeModelDigestRows({
+    cutoffIso,
+    cutoffDate,
+    nowMs,
+    modelIdFilter,
+    lookup: byModelId,
+    earliestShowcaseMsByModel: postsPart.earliestShowcaseMsByModel,
+    modelPublishedMsOut: modelPublishedMsById,
+  });
 
-  // Coverage stats help both humans and the future LLM gauge sample confidence
+  const strategySignals = computeCivitaiStrategySignals({
+    portfolio,
+    models,
+    formatBreakdown: postsPart.formatBreakdown,
+    modelPublishedMsById,
+    curatedMultiStack: postsPart.curatedMultiStack,
+    largeMultiStack: postsPart.largeMultiStack,
+    nowMs,
+  });
+
+  // Coverage stats help both humans and the Local LLM gauge sample confidence
   const modelSnapRow = db
     .prepare(`SELECT COUNT(*) AS c, MIN(captured_at) AS firstAt FROM civitai_model_metric_snapshots`)
     .get() as { c: number; firstAt: string | null };
@@ -112,5 +126,6 @@ export function buildCivitaiAnalyticsDigest(options?: {
     postToDownloadLift: postsPart.postToDownloadLift,
     formatBreakdown: postsPart.formatBreakdown,
     recentComments: postsPart.recentComments,
+    strategySignals,
   };
 }
