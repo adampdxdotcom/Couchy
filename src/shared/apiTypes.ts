@@ -492,6 +492,30 @@ export interface CivitaiShareEligibilityResponse {
   stack?: CivitaiShareStackEligibility | null;
 }
 
+export type CivitaiShareScope = 'single' | 'stack' | 'custom';
+
+export interface CivitaiShareBatchCheckItem {
+  imageId: number;
+  filename: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  eligible: boolean;
+  reason: string | null;
+  prefilledTitle: string;
+  prefilledDescription: string;
+  tags: string[];
+  recommendedModelVersionId: number | null;
+  recommendedDomain: CivitaiDomain;
+  candidateModelVersions: CivitaiModelVersionCandidate[];
+  embeddedResourceNames: string[];
+  existingPostStatus: 'published' | 'scheduled' | 'draft' | null;
+}
+
+export interface CivitaiShareBatchCheckResponse {
+  items: CivitaiShareBatchCheckItem[];
+}
+
 export interface CivitaiShareDraftRequest {
   title?: string;
   detail?: string;
@@ -499,7 +523,7 @@ export interface CivitaiShareDraftRequest {
   modelVersionId?: number | null;
   targetDomain?: CivitaiDomain;
   uploadMode?: CivitaiShareUploadMode;
-  shareScope?: 'single' | 'stack';
+  shareScope?: CivitaiShareScope;
   selectedImageIds?: number[];
   publishMode?: CivitaiPostPublishMode;
   scheduledAt?: string | null;
@@ -507,7 +531,7 @@ export interface CivitaiShareDraftRequest {
 
 export interface CivitaiShareDraftResponse {
   ok: boolean;
-  shareScope?: 'single' | 'stack';
+  shareScope?: CivitaiShareScope;
   publishMode?: CivitaiPostPublishMode;
   postId: number;
   domain: CivitaiDomain;

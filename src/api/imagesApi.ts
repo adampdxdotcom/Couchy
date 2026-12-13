@@ -7,6 +7,7 @@ import type {
 import type {
   CivitaiPostPublishRequest,
   CivitaiPostPublishResponse,
+  CivitaiShareBatchCheckResponse,
   CivitaiShareDraftRequest,
   CivitaiShareDraftResponse,
   CivitaiShareEligibilityResponse,
@@ -91,6 +92,13 @@ export const imagesApi = {
     requestJson<CivitaiShareDraftResponse>(`/api/images/${id}/civitai-share`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  checkCivitaiShareBatch: (imageIds: number[], options?: { signal?: AbortSignal }) =>
+    requestJson<CivitaiShareBatchCheckResponse>('/api/images/civitai-share/check-batch', {
+      method: 'POST',
+      body: JSON.stringify({ imageIds }),
+      signal: options?.signal,
     }),
 
   publishOrScheduleCivitaiPost: (postId: number, payload: CivitaiPostPublishRequest) =>

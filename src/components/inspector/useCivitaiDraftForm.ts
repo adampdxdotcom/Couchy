@@ -13,9 +13,13 @@ import type {
   CivitaiPostPublishMode,
   CivitaiShareDraftResponse,
   CivitaiShareEligibilityResponse,
+  CivitaiShareScope,
   CivitaiShareUploadMode,
 } from '../../shared/apiTypes.ts';
 import type { ImageRecord } from '../../shared/types.ts';
+import type { CivitaiCustomSetItem } from './CivitaiCustomSetSelectedTray.tsx';
+
+const MAX_CUSTOM_SET_IMAGES = 20;
 
 function dedupeStrings(items: string[]): string[] {
   const seen = new Set<string>();
@@ -52,13 +56,42 @@ export function useCivitaiDraftForm({
   onPushToast,
 }: UseCivitaiDraftFormParams) {
   const stack = eligibility.stack ?? null;
-  const initialScope: 'single' | 'stack' =
+  const initialScope: CivitaiShareScope =
     !eligibility.eligible && stack?.eligible ? 'stack' : 'single';
 
-  const [shareScope, setShareScope] = useState<'single' | 'stack'>(initialScope);
+  const [shareScope, setShareScope] = useState<CivitaiShareScope>(initialScope);
   const [selectedStackIds, setSelectedStackIds] = useState<number[]>(
     () => stack?.eligibleItems.map((i) => i.imageId) ?? []
   );
+
+  // Seed Custom Set with the current anchor image when eligible so the user can build from it
+  const [customItems, setCustomItems] = useState<CivitaiCustomSetItem[]>(() => {
+    if (!eligibility.eligible) return [];
+    const latestStatus = eligibility.existingDrafts[0]?.status ?? null;
+    return [
+      {
+        imageId: image.id,
+        filename: image.filename,
+        thumbnailUrl: image.thumbnailUrl,
+        width: eligibility.width,
+        height: eligibility.height,
+        eligible: true,
+        reason: null,
+        prefilledTitle: eligibility.prefilledTitle,
+        prefilledDescription: eligibility.prefilledDescription,
+        tags: eligibility.prefilledTags,
+        recommendedModelVersionId: eligibility.recommendedModelVersionId,
+        recommendedDomain: eligibility.recommendedDomain,
+        candidateModelVersions: eligibility.candidateModelVersions,
+        embeddedResourceNames: eligibility.embeddedResourceNames,
+        existingPostStatus:
+          latestStatus === 'published' || latestStatus === 'scheduled' || latestStatus === 'draft'
+            ? latestStatus
+            : null,
+        seriesId: image.seriesId ?? stack?.seriesId ?? null,
+      },
+    ];
+  });
 
   // Derived stack metadata based on currently checked stack steps
   const stackDerived = useMemo(() => {
@@ -109,13 +142,53 @@ export function useCivitaiDraftForm({
     };
   }, [stack, shareScope, selectedStackIds]);
 
+  // Derived custom-set metadata using #1 Cover as representative and merging tags/models/domain
+  const customDerived = useMemo(() => {
+    if (shareScope !== 'custom' || customItems.length === 0) return null;
+    const cover = customItems[0];
+    const mergedCandidates: CivitaiModelVersionCandidate[] = [];
+    const seenVerIds = new Set<number>();
+    const resourceNamesSet = new Set<string>();
+    let recommendedDomain: CivitaiDomain = 'civitai.com';
+
+    for (const item of customItems) {
+      if (item.recommendedDomain === 'civitai.red') {
+        recommendedDomain = 'civitai.red';
+      }
+      for (const cand of item.candidateModelVersions) {
+        if (!seenVerIds.has(cand.modelVersionId)) {
+          seenVerIds.add(cand.modelVersionId);
+          mergedCandidates.push(cand);
+        }
+      }
+      for (const resName of item.embeddedResourceNames) {
+        resourceNamesSet.add(resName);
+      }
+    }
+
+    return {
+      prefilledTitle: cover.prefilledTitle,
+      prefilledDescription: cover.prefilledDescription,
+      prefilledTags: dedupeStrings(customItems.flatMap((i) => i.tags)),
+      recommendedModelVersionId:
+        cover.recommendedModelVersionId ?? mergedCandidates[0]?.modelVersionId ?? null,
+      recommendedDomain,
+      candidateModelVersions: mergedCandidates,
+      embeddedResourceNames: Array.from(resourceNamesSet),
+    };
+  }, [shareScope, customItems]);
+
   const activeCandidates =
     shareScope === 'stack' && stackDerived
       ? stackDerived.candidateModelVersions
+      : shareScope === 'custom' && customDerived
+      ? customDerived.candidateModelVersions
       : eligibility.candidateModelVersions;
   const activeEmbeddedResources =
     shareScope === 'stack' && stackDerived
       ? stackDerived.embeddedResourceNames
+      : shareScope === 'custom' && customDerived
+      ? customDerived.embeddedResourceNames
       : eligibility.embeddedResourceNames;
 
   const [hasEditedTitle, setHasEditedTitle] = useState(false);
@@ -158,11 +231,13 @@ export function useCivitaiDraftForm({
   const [needsJpegFallback, setNeedsJpegFallback] = useState(false);
   const [createdResult, setCreatedResult] = useState<CivitaiShareDraftResponse | null>(null);
 
-  // Keep unedited form fields synced when switching single/stack mode or toggling stack checkboxes
+  // Keep unedited form fields synced when switching scope, toggling stack steps, or changing #1 cover
   useEffect(() => {
     const nextPrefills =
       shareScope === 'stack' && stackDerived
         ? stackDerived
+        : shareScope === 'custom' && customDerived
+        ? customDerived
         : {
             prefilledTitle: eligibility.prefilledTitle,
             prefilledDescription: eligibility.prefilledDescription,
@@ -179,6 +254,7 @@ export function useCivitaiDraftForm({
   }, [
     shareScope,
     stackDerived,
+    customDerived,
     eligibility,
     hasEditedTitle,
     hasEditedDetail,
@@ -197,7 +273,7 @@ export function useCivitaiDraftForm({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isSubmitting, onClose]);
 
-  const handleChangeScope = (nextScope: 'single' | 'stack') => {
+  const handleChangeScope = (nextScope: CivitaiShareScope) => {
     setShareScope(nextScope);
     setErrorMsg(null);
     setNeedsJpegFallback(false);
@@ -257,6 +333,54 @@ export function useCivitaiDraftForm({
     setSelectedStackIds(stack.eligibleItems.map((i) => i.imageId));
   };
 
+  const handleToggleCustomItem = (item: CivitaiCustomSetItem) => {
+    setErrorMsg(null);
+    setCustomItems((prev) => {
+      const exists = prev.some((p) => p.imageId === item.imageId);
+      if (exists) return prev.filter((p) => p.imageId !== item.imageId);
+      if (prev.length >= MAX_CUSTOM_SET_IMAGES) return prev;
+      return [...prev, item];
+    });
+  };
+
+  const handleAddCustomItems = (items: CivitaiCustomSetItem[]) => {
+    setErrorMsg(null);
+    setCustomItems((prev) => {
+      const seen = new Set(prev.map((p) => p.imageId));
+      const next = [...prev];
+      for (const item of items) {
+        if (next.length >= MAX_CUSTOM_SET_IMAGES) break;
+        if (!seen.has(item.imageId)) {
+          seen.add(item.imageId);
+          next.push(item);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleRemoveCustomIds = (imageIds: number[]) => {
+    const removeSet = new Set(imageIds);
+    setErrorMsg(null);
+    setCustomItems((prev) => prev.filter((p) => !removeSet.has(p.imageId)));
+  };
+
+  const handleMoveCustomItem = (imageId: number, direction: -1 | 1) => {
+    setCustomItems((prev) => {
+      const idx = prev.findIndex((p) => p.imageId === imageId);
+      const target = idx + direction;
+      if (idx < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  const handleClearCustomItems = () => {
+    setErrorMsg(null);
+    setCustomItems([]);
+  };
+
   const handleChangePublishMode = (nextMode: CivitaiPostPublishMode) => {
     setPublishMode(nextMode);
     setErrorMsg(null);
@@ -271,6 +395,10 @@ export function useCivitaiDraftForm({
     if (isSubmitting) return;
     if (shareScope === 'stack' && selectedStackIds.length === 0) {
       setErrorMsg('Select at least 1 eligible stack image to upload.');
+      return;
+    }
+    if (shareScope === 'custom' && customItems.length === 0) {
+      setErrorMsg('Select at least 1 eligible image for your custom set.');
       return;
     }
 
@@ -298,6 +426,8 @@ export function useCivitaiDraftForm({
           ? stack.eligibleItems
               .filter((item) => selectedStackIds.includes(item.imageId))
               .map((item) => item.imageId)
+          : shareScope === 'custom'
+          ? customItems.map((item) => item.imageId)
           : undefined;
 
       const res = await api.shareImageCivitaiDraft(image.id, {
@@ -317,14 +447,15 @@ export function useCivitaiDraftForm({
       invalidateCivitaiScheduleCache();
       onDraftCreated(res.draft);
 
-      const scopeLabel =
-        res.shareScope === 'stack'
-          ? `stack (${res.uploadedCount ?? orderedSelectedIds?.length ?? 1} images${
-              res.jpegFallbackCount ? ` · ${res.jpegFallbackCount} JPEG+EXIF` : ''
-            })`
-          : mode === 'jpeg_exif'
-          ? 'JPEG+EXIF'
-          : 'PNG';
+      const isMulti = res.shareScope === 'stack' || res.shareScope === 'custom';
+      const multiKind = res.shareScope === 'custom' ? 'custom set' : 'stack';
+      const scopeLabel = isMulti
+        ? `${multiKind} (${res.uploadedCount ?? orderedSelectedIds?.length ?? 1} images${
+            res.jpegFallbackCount ? ` · ${res.jpegFallbackCount} JPEG+EXIF` : ''
+          })`
+        : mode === 'jpeg_exif'
+        ? 'JPEG+EXIF'
+        : 'PNG';
 
       if (res.publishFailed) {
         onPushToast?.(
@@ -408,6 +539,7 @@ export function useCivitaiDraftForm({
     stack,
     shareScope,
     selectedStackIds,
+    customItems,
     activeCandidates,
     activeEmbeddedResources,
     title,
@@ -437,6 +569,11 @@ export function useCivitaiDraftForm({
     handleRemoveTag,
     handleToggleStackId,
     handleSelectAllStackIds,
+    handleToggleCustomItem,
+    handleAddCustomItems,
+    handleRemoveCustomIds,
+    handleMoveCustomItem,
+    handleClearCustomItems,
     handleSubmitDraft,
     handleRetryPublishExisting,
   };

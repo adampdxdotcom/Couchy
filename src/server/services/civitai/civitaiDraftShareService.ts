@@ -3,7 +3,10 @@ import { appConfig } from '../../config.ts';
 import { resolveImageDiskPath } from '../scannerService.ts';
 import { probeCivitaiWebDomain } from './civitaiHttpAndParse.ts';
 import { mapDraftRowToRecord } from './civitaiDraftStatsMapper.ts';
-import { evaluateCivitaiShareEligibility } from './civitaiShareEligibility.ts';
+import {
+  evaluateCivitaiShareBatch,
+  evaluateCivitaiShareEligibility,
+} from './civitaiShareEligibility.ts';
 import { CIVITAI_MAX_POST_IMAGES } from './civitaiShareStackEligibility.ts';
 import { prepareCivitaiImagePayload } from './civitaiImagePayload.ts';
 import {
@@ -214,7 +217,17 @@ export async function shareImageAsCivitaiDraft(
 ): Promise<CivitaiShareDraftResponse> {
   // Validate schedule timestamp before touching Civitai APIs or uploading image bytes
   const publishIntent = resolvePublishIntent(request);
-  const shareScope: 'single' | 'stack' = request.shareScope === 'stack' ? 'stack' : 'single';
+  const shareScope: 'single' | 'stack' | 'custom' =
+    request.shareScope === 'custom'
+      ? 'custom'
+      : request.shareScope === 'stack'
+      ? 'stack'
+      : 'single';
+
+  if (shareScope === 'custom') {
+    return shareCustomSetAsCivitaiDraft(imageId, request, publishIntent, deps);
+  }
+
   const eligibility = await evaluateCivitaiShareEligibility(imageId);
 
   if (shareScope === 'stack') {
@@ -346,6 +359,72 @@ export async function shareImageAsCivitaiDraft(
   };
 }
 
+interface MultiUploadCandidateItem {
+  imageId: number;
+  width: number;
+  height: number;
+  prefilledTitle: string;
+  prefilledDescription: string;
+  tags: string[];
+  recommendedModelVersionId: number | null;
+  recommendedDomain: CivitaiDomain;
+  candidateModelVersions: CivitaiModelVersionCandidate[];
+}
+
+async function shareCustomSetAsCivitaiDraft(
+  anchorImageId: number,
+  request: CivitaiShareDraftRequest,
+  publishIntent: { publishMode: CivitaiPostPublishMode; scheduledAt: string | null },
+  deps?: CivitaiDraftShareDeps
+): Promise<CivitaiShareDraftResponse> {
+  const rawIds = Array.isArray(request.selectedImageIds)
+    ? request.selectedImageIds
+    : [anchorImageId];
+
+  const orderedIds: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of rawIds) {
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    orderedIds.push(id);
+  }
+
+  if (orderedIds.length === 0) {
+    throw new CivitaiShareValidationError('Select at least 1 eligible image to share.');
+  }
+  if (orderedIds.length > 20) {
+    throw new CivitaiShareValidationError('Civitai posts support at most 20 images per upload.');
+  }
+
+  const evaluated = await evaluateCivitaiShareBatch(orderedIds);
+  const evalById = new Map(evaluated.map((item) => [item.imageId, item]));
+  const selectedItems: MultiUploadCandidateItem[] = [];
+
+  for (const id of orderedIds) {
+    const item = evalById.get(id);
+    if (!item) {
+      throw new CivitaiShareValidationError(`Selected image #${id} was not found.`);
+    }
+    if (!item.eligible) {
+      throw new CivitaiShareValidationError(
+        `${item.filename} is not eligible to share on Civitai: ${item.reason || 'ineligible'}`
+      );
+    }
+    selectedItems.push(item);
+  }
+
+  // First image in the custom set is explicitly the cover & representative metadata source
+  return uploadMultiImageCivitaiDraft({
+    scope: 'custom',
+    selectedItems,
+    representative: selectedItems[0],
+    request,
+    publishIntent,
+    deps,
+  });
+}
+
 async function shareStackAsCivitaiDraft(
   eligibility: Awaited<ReturnType<typeof evaluateCivitaiShareEligibility>>,
   request: CivitaiShareDraftRequest,
@@ -366,6 +445,31 @@ async function shareStackAsCivitaiDraft(
   const representative =
     selectedItems.find((item) => item.isPoster) ||
     [...selectedItems].sort((a, b) => b.stepOrder - a.stepOrder)[0];
+
+  return uploadMultiImageCivitaiDraft({
+    scope: 'stack',
+    selectedItems,
+    representative,
+    request,
+    publishIntent,
+    deps,
+  });
+}
+
+/**
+ * Shared multi-image Civitai upload pipeline used by both Stack and Custom Set shares.
+ * Preserves exact upload order, auto-falls back per oversized PNG to JPEG+EXIF, and logs
+ * one `image_civitai_drafts` record per uploaded image inside a single SQLite transaction.
+ */
+async function uploadMultiImageCivitaiDraft(params: {
+  scope: 'stack' | 'custom';
+  selectedItems: MultiUploadCandidateItem[];
+  representative: MultiUploadCandidateItem;
+  request: CivitaiShareDraftRequest;
+  publishIntent: { publishMode: CivitaiPostPublishMode; scheduledAt: string | null };
+  deps?: CivitaiDraftShareDeps;
+}): Promise<CivitaiShareDraftResponse> {
+  const { scope, selectedItems, representative, request, publishIntent, deps } = params;
 
   const mergedTags = normalizeTagList(selectedItems.flatMap((i) => i.tags));
   const cleanTags = Array.isArray(request.tags) ? normalizeTagList(request.tags) : mergedTags;
@@ -429,7 +533,7 @@ async function shareStackAsCivitaiDraft(
       | undefined;
 
     if (!imageRow) {
-      throw new CivitaiShareValidationError(`Stack image #${item.imageId} was not found.`);
+      throw new CivitaiShareValidationError(`Selected image #${item.imageId} was not found.`);
     }
 
     const diskPath = resolveImageDiskPath(imageRow);
@@ -447,7 +551,7 @@ async function shareStackAsCivitaiDraft(
       });
     } catch (err) {
       if (err instanceof CivitaiPayloadTooLargeError && initialMode === 'original_png') {
-        // Auto-fallback to JPEG+EXIF for only this oversized step without aborting the stack
+        // Auto-fallback to JPEG+EXIF for only this oversized image without aborting the post
         usedMode = 'jpeg_exif';
         jpegFallbackCount += 1;
         prepared = await prepareCivitaiImagePayload(item.imageId, diskPath, width, height, 'jpeg_exif');
@@ -525,7 +629,7 @@ async function shareStackAsCivitaiDraft(
 
   return {
     ok: true,
-    shareScope: 'stack',
+    shareScope: scope,
     postId: created.postId,
     domain: resolvedDomain,
     draftUrl,

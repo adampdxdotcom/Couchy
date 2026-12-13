@@ -11,6 +11,7 @@ let tempImagesDir = '';
 
 let appConfig: typeof import('../src/server/config.ts').appConfig;
 let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
+let evaluateCivitaiShareBatch: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareBatch;
 let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
 let CivitaiShareValidationError: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').CivitaiShareValidationError;
 let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
@@ -101,7 +102,7 @@ before(async () => {
   tempImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchy-civitai-stack-imgs-'));
 
   ({ appConfig } = await import('../src/server/config.ts'));
-  ({ evaluateCivitaiShareEligibility } = await import(
+  ({ evaluateCivitaiShareEligibility, evaluateCivitaiShareBatch } = await import(
     '../src/server/services/civitai/civitaiShareEligibility.ts'
   ));
   ({ shareImageAsCivitaiDraft, CivitaiShareValidationError } = await import(
@@ -437,5 +438,149 @@ describe('Civitai Stack Draft Sharing', () => {
       },
     });
     assert.ok(requestedUrl.includes('limit=20'), `Expected limit=20 in sync URL, got: ${requestedUrl}`);
+  });
+
+  it('batch-checks eligibility and uploads a Custom Set across stacks & standalone photos in exact cover-first order', async () => {
+    const genGraph = JSON.stringify({
+      '10': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2.safetensors' } },
+      '20': { class_type: 'KSampler', inputs: { seed: 77, steps: 8, cfg: 1.0 } },
+    });
+    const upscaleGraph = JSON.stringify({
+      '1': { class_type: 'LoadImage', inputs: { image: 'custom_solo.png' } },
+      '2': { class_type: 'UpscaleModelLoader', inputs: { model_name: '4x-ESRGAN.pth' } },
+      '3': { class_type: 'ImageUpscaleWithModel', inputs: {} },
+    });
+
+    await writeTestPng('custom_solo.png', { prompt: genGraph });
+    await writeTestPng('custom_other_stack.png', { prompt: genGraph });
+    await writeTestPng('custom_bad_upscale.png', { prompt: upscaleGraph });
+
+    const soloId = insertGenImage({
+      filename: 'custom_solo.png',
+      contentHash: 'cset_solo',
+      prompt: 'standalone photo prompt',
+    });
+    const otherStackId = insertGenImage({
+      filename: 'custom_other_stack.png',
+      contentHash: 'cset_other',
+      prompt: 'cover from another stack',
+    });
+    const badUpscaleId = insertGenImage({
+      filename: 'custom_bad_upscale.png',
+      contentHash: 'cset_upscale',
+      prompt: 'upscaled only',
+    });
+
+    // Verify batch eligibility flags eligible vs ineligible cleanly
+    const batch = await evaluateCivitaiShareBatch([otherStackId, soloId, badUpscaleId]);
+    assert.equal(batch.length, 3);
+    assert.equal(batch[0].imageId, otherStackId);
+    assert.equal(batch[0].eligible, true);
+    assert.equal(batch[1].imageId, soloId);
+    assert.equal(batch[1].eligible, true);
+    assert.equal(batch[2].imageId, badUpscaleId);
+    assert.equal(batch[2].eligible, false);
+    assert.ok(batch[2].reason);
+
+    // Reject custom set containing an ineligible image
+    await assert.rejects(
+      () =>
+        shareImageAsCivitaiDraft(soloId, {
+          shareScope: 'custom',
+          selectedImageIds: [soloId, badUpscaleId],
+        }),
+      (err: unknown) => err instanceof CivitaiShareValidationError
+    );
+
+    // Reject empty custom set
+    await assert.rejects(
+      () =>
+        shareImageAsCivitaiDraft(soloId, {
+          shareScope: 'custom',
+          selectedImageIds: [],
+        }),
+      (err: unknown) => err instanceof CivitaiShareValidationError
+    );
+
+    // Upload custom set with otherStackId explicitly first (#1 Cover) and soloId second
+    let createPostArgs: any = null;
+    const uploadedFilenames: string[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const toolName = body?.params?.name;
+      const toolArgs = body?.params?.arguments;
+
+      if (body.method === 'initialize') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+          status: 200,
+          headers: { 'mcp-session-id': 'custom-sid' },
+        });
+      }
+      if (body.method === 'notifications/initialized') {
+        return new Response('', { status: 202 });
+      }
+      if (toolName === 'whoami') {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { structuredContent: { id: 1, isOnboarded: true } } }),
+          { status: 200 }
+        );
+      }
+      if (toolName === 'upload_image') {
+        const uuid = `custom-uuid-${uploadedFilenames.length + 1}`;
+        uploadedFilenames.push(String(toolArgs.filename || ''));
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { structuredContent: { uuid, width: 64, height: 64 } },
+          }),
+          { status: 200 }
+        );
+      }
+      if (toolName === 'create_post') {
+        createPostArgs = toolArgs;
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { content: [{ type: 'text', text: JSON.stringify({ id: 919191, processingImageIds: [1, 2] }) }] },
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected call: ${toolName}`);
+    };
+
+    const res = await shareImageAsCivitaiDraft(
+      soloId,
+      {
+        shareScope: 'custom',
+        selectedImageIds: [otherStackId, soloId],
+        title: 'Cross-Stack Custom Set',
+      },
+      { fetchFn: mockFetch }
+    );
+
+    assert.equal(res.shareScope, 'custom');
+    assert.equal(res.postId, 919191);
+    assert.equal(res.uploadedCount, 2);
+    assert.deepEqual(
+      createPostArgs.images.map((i: any) => i.uuid),
+      ['custom-uuid-1', 'custom-uuid-2']
+    );
+
+    // Rows logged in exact cover-first order (otherStackId then soloId)
+    const rows = ctx.db
+      .prepare(`SELECT image_id, civitai_post_id FROM image_civitai_drafts WHERE civitai_post_id = 919191 ORDER BY id ASC`)
+      .all() as Array<{ image_id: number; civitai_post_id: number }>;
+    assert.deepEqual(rows, [
+      { image_id: otherStackId, civitai_post_id: 919191 },
+      { image_id: soloId, civitai_post_id: 919191 },
+    ]);
+
+    // Subsequent batch check reports draft status on both uploaded images
+    const afterBatch = await evaluateCivitaiShareBatch([otherStackId, soloId]);
+    assert.equal(afterBatch[0].existingPostStatus, 'draft');
+    assert.equal(afterBatch[1].existingPostStatus, 'draft');
   });
 });

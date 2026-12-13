@@ -28,7 +28,10 @@ import {
   markCivitaiActivitySeenForImage,
   syncCivitaiActivityForImage,
 } from '../services/civitai/civitaiActivitySyncService.ts';
-import { evaluateCivitaiShareEligibility } from '../services/civitai/civitaiShareEligibility.ts';
+import {
+  evaluateCivitaiShareBatch,
+  evaluateCivitaiShareEligibility,
+} from '../services/civitai/civitaiShareEligibility.ts';
 import {
   CivitaiShareValidationError,
   shareImageAsCivitaiDraft,
@@ -94,6 +97,20 @@ imagesRouter.post('/civitai-share/account-posts/:postId/seen', (req, res) => {
   }
   const updated = markCivitaiAccountPostSeen(postId);
   res.json({ ok: true, updated });
+});
+
+/**
+ * POST /api/images/civitai-share/check-batch
+ * Evaluates Civitai share eligibility + prefill metadata for up to 30 gallery image IDs.
+ */
+imagesRouter.post('/civitai-share/check-batch', async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.imageIds) ? req.body.imageIds : [];
+    const items = await evaluateCivitaiShareBatch(rawIds);
+    res.json({ items });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to check Civitai share eligibility batch' });
+  }
 });
 
 /**

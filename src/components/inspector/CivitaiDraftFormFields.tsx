@@ -5,10 +5,11 @@ import type {
   CivitaiDomain,
   CivitaiDraftRecord,
   CivitaiModelVersionCandidate,
+  CivitaiShareScope,
 } from '../../shared/apiTypes.ts';
 
 interface CivitaiDraftFormFieldsProps {
-  shareScope: 'single' | 'stack';
+  shareScope: CivitaiShareScope;
   title: string;
   detail: string;
   tags: string[];

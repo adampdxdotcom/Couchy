@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { CivitaiStackSelector } from './CivitaiStackSelector.tsx';
+import { CivitaiCustomSetPicker } from './CivitaiCustomSetPicker.tsx';
 import { CivitaiDraftFormFields } from './CivitaiDraftFormFields.tsx';
 import {
   CivitaiExistingPostPublishBar,
@@ -56,8 +57,23 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
     onPushToast,
   });
 
-  const { stack, shareScope, selectedStackIds, isSubmitting, createdResult, publishMode } = draftForm;
+  const {
+    stack,
+    shareScope,
+    selectedStackIds,
+    customItems,
+    isSubmitting,
+    createdResult,
+    publishMode,
+  } = draftForm;
   const isBusy = isSubmitting || draftForm.isRetryingPublish;
+  const isMultiScope = shareScope === 'stack' || shareScope === 'custom';
+  const activeMultiCount =
+    shareScope === 'stack'
+      ? selectedStackIds.length
+      : shareScope === 'custom'
+      ? customItems.length
+      : 0;
 
   return (
     <div
@@ -71,7 +87,9 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
         aria-modal="true"
         aria-labelledby="civitai-draft-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[90vh] bg-zinc-900 border border-zinc-800 rounded-xl shadow-2xl flex flex-col overflow-hidden text-xs"
+        className={`w-full ${
+          shareScope === 'custom' && !createdResult ? 'max-w-3xl' : 'max-w-2xl'
+        } max-h-[90vh] bg-zinc-900 border border-zinc-800 rounded-xl shadow-2xl flex flex-col overflow-hidden text-xs`}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-4 shrink-0">
@@ -95,10 +113,10 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 min-h-0">
-          {/* Single vs Stack Segmented Toggle */}
-          {stack && !createdResult && (
+          {/* Single vs Stack vs Custom Set Segmented Toggle */}
+          {!createdResult && (
             <div className="space-y-1.5">
-              <div className="inline-flex bg-zinc-950 p-1 rounded-lg border border-zinc-800 gap-1">
+              <div className="inline-flex flex-wrap bg-zinc-950 p-1 rounded-lg border border-zinc-800 gap-1">
                 <button
                   type="button"
                   disabled={isSubmitting || !eligibility.eligible}
@@ -114,26 +132,41 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                 >
                   This Image
                 </button>
+                {stack && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting || !stack.eligible}
+                    onClick={() => draftForm.handleChangeScope('stack')}
+                    title={stack.disabledReason || undefined}
+                    className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors font-mono tabular-nums ${
+                      !stack.eligible
+                        ? 'text-zinc-600 cursor-not-allowed'
+                        : shareScope === 'stack'
+                        ? 'bg-indigo-600 text-white cursor-pointer'
+                        : 'text-zinc-400 hover:text-zinc-200 cursor-pointer'
+                    }`}
+                  >
+                    Entire Stack ({stack.eligibleCount})
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={isSubmitting || !stack.eligible}
-                  onClick={() => draftForm.handleChangeScope('stack')}
-                  title={stack.disabledReason || undefined}
+                  disabled={isSubmitting}
+                  onClick={() => draftForm.handleChangeScope('custom')}
+                  title="Pick images across stacks and standalone gallery photos"
                   className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors font-mono tabular-nums ${
-                    !stack.eligible
-                      ? 'text-zinc-600 cursor-not-allowed'
-                      : shareScope === 'stack'
+                    shareScope === 'custom'
                       ? 'bg-indigo-600 text-white cursor-pointer'
                       : 'text-zinc-400 hover:text-zinc-200 cursor-pointer'
                   }`}
                 >
-                  Entire Stack ({stack.eligibleCount})
+                  Custom Set ({customItems.length})
                 </button>
               </div>
-              {!stack.eligible && stack.disabledReason && (
+              {stack && !stack.eligible && stack.disabledReason && shareScope !== 'custom' && (
                 <p className="text-[11px] text-zinc-400">{stack.disabledReason}</p>
               )}
-              {!eligibility.eligible && stack.eligible && (
+              {!eligibility.eligible && stack?.eligible && shareScope === 'stack' && (
                 <p className="text-[11px] text-zinc-400">
                   Current step excluded ({eligibility.reasons[0]}) — sharing eligible stack frames.
                 </p>
@@ -141,7 +174,7 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
             </div>
           )}
 
-          {/* Active Scope Summary / Stack Selector */}
+          {/* Active Scope Summary / Stack Selector / Custom Set Mini-Gallery */}
           {shareScope === 'stack' && stack && !createdResult ? (
             <CivitaiStackSelector
               stack={stack}
@@ -149,6 +182,17 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
               disabled={isSubmitting}
               onToggleImageId={draftForm.handleToggleStackId}
               onSelectAll={draftForm.handleSelectAllStackIds}
+            />
+          ) : shareScope === 'custom' && !createdResult ? (
+            <CivitaiCustomSetPicker
+              selectedItems={customItems}
+              defaultCharacterId={eligibility.linkedCharacters[0]?.id ?? null}
+              disabled={isSubmitting}
+              onToggleItem={draftForm.handleToggleCustomItem}
+              onAddItems={draftForm.handleAddCustomItems}
+              onRemoveIds={draftForm.handleRemoveCustomIds}
+              onMoveItem={draftForm.handleMoveCustomItem}
+              onClearAll={draftForm.handleClearCustomItems}
             />
           ) : (
             <div className="flex items-start gap-4 pb-4 border-b border-zinc-800/80">
@@ -218,8 +262,10 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                 ? `https://${altDomain}/posts/${createdResult.postId}`
                 : `https://${altDomain}/posts/${createdResult.postId}/edit`;
               const uploadDetail =
-                createdResult.shareScope === 'stack'
-                  ? `${createdResult.uploadedCount ?? 1} images${
+                createdResult.shareScope === 'stack' || createdResult.shareScope === 'custom'
+                  ? `${createdResult.uploadedCount ?? 1} ${
+                      (createdResult.uploadedCount ?? 1) === 1 ? 'image' : 'images'
+                    }${
                       createdResult.jpegFallbackCount
                         ? ` · ${createdResult.jpegFallbackCount} converted to JPEG+EXIF`
                         : ''
@@ -385,9 +431,7 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={
-                isSubmitting || (shareScope === 'stack' && selectedStackIds.length === 0)
-              }
+              disabled={isSubmitting || (isMultiScope && activeMultiCount === 0)}
               onClick={() => void draftForm.handleSubmitDraft('original_png')}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-white font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap ${
                 publishMode === 'publish'
@@ -402,15 +446,15 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
                     {publishMode === 'publish'
-                      ? shareScope === 'stack'
-                        ? `Uploading ${selectedStackIds.length} images & publishing...`
+                      ? isMultiScope
+                        ? `Uploading ${activeMultiCount} ${activeMultiCount === 1 ? 'image' : 'images'} & publishing...`
                         : 'Uploading & Publishing...'
                       : publishMode === 'schedule'
-                      ? shareScope === 'stack'
-                        ? `Uploading ${selectedStackIds.length} images & scheduling...`
+                      ? isMultiScope
+                        ? `Uploading ${activeMultiCount} ${activeMultiCount === 1 ? 'image' : 'images'} & scheduling...`
                         : 'Uploading & Scheduling...'
-                      : shareScope === 'stack'
-                      ? `Uploading ${selectedStackIds.length} images & creating draft...`
+                      : isMultiScope
+                      ? `Uploading ${activeMultiCount} ${activeMultiCount === 1 ? 'image' : 'images'} & creating draft...`
                       : draftForm.submitMode === 'jpeg_exif'
                       ? 'Converting & Uploading JPEG...'
                       : 'Uploading PNG & Creating Draft...'}
@@ -429,13 +473,19 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                     {publishMode === 'publish'
                       ? shareScope === 'stack'
                         ? `Publish Stack (${selectedStackIds.length})`
+                        : shareScope === 'custom'
+                        ? `Publish Custom Set (${customItems.length})`
                         : 'Publish Now on Civitai'
                       : publishMode === 'schedule'
                       ? shareScope === 'stack'
                         ? `Schedule Stack (${selectedStackIds.length})`
+                        : shareScope === 'custom'
+                        ? `Schedule Custom Set (${customItems.length})`
                         : 'Schedule Post on Civitai'
                       : shareScope === 'stack'
                       ? `Create Stack Draft (${selectedStackIds.length})`
+                      : shareScope === 'custom'
+                      ? `Create Custom Draft (${customItems.length})`
                       : 'Create Draft on Civitai'}
                   </span>
                 </>
