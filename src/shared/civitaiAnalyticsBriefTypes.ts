@@ -1,0 +1,66 @@
+import type { CivitaiDigestWindowDays } from './civitaiAnalyticsDigestTypes.ts';
+
+export type CivitaiAnalyticsBriefFocus = 'overall' | 'models' | 'posts' | 'monetization';
+
+export interface CivitaiAnalyticsBriefFinding {
+  title: string;
+  detail: string;
+  evidence: string | null;
+  sentiment: 'positive' | 'neutral' | 'warning';
+}
+
+export interface CivitaiAnalyticsBriefAction {
+  title: string;
+  rationale: string;
+  impact: 'high' | 'medium' | 'low';
+}
+
+export interface CivitaiAnalyticsBriefContent {
+  headline: string;
+  summary: string;
+  findings: CivitaiAnalyticsBriefFinding[];
+  recommendations: CivitaiAnalyticsBriefAction[];
+  caveats: string[];
+  rawFallbackText?: string | null;
+}
+
+export interface CivitaiAnalyticsBriefFollowup {
+  id: string;
+  question: string;
+  answer: string;
+  createdAt: string;
+  llmModel: string;
+}
+
+export interface CivitaiAnalyticsBriefRecord {
+  id: number;
+  createdAt: string;
+  windowDays: CivitaiDigestWindowDays;
+  modelIdFilter: string | null;
+  modelNameFilter: string | null;
+  focus: CivitaiAnalyticsBriefFocus;
+  customQuestion: string | null;
+  llmModel: string;
+  durationMs: number;
+  brief: CivitaiAnalyticsBriefContent;
+  followups: CivitaiAnalyticsBriefFollowup[];
+}
+
+export interface CivitaiAnalyticsBriefLlmInfo {
+  online: boolean;
+  selectedModel: string;
+  baseUrl: string;
+  error: string | null;
+}
+
+export interface CivitaiAnalyticsBriefListResponse {
+  llm: CivitaiAnalyticsBriefLlmInfo;
+  items: CivitaiAnalyticsBriefRecord[];
+}
+
+export interface CivitaiAnalyticsBriefGenerateRequest {
+  days?: CivitaiDigestWindowDays;
+  modelId?: string | null;
+  focus?: CivitaiAnalyticsBriefFocus;
+  customQuestion?: string | null;
+}

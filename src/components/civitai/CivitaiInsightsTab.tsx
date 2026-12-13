@@ -20,6 +20,7 @@ import type {
 } from '../../shared/civitaiAnalyticsDigestTypes.ts';
 import { CivitaiInsightsModelsTable } from './CivitaiInsightsModelsTable.tsx';
 import { CivitaiInsightsPostsPanel } from './CivitaiInsightsPostsPanel.tsx';
+import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
 
 interface CivitaiInsightsTabProps {
   refreshToken: number;
@@ -180,6 +181,17 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
           <span>{error}</span>
         </div>
       )}
+
+      {/* On-Demand Local LLM Performance Brief (Phase 2B) */}
+      <CivitaiInsightsAiBriefCard
+        windowDays={windowDays}
+        modelIdFilter={modelIdFilter}
+        modelNameFilter={
+          modelIdFilter
+            ? (allModelOptions.find((m) => m.id === modelIdFilter)?.name ?? `Model #${modelIdFilter}`)
+            : null
+        }
+      />
 
       {/* Portfolio & Reach KPI Strip */}
       {p && (

@@ -23,6 +23,13 @@ import {
 import { syncCivitaiTelemetryIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
 import { getCivitaiTelemetryStatus } from '../services/civitai/civitaiTelemetryStatusService.ts';
 import { buildCivitaiAnalyticsDigest } from '../services/civitai/civitaiAnalyticsDigestService.ts';
+import {
+  askCivitaiAnalyticsBriefFollowup,
+  CivitaiAnalyticsBriefError,
+  deleteCivitaiAnalyticsBrief,
+  generateCivitaiAnalyticsBrief,
+  listCivitaiAnalyticsBriefs,
+} from '../services/civitai/civitaiAnalyticsBriefService.ts';
 import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
 import {
   CivitaiModelEditValidationError,
@@ -141,6 +148,77 @@ civitaiModelsRouter.get('/analytics/digest', (req, res) => {
     res.json(buildCivitaiAnalyticsDigest({ windowDays, modelIdFilter }));
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to build Civitai analytics digest') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/analytics/briefs?limit=15
+ * Lists saved Local LLM performance briefs alongside live Local LLM readiness.
+ */
+civitaiModelsRouter.get('/analytics/briefs', async (req, res) => {
+  try {
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 15;
+    res.json(await listCivitaiAnalyticsBriefs({ limit }));
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load saved performance briefs') });
+  }
+});
+
+/**
+ * POST /api/civitai/models/analytics/brief
+ * Generates an on-demand grounded performance brief via the configured Local LLM and saves it.
+ */
+civitaiModelsRouter.post('/analytics/brief', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const brief = await generateCivitaiAnalyticsBrief({
+      windowDays: body.days !== undefined ? Number(body.days) : 30,
+      modelIdFilter: typeof body.modelId === 'string' ? body.modelId : null,
+      focus: typeof body.focus === 'string' ? body.focus : 'overall',
+      customQuestion: typeof body.customQuestion === 'string' ? body.customQuestion : null,
+    });
+    res.status(201).json({ brief });
+  } catch (err) {
+    const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
+    const message = getErrorMessage(err, 'Failed to generate Local LLM performance brief');
+    logger.warn('CivitaiAnalyticsBrief', 'POST /analytics/brief failed', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+/**
+ * POST /api/civitai/models/analytics/briefs/:briefId/followup
+ * Asks a scoped follow-up question against a saved brief's frozen analytics digest.
+ */
+civitaiModelsRouter.post('/analytics/briefs/:briefId/followup', async (req, res) => {
+  try {
+    const briefId = Number(req.params.briefId);
+    const question = typeof req.body?.question === 'string' ? req.body.question : '';
+    const brief = await askCivitaiAnalyticsBriefFollowup({ briefId, question });
+    res.json({ brief });
+  } catch (err) {
+    const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
+    const message = getErrorMessage(err, 'Failed to answer follow-up question');
+    logger.warn('CivitaiAnalyticsBrief', 'POST /analytics/briefs/:id/followup failed', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+/**
+ * DELETE /api/civitai/models/analytics/briefs/:briefId
+ * Removes a saved performance brief from SQLite.
+ */
+civitaiModelsRouter.delete('/analytics/briefs/:briefId', (req, res) => {
+  try {
+    const deleted = deleteCivitaiAnalyticsBrief(Number(req.params.briefId));
+    if (!deleted) {
+      res.status(404).json({ error: 'Saved brief not found' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (err) {
+    const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to delete saved brief') });
   }
 });
 

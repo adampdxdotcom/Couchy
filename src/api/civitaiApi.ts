@@ -24,6 +24,11 @@ import type {
   CivitaiAnalyticsDigestResponse,
   CivitaiDigestWindowDays,
 } from '../shared/civitaiAnalyticsDigestTypes.ts';
+import type {
+  CivitaiAnalyticsBriefGenerateRequest,
+  CivitaiAnalyticsBriefListResponse,
+  CivitaiAnalyticsBriefRecord,
+} from '../shared/civitaiAnalyticsBriefTypes.ts';
 import { requestJson } from './http.ts';
 
 /**
@@ -149,6 +154,32 @@ export const civitaiApi = {
       `/api/civitai/models/analytics/digest${suffix}`
     );
   },
+
+  listCivitaiAnalyticsBriefs: (limit = 15) =>
+    requestJson<CivitaiAnalyticsBriefListResponse>(
+      `/api/civitai/models/analytics/briefs?limit=${encodeURIComponent(String(limit))}`
+    ),
+
+  generateCivitaiAnalyticsBrief: (payload: CivitaiAnalyticsBriefGenerateRequest) =>
+    requestJson<{ brief: CivitaiAnalyticsBriefRecord }>('/api/civitai/models/analytics/brief', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  askCivitaiAnalyticsBriefFollowup: (briefId: number, question: string) =>
+    requestJson<{ brief: CivitaiAnalyticsBriefRecord }>(
+      `/api/civitai/models/analytics/briefs/${encodeURIComponent(String(briefId))}/followup`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ question }),
+      }
+    ),
+
+  deleteCivitaiAnalyticsBrief: (briefId: number) =>
+    requestJson<{ deleted: boolean }>(
+      `/api/civitai/models/analytics/briefs/${encodeURIComponent(String(briefId))}`,
+      { method: 'DELETE' }
+    ),
 
   // Civitai Articles
   listCivitaiArticles: () =>

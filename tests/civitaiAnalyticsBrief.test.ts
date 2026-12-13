@@ -1,0 +1,163 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
+
+let ctx: TempDbContext;
+let briefSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
+let promptSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsBriefPrompt.ts');
+
+before(async () => {
+  ctx = await initTempDb('couchy-analytics-brief-test');
+  briefSvc = await import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
+  promptSvc = await import('../src/server/services/civitai/civitaiAnalyticsBriefPrompt.ts');
+});
+
+after(() => {
+  ctx?.cleanup();
+});
+
+describe('Civitai Local LLM analytics briefs (Phase 2B)', () => {
+  it('parses fenced JSON and gracefully falls back on freeform prose', () => {
+    const fenced = [
+      'Here is your brief:',
+      '```json',
+      JSON.stringify({
+        headline: 'Donna Flux LoRA leads 30-day downloads',
+        summary: 'Downloads rose +200 with strong 20% collect stickiness.',
+        findings: [
+          {
+            title: 'High collect rate',
+            detail: 'Users bookmark Donna LoRA frequently.',
+            evidence: '20% collectRate across 250 downloads',
+            sentiment: 'positive',
+          },
+        ],
+        recommendations: [
+          {
+            title: 'Post more outdoor sets',
+            rationale: 'Outdoor-tagged posts averaged 50 reactions vs 25 for portraits.',
+            impact: 'high',
+          },
+        ],
+        caveats: ['Only 5 days of snapshot history so far.'],
+      }),
+      '```',
+    ].join('\n');
+
+    const parsed = promptSvc.parseBriefLlmOutput(fenced);
+    assert.equal(parsed.headline, 'Donna Flux LoRA leads 30-day downloads');
+    assert.equal(parsed.findings.length, 1);
+    assert.equal(parsed.findings[0].sentiment, 'positive');
+    assert.equal(parsed.recommendations.length, 1);
+    assert.equal(parsed.recommendations[0].impact, 'high');
+    assert.equal(parsed.rawFallbackText, undefined);
+
+    const prose = promptSvc.parseBriefLlmOutput('# Quick Takeaway\nOutdoor sets outperform studio shots by 2x.');
+    assert.equal(prose.headline, 'Quick Takeaway');
+    assert.ok(prose.rawFallbackText?.includes('Outdoor sets outperform'));
+    assert.equal(prose.caveats.length, 1);
+  });
+
+  it('rejects generation cleanly when Local LLM is offline', async () => {
+    await assert.rejects(
+      () =>
+        briefSvc.generateCivitaiAnalyticsBrief({
+          windowDays: 30,
+          deps: {
+            statusFn: async () => ({
+              online: false,
+              selectedModel: '',
+              baseUrl: 'http://127.0.0.1:1234',
+              error: 'Connection refused',
+            }),
+          },
+        }),
+      (err: any) => err?.name === 'CivitaiAnalyticsBriefError' && err?.status === 503
+    );
+  });
+
+  it('generates, persists, lists, answers scoped follow-ups, and deletes saved briefs', async () => {
+    const onlineStatus = async () => ({
+      online: true,
+      selectedModel: 'qwen3-14b-instruct',
+      baseUrl: 'http://127.0.0.1:1234',
+      error: null,
+    });
+
+    const created = await briefSvc.generateCivitaiAnalyticsBrief({
+      windowDays: 30,
+      focus: 'posts',
+      customQuestion: 'Which visual tags perform best?',
+      deps: {
+        statusFn: onlineStatus,
+        nowIso: '2026-12-13T12:00:00.000Z',
+        chatCompletionFn: async () => ({
+          modelUsed: 'qwen3-14b-instruct',
+          content: JSON.stringify({
+            headline: 'Multi-image outdoor sets drive peak engagement',
+            summary: 'Outdoor sets average 2x reactions compared to single studio shots.',
+            findings: [
+              {
+                title: 'Tag lift on outdoor',
+                detail: 'Posts tagged outdoor outperform baseline.',
+                evidence: 'avgReactions=50 across 2 posts',
+                sentiment: 'positive',
+              },
+            ],
+            recommendations: [
+              {
+                title: 'Ship 3-4 image outdoor stacks',
+                rationale: 'Matches top historical reaction velocity.',
+                impact: 'high',
+              },
+            ],
+            caveats: [],
+          }),
+        }),
+      },
+    });
+
+    assert.ok(created.id > 0);
+    assert.equal(created.focus, 'posts');
+    assert.equal(created.llmModel, 'qwen3-14b-instruct');
+    assert.equal(created.customQuestion, 'Which visual tags perform best?');
+    assert.equal(created.brief.findings.length, 1);
+
+    const listed = await briefSvc.listCivitaiAnalyticsBriefs({
+      limit: 10,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(listed.llm.online, true);
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].id, created.id);
+
+    // Ask a scoped follow-up question
+    const updated = await briefSvc.askCivitaiAnalyticsBriefFollowup({
+      briefId: created.id,
+      question: 'Should I post on civitai.com or civitai.red?',
+      deps: {
+        statusFn: onlineStatus,
+        nowIso: '2026-12-13T12:05:00.000Z',
+        chatCompletionFn: async (req) => {
+          assert.ok(String(req.messages[0].content).includes('Analytics Digest JSON'));
+          return {
+            modelUsed: 'qwen3-14b-instruct',
+            content: 'Your civitai.com posts averaged higher reactions in this digest.',
+          };
+        },
+      },
+    });
+
+    assert.equal(updated.followups.length, 1);
+    assert.equal(updated.followups[0].question, 'Should I post on civitai.com or civitai.red?');
+    assert.ok(updated.followups[0].answer.includes('civitai.com'));
+
+    // Delete brief and verify removal
+    assert.equal(briefSvc.deleteCivitaiAnalyticsBrief(created.id), true);
+    const afterDelete = await briefSvc.listCivitaiAnalyticsBriefs({
+      limit: 10,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(afterDelete.items.length, 0);
+  });
+});

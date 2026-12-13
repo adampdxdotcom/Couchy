@@ -1,0 +1,243 @@
+import type {
+  CivitaiAnalyticsBriefAction,
+  CivitaiAnalyticsBriefContent,
+  CivitaiAnalyticsBriefFinding,
+  CivitaiAnalyticsBriefFocus,
+  CivitaiAnalyticsBriefFollowup,
+} from '../../../shared/civitaiAnalyticsBriefTypes.ts';
+import type { CivitaiAnalyticsDigestResponse } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+
+const FOCUS_INSTRUCTIONS: Record<CivitaiAnalyticsBriefFocus, string> = {
+  overall:
+    'Provide a balanced creator performance brief covering model stickiness, post resonance, visual tag lift, and Buzz/reach momentum.',
+  models:
+    'Focus deeply on LoRA/model downloads, thumbs-up/collect stickiness ratios, on-site generation multiples, and per-version splits.',
+  posts:
+    'Focus deeply on top vs bottom showcase posts, WD-ViT visual tag lift, domain (.com vs .red) and single vs multi-image stack performance, and 48h photo-to-download lift.',
+  monetization:
+    'Focus deeply on 30-day unique generators, generation jobs, Buzz compensation per model/version, average job cost, and Creator Score trajectory.',
+};
+
+/**
+ * Strips URLs and caps array lengths so the JSON digest stays compact (~1.5k-3.5k tokens)
+ * even for smaller local LLMs with tight context windows.
+ */
+export function buildCompactDigestForLlm(digest: CivitaiAnalyticsDigestResponse): Record<string, unknown> {
+  return {
+    windowDays: digest.windowDays,
+    modelIdFilter: digest.modelIdFilter,
+    dataCoverage: digest.dataCoverage,
+    portfolio: digest.portfolio,
+    models: digest.models.slice(0, 15).map((m) => ({
+      id: m.civitaiModelId,
+      name: m.name,
+      character: m.characterName,
+      downloadsTotal: m.downloadsTotal,
+      downloadsDelta: m.downloadsDelta,
+      downloadsPerDay: m.downloadsPerDay,
+      thumbsUpRate: m.thumbsUpRate,
+      collectRate: m.collectRate,
+      genPerDownload: m.genPerDownload,
+      tippedBuzzTotal: m.tippedBuzzTotal,
+      buzzCompWindow: m.buzzCompWindow,
+      versions: m.versions.slice(0, 5),
+    })),
+    topPosts: digest.topPosts.slice(0, 8).map((p) => ({
+      postId: p.postId,
+      title: p.title,
+      domain: p.domain,
+      imageCount: p.imageCount,
+      postCreatedAt: p.postCreatedAt,
+      reactionCount: p.reactionCount,
+      commentCount: p.commentCount,
+      reactionDeltaWindow: p.reactionDeltaWindow,
+      viewsAll: p.viewsAll,
+      engagementRate: p.engagementRate,
+      tags: p.topVisualTags.slice(0, 6),
+    })),
+    bottomPosts: digest.bottomPosts.slice(0, 5).map((p) => ({
+      postId: p.postId,
+      title: p.title,
+      domain: p.domain,
+      imageCount: p.imageCount,
+      reactionCount: p.reactionCount,
+      tags: p.topVisualTags.slice(0, 5),
+    })),
+    tagCorrelations: digest.tagCorrelations.slice(0, 12),
+    postToDownloadLift: {
+      sampleCount: digest.postToDownloadLift.sampleCount,
+      avgLiftPercent: digest.postToDownloadLift.avgLiftPercent,
+      events: digest.postToDownloadLift.events.slice(0, 8),
+    },
+    formatBreakdown: digest.formatBreakdown,
+    recentComments: digest.recentComments.slice(0, 10),
+  };
+}
+
+/**
+ * Builds the grounded system + user prompt messages for a structured Local LLM performance brief.
+ */
+export function buildBriefPromptMessages(params: {
+  digest: CivitaiAnalyticsDigestResponse;
+  focus: CivitaiAnalyticsBriefFocus;
+  customQuestion: string | null;
+}): Array<{ role: string; content: string }> {
+  const systemPrompt = [
+    'You are an analytical Civitai creator performance strategist reviewing a deterministic local telemetry JSON digest.',
+    'STRICT GROUNDING RULES:',
+    '1. Cite ONLY exact numbers, model names, tags, and dates present in the provided JSON digest. Never invent metrics.',
+    '2. If a metric is null, 0, or `viewsActive` is false, do NOT fabricate it; mention missing data briefly in caveats if relevant.',
+    '3. Respect sample size: if `dataCoverage.historyDays < 7` or `sampleCount < 3`, flag low-sample caveats clearly instead of overstating trends.',
+    '4. Be concrete, concise, and practical — avoid generic marketing fluff.',
+    '',
+    'Respond with ONLY a valid JSON object matching this exact schema (no markdown fences or commentary outside JSON):',
+    '{',
+    '  "headline": "One punchy 8-16 word headline summarizing the most important takeaway",',
+    '  "summary": "2-3 sentence executive synthesis grounded in exact metrics from the digest",',
+    '  "findings": [',
+    '    { "title": "Short finding title", "detail": "1-2 sentences explaining why it matters", "evidence": "Exact numbers/models/tags from digest", "sentiment": "positive" | "neutral" | "warning" }',
+    '  ],',
+    '  "recommendations": [',
+    '    { "title": "Concrete next action", "rationale": "1-2 sentences tied directly to observed data", "impact": "high" | "medium" | "low" }',
+    '  ],',
+    '  "caveats": ["Short data-coverage or sample-size caveat if applicable"]',
+    '}',
+    'Provide 3-5 findings and 2-4 recommendations.',
+  ].join('\n');
+
+  const compactDigest = buildCompactDigestForLlm(params.digest);
+  const userLines = [
+    `Analysis lens: ${params.focus.toUpperCase()} — ${FOCUS_INSTRUCTIONS[params.focus]}`,
+    params.customQuestion ? `Creator's specific question to address: ${params.customQuestion}` : '',
+    '',
+    'Analytics Digest JSON:',
+    JSON.stringify(compactDigest),
+  ].filter(Boolean);
+
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userLines.join('\n') },
+  ];
+}
+
+/**
+ * Builds messages for a follow-up question scoped to a saved brief and its frozen digest.
+ */
+export function buildFollowupPromptMessages(params: {
+  compactDigestJson: string;
+  brief: CivitaiAnalyticsBriefContent;
+  priorFollowups: CivitaiAnalyticsBriefFollowup[];
+  question: string;
+}): Array<{ role: string; content: string }> {
+  const systemPrompt = [
+    'You are an analytical Civitai creator performance strategist answering a follow-up question about the telemetry digest below.',
+    'Cite ONLY exact numbers, models, tags, and posts present in the JSON digest. If the digest does not contain enough data to answer, say so clearly and explain what data is needed.',
+    'Respond in concise plain text (no HTML, 1-3 short paragraphs or simple dash bullets).',
+    '',
+    'Analytics Digest JSON:',
+    params.compactDigestJson,
+    '',
+    `Original Brief Headline: ${params.brief.headline}`,
+    `Original Brief Summary: ${params.brief.summary}`,
+  ].join('\n');
+
+  const messages: Array<{ role: string; content: string }> = [
+    { role: 'system', content: systemPrompt },
+  ];
+
+  // Include up to the last 4 Q&A turns to preserve continuity without blowing local context
+  for (const turn of params.priorFollowups.slice(-4)) {
+    messages.push({ role: 'user', content: turn.question });
+    messages.push({ role: 'assistant', content: turn.answer });
+  }
+  messages.push({ role: 'user', content: params.question });
+  return messages;
+}
+
+function normalizeSentiment(raw: unknown): 'positive' | 'neutral' | 'warning' {
+  const s = String(raw || '').toLowerCase().trim();
+  if (s === 'positive' || s === 'warning') return s;
+  return 'neutral';
+}
+
+function normalizeImpact(raw: unknown): 'high' | 'medium' | 'low' {
+  const s = String(raw || '').toLowerCase().trim();
+  if (s === 'high' || s === 'low') return s;
+  return 'medium';
+}
+
+/**
+ * Extracts and validates structured JSON from a Local LLM response, gracefully falling back
+ * to a clean summary card if a smaller model outputs plain text/markdown instead of strict JSON.
+ */
+export function parseBriefLlmOutput(rawContent: string): CivitaiAnalyticsBriefContent {
+  const trimmed = rawContent.trim();
+  const candidates: string[] = [trimmed];
+
+  // Try extracting fenced ```json ... ``` block or outermost { ... }
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) candidates.unshift(fenceMatch[1].trim());
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+
+      const headline = String(parsed.headline || '').trim();
+      const summary = String(parsed.summary || '').trim();
+      const findings: CivitaiAnalyticsBriefFinding[] = Array.isArray(parsed.findings)
+        ? parsed.findings
+            .map((f: any) => ({
+              title: String(f?.title || '').trim(),
+              detail: String(f?.detail || '').trim(),
+              evidence: f?.evidence ? String(f.evidence).trim() : null,
+              sentiment: normalizeSentiment(f?.sentiment),
+            }))
+            .filter((f) => Boolean(f.title && f.detail))
+            .slice(0, 6)
+        : [];
+      const recommendations: CivitaiAnalyticsBriefAction[] = Array.isArray(parsed.recommendations)
+        ? parsed.recommendations
+            .map((r: any) => ({
+              title: String(r?.title || '').trim(),
+              rationale: String(r?.rationale || '').trim(),
+              impact: normalizeImpact(r?.impact),
+            }))
+            .filter((r) => Boolean(r.title && r.rationale))
+            .slice(0, 5)
+        : [];
+      const caveats: string[] = Array.isArray(parsed.caveats)
+        ? parsed.caveats.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5)
+        : [];
+
+      if (headline || summary || findings.length > 0) {
+        return {
+          headline: headline || 'Performance Analysis Brief',
+          summary: summary || (findings[0]?.detail ?? ''),
+          findings,
+          recommendations,
+          caveats,
+        };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Graceful fallback when a smaller local model replies in plain prose
+  const cleanText = trimmed.replace(/^```[\w]*\n?|```$/g, '').trim();
+  const firstLine = cleanText.split(/\r?\n/).find((l) => l.trim().length > 0) || 'Performance Analysis Brief';
+  return {
+    headline: firstLine.replace(/^#+\s*/, '').slice(0, 120),
+    summary: cleanText.slice(0, 500),
+    findings: [],
+    recommendations: [],
+    caveats: ['Model returned freeform text instead of structured JSON; showing raw response below.'],
+    rawFallbackText: cleanText,
+  };
+}
