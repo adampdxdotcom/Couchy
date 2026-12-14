@@ -4,12 +4,11 @@ import {
   Bot,
   History,
   Loader2,
-  MessageSquare,
-  Send,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
+import { CivitaiBriefFollowupChat } from './CivitaiBriefFollowupChat.tsx';
 import type {
   CivitaiAnalyticsBriefFocus,
   CivitaiAnalyticsBriefLlmInfo,
@@ -57,6 +56,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
   const [focus, setFocus] = useState<CivitaiAnalyticsBriefFocus>('overall');
   const [customQuestion, setCustomQuestion] = useState('');
   const [followupInput, setFollowupInput] = useState('');
+  const [pendingFollowup, setPendingFollowup] = useState<{ briefId: number; question: string } | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isAskingFollowup, setIsAskingFollowup] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,16 +102,20 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
 
   const handleFollowup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeBrief || !followupInput.trim() || isAskingFollowup) return;
+    const trimmed = followupInput.trim();
+    if (!activeBrief || !trimmed || isAskingFollowup) return;
     setIsAskingFollowup(true);
+    setPendingFollowup({ briefId: activeBrief.id, question: trimmed });
+    setFollowupInput('');
     setError(null);
     try {
-      const res = await api.askCivitaiAnalyticsBriefFollowup(activeBrief.id, followupInput.trim());
+      const res = await api.askCivitaiAnalyticsBriefFollowup(activeBrief.id, trimmed);
       setBriefs((prev) => prev.map((b) => (b.id === res.brief.id ? res.brief : b)));
-      setFollowupInput('');
     } catch (err: any) {
+      setFollowupInput(trimmed);
       setError(err?.message || 'Follow-up question failed.');
     } finally {
+      setPendingFollowup(null);
       setIsAskingFollowup(false);
     }
   };
@@ -352,51 +356,19 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             </div>
           )}
 
-          {/* Scoped Follow-Up Q&A */}
-          <div className="border-t border-zinc-800/80 pt-3 space-y-2.5">
-            {activeBrief.followups.length > 0 && (
-              <div className="space-y-2">
-                {activeBrief.followups.map((turn) => (
-                  <div
-                    key={turn.id}
-                    className="rounded-lg border border-zinc-800/80 bg-zinc-950/55 p-2.5 space-y-1.5"
-                  >
-                    <div className="text-[11px] font-medium text-indigo-300 flex items-center gap-1.5">
-                      <MessageSquare className="w-3 h-3 shrink-0" />
-                      <span>{turn.question}</span>
-                    </div>
-                    <p className="text-xs text-zinc-300 whitespace-pre-wrap leading-relaxed">
-                      {turn.answer}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <form onSubmit={handleFollowup} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={followupInput}
-                onChange={(e) => setFollowupInput(e.target.value)}
-                disabled={isAskingFollowup || llm?.online === false}
-                maxLength={600}
-                placeholder="Ask a follow-up grounded in this brief's data..."
-                className="flex-1 rounded-lg bg-zinc-950/75 border border-zinc-800 focus:border-indigo-500 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={isAskingFollowup || !followupInput.trim() || llm?.online === false}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isAskingFollowup ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
-                <span>Ask</span>
-              </button>
-            </form>
-          </div>
+          {/* Scrollable Back-and-Forth Follow-Up Chat */}
+          <CivitaiBriefFollowupChat
+            briefId={activeBrief.id}
+            followups={activeBrief.followups}
+            pendingQuestion={
+              pendingFollowup?.briefId === activeBrief.id ? pendingFollowup.question : null
+            }
+            inputValue={followupInput}
+            isAsking={isAskingFollowup}
+            llmOffline={llm?.online === false}
+            onChangeInput={setFollowupInput}
+            onSubmit={handleFollowup}
+          />
         </div>
       )}
     </div>
