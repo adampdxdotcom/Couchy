@@ -26,6 +26,7 @@ import { CivitaiCalendarDayCell } from './CivitaiCalendarDayCell.tsx';
 import { CivitaiCalendarSidePanel } from './CivitaiCalendarSidePanel.tsx';
 import { formatDateTimeLabel } from './civitaiUploadHelpers.ts';
 import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
+import { CivitaiEditPostModal } from '../inspector/CivitaiEditPostModal.tsx';
 
 type ScheduleFilterMode = 'all' | 'model' | 'image';
 
@@ -66,6 +67,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dropTargetDayKey, setDropTargetDayKey] = useState<string | null>(null);
+  const [editingPostId, setEditingPostId] = useState<number | null>(null);
 
   // Jump to the target post's month, focus its day cell, and expand the inspector when navigated from Metadata Inspector
   useEffect(() => {
@@ -444,9 +446,22 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             onReschedule={handleReschedule}
             onPublishNow={handlePublishNow}
             onEditModel={onEditModel}
+            onEditPost={(postId) => setEditingPostId(postId)}
           />
         )}
       </div>
+
+      {editingPostId != null && (
+        <CivitaiEditPostModal
+          postId={editingPostId}
+          onClose={() => setEditingPostId(null)}
+          onSaved={() => {
+            invalidateCivitaiScheduleCache();
+            void onRefreshDrafts();
+          }}
+          onPushToast={onPushToast}
+        />
+      )}
     </section>
   );
 };

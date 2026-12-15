@@ -5,6 +5,9 @@ import type {
   VisualTagItem,
 } from '../shared/types.ts';
 import type {
+  CivitaiPostEditDetailsResponse,
+  CivitaiPostEditSaveRequest,
+  CivitaiPostEditSaveResponse,
   CivitaiPostPublishRequest,
   CivitaiPostPublishResponse,
   CivitaiShareBatchCheckResponse,
@@ -104,6 +107,20 @@ export const imagesApi = {
   publishOrScheduleCivitaiPost: (postId: number, payload: CivitaiPostPublishRequest) =>
     requestJson<CivitaiPostPublishResponse>(
       `/api/images/civitai-posts/${encodeURIComponent(String(postId))}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getCivitaiPostEditDetails: (postId: number) =>
+    requestJson<CivitaiPostEditDetailsResponse>(
+      `/api/images/civitai-posts/${encodeURIComponent(String(postId))}/edit`
+    ),
+
+  updateCivitaiPostEdit: (postId: number, payload: CivitaiPostEditSaveRequest) =>
+    requestJson<CivitaiPostEditSaveResponse>(
+      `/api/images/civitai-posts/${encodeURIComponent(String(postId))}/edit`,
       {
         method: 'POST',
         body: JSON.stringify(payload),

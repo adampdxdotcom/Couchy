@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Heart,
   MessageSquare,
+  Pencil,
   Pin,
   RefreshCw,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ interface InspectorCivitaiFeedbackSectionProps {
   onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigateToImage?: (imageId: number) => void;
   onOpenReleaseSchedule?: (target: { postId?: number | null; scheduledAt?: string | null }) => void;
+  onEditPost?: (postId: number) => void;
 }
 
 function formatCommentDate(raw: string | null): string {
@@ -74,6 +76,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   onPushToast,
   onNavigateToImage,
   onOpenReleaseSchedule,
+  onEditPost,
 }) => {
   // Comments start collapsed by default and reset whenever switching images
   const [isCommentsExpanded, setIsCommentsExpanded] = useState(false);
@@ -165,6 +168,18 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {!isUnpublished && primaryPostId != null && hasCivitaiKey && onEditPost && (
+            <button
+              type="button"
+              onClick={() => onEditPost(primaryPostId)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-indigo-500/50 text-[11px] text-zinc-300 hover:text-indigo-200 cursor-pointer transition-colors"
+              title="Edit post photos, order, title, tags, and description"
+            >
+              <Pencil className="w-3 h-3 text-indigo-400" />
+              <span>Edit</span>
+            </button>
+          )}
+
           {onRefresh && (
             <button
               type="button"
@@ -219,6 +234,9 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
                 status === 'scheduled' && onOpenReleaseSchedule
                   ? () => onOpenReleaseSchedule({ postId: primaryPostId, scheduledAt })
                   : undefined
+              }
+              onEditPost={
+                onEditPost && primaryPostId != null ? () => onEditPost(primaryPostId) : undefined
               }
             />
           )}

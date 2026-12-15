@@ -563,6 +563,64 @@ export interface CivitaiPostPublishResponse {
   draft: CivitaiDraftRecord | null;
 }
 
+export interface CivitaiPostEditTag {
+  id: number;
+  name: string;
+}
+
+export interface CivitaiPostEditImage {
+  id: number;
+  url: string;
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  index: number;
+  ingestion: string | null;
+  blockedFor: string | null;
+  localImageId: number | null;
+}
+
+export interface CivitaiPostEditDetailsResponse {
+  postId: number;
+  domain: CivitaiDomain;
+  status: CivitaiPostStatus;
+  title: string;
+  detail: string;
+  publishedAt: string | null;
+  modelVersionId: number | null;
+  editUrl: string;
+  viewUrl: string;
+  tags: CivitaiPostEditTag[];
+  images: CivitaiPostEditImage[];
+  maxImages: number;
+}
+
+export type CivitaiPostEditOrderEntry =
+  | { kind: 'remote'; remoteImageId: number }
+  | { kind: 'local'; localImageId: number };
+
+export interface CivitaiPostEditSaveRequest {
+  title?: string;
+  detail?: string;
+  addTags?: string[];
+  removeTagIds?: number[];
+  removeRemoteImageIds?: number[];
+  addLocalImageIds?: number[];
+  finalImageOrder?: CivitaiPostEditOrderEntry[];
+}
+
+export interface CivitaiPostEditSaveResponse {
+  ok: boolean;
+  post: CivitaiPostEditDetailsResponse;
+  addedCount: number;
+  removedCount: number;
+  reordered: boolean;
+  tagsAdded: number;
+  tagsRemoved: number;
+  jpegFallbackCount: number;
+  warnings: string[];
+}
+
 export interface CivitaiUserProfileBadge {
   id: number | string;
   name: string;

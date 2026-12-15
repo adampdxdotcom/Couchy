@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Pencil,
   Send,
   Share2,
   X,
@@ -29,6 +30,7 @@ interface CivitaiDraftModalProps {
   eligibility: CivitaiShareEligibilityResponse;
   onClose: () => void;
   onDraftCreated: (draft: CivitaiDraftRecord) => void;
+  onEditExistingPost?: (postId: number) => void;
   onPushToast?: (text: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -47,8 +49,13 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
   eligibility,
   onClose,
   onDraftCreated,
+  onEditExistingPost,
   onPushToast,
 }) => {
+  const existingUnpublishedPost =
+    eligibility.existingDrafts.find((d) => d.status === 'scheduled') ??
+    eligibility.existingDrafts.find((d) => d.status === 'draft') ??
+    null;
   const draftForm = useCivitaiDraftForm({
     image,
     eligibility,
@@ -113,6 +120,39 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 min-h-0">
+          {/* Smart callout when this image already belongs to a Scheduled or Draft post */}
+          {!createdResult && existingUnpublishedPost && onEditExistingPost && (
+            <div className="rounded-lg border border-violet-500/40 bg-violet-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="text-[11px] text-violet-100 leading-snug min-w-0">
+                <span className="font-medium">
+                  This image is already in{' '}
+                  {existingUnpublishedPost.status === 'scheduled' ? 'Scheduled' : 'Draft'} Post #
+                  {existingUnpublishedPost.civitaiPostId}
+                </span>
+                {existingUnpublishedPost.status === 'scheduled' &&
+                  existingUnpublishedPost.scheduledAt && (
+                    <span className="text-violet-300 font-mono tabular-nums">
+                      {' '}
+                      ({formatScheduledLabel(existingUnpublishedPost.scheduledAt)})
+                    </span>
+                  )}
+                <span className="text-zinc-400">
+                  {' '}
+                  — edit it to add/remove photos, reorder, or update tags instead of creating a new post.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => onEditExistingPost(existingUnpublishedPost.civitaiPostId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit Existing Post</span>
+              </button>
+            </div>
+          )}
+
           {/* Single vs Stack vs Custom Set Segmented Toggle */}
           {!createdResult && (
             <div className="space-y-1.5">

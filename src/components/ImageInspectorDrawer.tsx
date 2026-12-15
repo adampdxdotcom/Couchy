@@ -6,6 +6,7 @@ import { SeriesMiniGalleryModal } from './inspector/SeriesMiniGalleryModal.tsx';
 import { SplitCompareView } from './inspector/SplitCompareView.tsx';
 import { ComparePickerModal } from './inspector/ComparePickerModal.tsx';
 import { CivitaiDraftModal } from './inspector/CivitaiDraftModal.tsx';
+import { CivitaiEditPostModal } from './inspector/CivitaiEditPostModal.tsx';
 import { InspectorSingleViewer } from './inspector/InspectorSingleViewer.tsx';
 import { InspectorCivitaiFeedbackSection } from './inspector/InspectorCivitaiFeedbackSection.tsx';
 import { InspectorCharacterSection } from './inspector/InspectorCharacterSection.tsx';
@@ -202,6 +203,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
   });
 
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
+  const [editingCivitaiPostId, setEditingCivitaiPostId] = useState<number | null>(null);
 
   const isManageableUnpublishedPost = Boolean(
     (civitaiVisualState.status === 'draft' || civitaiVisualState.status === 'scheduled') &&
@@ -373,6 +375,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                       }
                     }}
                     onOpenReleaseSchedule={onOpenCivitaiSchedule}
+                    onEditPost={(postId) => setEditingCivitaiPostId(postId)}
                   />
                 )}
 
@@ -572,6 +575,23 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
           eligibility={civitaiShareStatus}
           onClose={() => setShowCivitaiDraftModal(false)}
           onDraftCreated={() => {
+            void refreshCivitaiShareStatus();
+            void onUpdated();
+          }}
+          onEditExistingPost={(postId) => {
+            setShowCivitaiDraftModal(false);
+            setEditingCivitaiPostId(postId);
+          }}
+          onPushToast={onPushToast}
+        />
+      )}
+
+      {editingCivitaiPostId != null && (
+        <CivitaiEditPostModal
+          postId={editingCivitaiPostId}
+          defaultCharacterId={civitaiShareStatus?.linkedCharacters[0]?.id ?? null}
+          onClose={() => setEditingCivitaiPostId(null)}
+          onSaved={() => {
             void refreshCivitaiShareStatus();
             void onUpdated();
           }}

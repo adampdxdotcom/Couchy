@@ -27,6 +27,12 @@ interface CivitaiCustomSetPickerProps {
   selectedItems: CivitaiCustomSetItem[];
   defaultCharacterId: number | null;
   disabled?: boolean;
+  /** Optional override for remaining capacity (defaults to 20). */
+  maxItems?: number;
+  /** Hide the built-in Selected Set tray when a parent component renders a unified photo list. */
+  hideSelectedTray?: boolean;
+  /** Local image IDs already attached to the remote post (shown as "In post" and non-selectable). */
+  alreadyIncludedIds?: number[];
   onToggleItem: (item: CivitaiCustomSetItem) => void;
   onAddItems: (items: CivitaiCustomSetItem[]) => void;
   onRemoveIds: (imageIds: number[]) => void;
@@ -85,6 +91,9 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
   selectedItems,
   defaultCharacterId,
   disabled = false,
+  maxItems = MAX_CUSTOM_IMAGES,
+  hideSelectedTray = false,
+  alreadyIncludedIds,
   onToggleItem,
   onAddItems,
   onRemoveIds,
@@ -92,6 +101,10 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
   onClearAll,
 }) => {
   const [viewMode, setViewMode] = useState<'browse' | 'selected'>('browse');
+  const alreadyIncludedSet = useMemo(
+    () => new Set(alreadyIncludedIds || []),
+    [alreadyIncludedIds]
+  );
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
   const [characterFilterId, setCharacterFilterId] = useState<number | 'all'>(
     defaultCharacterId ?? 'all'
@@ -249,23 +262,26 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
     }
   };
 
-  const atLimit = selectedItems.length >= MAX_CUSTOM_IMAGES;
+  const effectiveMax = Math.max(0, maxItems);
+  const atLimit = selectedItems.length >= effectiveMax;
 
   return (
-    <div className="space-y-3 pb-4 border-b border-zinc-800/80">
+    <div className={hideSelectedTray ? 'space-y-2.5' : 'space-y-3 pb-4 border-b border-zinc-800/80'}>
       {/* Persistent Selected Set Tray (or Dedicated Selected-Only Review Grid) */}
-      <CivitaiCustomSetSelectedTray
-        items={selectedItems}
-        maxItems={MAX_CUSTOM_IMAGES}
-        viewMode={viewMode}
-        disabled={disabled}
-        onChangeViewMode={setViewMode}
-        onMoveItem={onMoveItem}
-        onRemoveItem={(id) => onRemoveIds([id])}
-        onClearAll={onClearAll}
-      />
+      {!hideSelectedTray && (
+        <CivitaiCustomSetSelectedTray
+          items={selectedItems}
+          maxItems={effectiveMax}
+          viewMode={viewMode}
+          disabled={disabled}
+          onChangeViewMode={setViewMode}
+          onMoveItem={onMoveItem}
+          onRemoveItem={(id) => onRemoveIds([id])}
+          onClearAll={onClearAll}
+        />
+      )}
 
-      {viewMode === 'browse' && (
+      {(hideSelectedTray || viewMode === 'browse') && (
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 space-y-2.5">
           {activeStack ? (
             /* Inline Stack Drill-Down View */
@@ -292,9 +308,9 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
                           disabled={disabled || atLimit}
                           onClick={() =>
                             onAddItems(
-                              activeStack.data!.eligibleItems.map((s) =>
-                                stackItemToCustomItem(s, activeStack.seriesId)
-                              )
+                              activeStack.data!.eligibleItems
+                                .filter((s) => !alreadyIncludedSet.has(s.imageId))
+                                .map((s) => stackItemToCustomItem(s, activeStack.seriesId))
                             )
                           }
                           className="text-indigo-400 hover:text-indigo-300 font-medium cursor-pointer disabled:opacity-40"
@@ -337,7 +353,8 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
                     {activeStack.data?.eligibleItems.map((step) => {
                       const selIdx = selectedIndexById.get(step.imageId);
                       const isPicked = selIdx !== undefined;
-                      const blockedByLimit = !isPicked && atLimit;
+                      const isAlreadyInPost = alreadyIncludedSet.has(step.imageId);
+                      const blockedByLimit = !isPicked && (atLimit || isAlreadyInPost);
                       return (
                         <button
                           key={step.imageId}
@@ -346,7 +363,11 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
                           onClick={() =>
                             onToggleItem(stackItemToCustomItem(step, activeStack.seriesId))
                           }
-                          title={`${step.filename} (${step.width}×${step.height})`}
+                          title={
+                            isAlreadyInPost
+                              ? `${step.filename} is already in this Civitai post`
+                              : `${step.filename} (${step.width}×${step.height})`
+                          }
                           className={`relative rounded-lg overflow-hidden border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
                             isPicked
                               ? 'border-indigo-500 ring-1 ring-indigo-500/40 bg-zinc-900'
@@ -464,11 +485,19 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
 
                       const isStandaloneIneligible = !isStack && batchCheck && !batchCheck.eligible;
                       const isCheckingStandalone = !isStack && !batchCheck;
-                      const blockedByLimit = !isStack && !isPicked && atLimit;
+                      const isAlreadyInPost = !isStack && alreadyIncludedSet.has(card.id);
+                      const blockedByLimit = !isStack && !isPicked && (atLimit || isAlreadyInPost);
                       const sharedBadge = !isStack
-                        ? getSharedStatusBadge(
-                            batchCheck?.existingPostStatus ?? card.civitaiShareSummary?.status ?? null
-                          )
+                        ? isAlreadyInPost
+                          ? {
+                              label: 'In Post',
+                              cls: 'bg-indigo-950/95 text-indigo-200 border-indigo-500/50',
+                            }
+                          : getSharedStatusBadge(
+                              batchCheck?.existingPostStatus ??
+                                card.civitaiShareSummary?.status ??
+                                null
+                            )
                         : null;
 
                       return (
@@ -484,13 +513,15 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
                           onClick={() => {
                             if (isStack) {
                               void handleOpenStack(card);
-                            } else if (batchCheck?.eligible) {
+                            } else if (batchCheck?.eligible && !isAlreadyInPost) {
                               onToggleItem({ ...batchCheck, seriesId: card.seriesId ?? null });
                             }
                           }}
                           title={
                             isStack
                               ? `Open stack (${card.seriesCount} images) to choose frames`
+                              : isAlreadyInPost
+                              ? `${card.filename} is already in this Civitai post`
                               : isStandaloneIneligible
                               ? `Not eligible: ${batchCheck.reason || 'ineligible'}`
                               : `${card.filename} (${card.width}×${card.height})`

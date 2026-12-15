@@ -44,6 +44,7 @@ interface CivitaiCalendarSidePanelProps {
   onReschedule: (entry: ScheduledReleaseEntry, nextIso: string) => Promise<void>;
   onPublishNow: (entry: ScheduledReleaseEntry) => Promise<void>;
   onEditModel?: (modelId: number, versionId?: number | null) => void;
+  onEditPost?: (postId: number) => void;
 }
 
 function formatDayKeyHeading(dayKey: string): string {
@@ -77,6 +78,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   onReschedule,
   onPublishNow,
   onEditModel,
+  onEditPost,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [scheduleValue, setScheduleValue] = useState<string>(getDefaultScheduleLocalValue);
@@ -336,6 +338,17 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
 
       {/* Quick external / edit links */}
       <div className="flex flex-wrap items-center gap-1.5">
+        {isImage && selectedEntry.civitaiPostId && onEditPost && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onEditPost(selectedEntry.civitaiPostId!)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>Edit Post</span>
+          </button>
+        )}
         {!isImage && selectedEntry.modelId && onEditModel && (
           <button
             type="button"

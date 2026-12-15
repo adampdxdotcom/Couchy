@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, CalendarDays, FileEdit, Loader2, Send } from 'lucide-react';
+import { CalendarClock, CalendarDays, FileEdit, Loader2, Pencil, Send } from 'lucide-react';
 import type { CivitaiPostPublishMode } from '../../shared/apiTypes.ts';
 import { CivitaiScheduleCalendarPicker } from '../civitai/CivitaiScheduleCalendarPicker.tsx';
 import {
@@ -179,11 +179,12 @@ interface CivitaiExistingPostPublishBarProps {
   onPublishNow: () => Promise<void> | void;
   onSchedule: (scheduledAtIso: string) => Promise<void> | void;
   onOpenSchedule?: () => void;
+  onEditPost?: () => void;
 }
 
 /**
- * Compact inline Publish Now / Schedule (or Reschedule) control bar for existing Civitai Draft
- * or Scheduled posts — reused in the Inspector panel and the Share modal's publish-failure fallback.
+ * Compact inline Publish Now / Schedule (or Reschedule) / Edit Post control bar for existing Civitai
+ * Draft or Scheduled posts — reused in the Inspector panel and the Share modal's publish-failure fallback.
  */
 export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishBarProps> = ({
   status,
@@ -194,6 +195,7 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
   onPublishNow,
   onSchedule,
   onOpenSchedule,
+  onEditPost,
 }) => {
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
   const [localInput, setLocalInput] = useState(() => isoToLocalScheduleInput(scheduledAt));
@@ -254,6 +256,19 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
           <CalendarClock className="w-3 h-3" />
           <span>{status === 'scheduled' ? 'Reschedule' : 'Schedule'}</span>
         </button>
+
+        {onEditPost && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onEditPost}
+            title="Edit post photos, order, title, tags, and description"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 hover:text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>Edit Post</span>
+          </button>
+        )}
 
         {status === 'scheduled' && onOpenSchedule && (
           <button

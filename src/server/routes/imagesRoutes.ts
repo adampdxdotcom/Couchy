@@ -41,7 +41,13 @@ import {
   CivitaiPostPublishValidationError,
   publishOrScheduleCivitaiPost,
 } from '../services/civitai/civitaiPostPublishService.ts';
+import {
+  CivitaiPostEditValidationError,
+  getCivitaiPostEditDetails,
+  updateCivitaiPostEdit,
+} from '../services/civitai/civitaiPostEditService.ts';
 import type {
+  CivitaiPostEditSaveRequest,
   CivitaiPostPublishRequest,
   CivitaiShareDraftRequest,
 } from '../../shared/apiTypes.ts';
@@ -668,4 +674,50 @@ imagesRouter.post('/civitai-posts/:postId/publish', async (req, res) => {
     res.status(502).json({ error: err?.message || 'Failed to update Civitai post publish schedule' });
   }
 });
+
+/**
+ * GET /api/images/civitai-posts/:postId/edit
+ * Loads live editable title, description, tags, and ordered images for an existing Civitai post.
+ */
+imagesRouter.get('/civitai-posts/:postId/edit', async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    if (!Number.isInteger(postId) || postId <= 0) {
+      res.status(400).json({ error: 'Invalid Civitai post ID' });
+      return;
+    }
+    const details = await getCivitaiPostEditDetails(postId);
+    res.json(details);
+  } catch (err: any) {
+    if (err instanceof CivitaiPostEditValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: err?.message || 'Failed to load Civitai post details' });
+  }
+});
+
+/**
+ * POST /api/images/civitai-posts/:postId/edit
+ * Updates an existing Civitai post's title, description, tags, and photos (append, remove, reorder).
+ */
+imagesRouter.post('/civitai-posts/:postId/edit', async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    if (!Number.isInteger(postId) || postId <= 0) {
+      res.status(400).json({ error: 'Invalid Civitai post ID' });
+      return;
+    }
+    const body = (req.body || {}) as CivitaiPostEditSaveRequest;
+    const result = await updateCivitaiPostEdit(postId, body);
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof CivitaiPostEditValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: err?.message || 'Failed to save Civitai post edits' });
+  }
+});
+
 
