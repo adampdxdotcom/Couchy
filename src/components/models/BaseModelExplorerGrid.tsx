@@ -2,6 +2,7 @@ import React from 'react';
 import { Cpu, ExternalLink, Eye, EyeOff } from 'lucide-react';
 import { formatBytes, getModelAvailabilityInfo } from '../../shared/utils.ts';
 import type { ModelInventoryItem, ModelType } from '../../shared/types.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 export const BASE_MODEL_TYPES = new Set<ModelType>(['diffusion', 'checkpoint']);
 
@@ -61,12 +62,15 @@ export const BaseModelExplorerGrid: React.FC<BaseModelExplorerListProps> = ({
   onUpdateModelConfig,
   onToggleVisibility,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
       {models.map((m) => {
         const coverUrl = m.previewImages?.[0]?.url || null;
         const hasThumb = Boolean(coverUrl && !brokenThumbs[coverUrl]);
         const isBase = isBaseModelType(m.modelType);
+        const resolvedCivitaiUrl = m.civitaiUrl ? resolveUrl(m.civitaiUrl) : null;
         const isHighlighted =
           Boolean(highlightedFilename) &&
           m.filename.toLowerCase() === highlightedFilename!.toLowerCase();
@@ -148,14 +152,14 @@ export const BaseModelExplorerGrid: React.FC<BaseModelExplorerListProps> = ({
                   >
                     {m.baseModel || formatModelTypeLabel(m.modelType)}
                   </span>
-                  {m.civitaiUrl && (
+                  {resolvedCivitaiUrl && (
                     <a
-                      href={m.civitaiUrl}
+                      href={resolvedCivitaiUrl}
                       target="_blank"
                       rel="noreferrer"
                       onClick={(e) => e.stopPropagation()}
                       title={
-                        m.civitaiUrl.includes('civitai.red')
+                        resolvedCivitaiUrl.includes('civitai.red')
                           ? 'Open on Civitai.red'
                           : 'Open on Civitai.com'
                       }

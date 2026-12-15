@@ -6,6 +6,7 @@ import {
   validateLocalScheduleInput,
 } from './CivitaiPostScheduleControls.tsx';
 import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -55,6 +56,7 @@ export function useCivitaiDraftForm({
   onDraftCreated,
   onPushToast,
 }: UseCivitaiDraftFormParams) {
+  const { activeDomain } = useCivitaiRedDomain();
   const stack = eligibility.stack ?? null;
   const initialScope: CivitaiShareScope =
     !eligibility.eligible && stack?.eligible ? 'stack' : 'single';
@@ -214,10 +216,8 @@ export function useCivitaiDraftForm({
       ? stack.recommendedModelVersionId
       : eligibility.recommendedModelVersionId) ?? ''
   );
-  const [targetDomain, setTargetDomain] = useState<CivitaiDomain>(
-    (initialScope === 'stack' && stack ? stack.recommendedDomain : eligibility.recommendedDomain) ||
-      'civitai.com'
-  );
+  // Default to the global .com/.red switch; manual dropdown edits override per submission
+  const [targetDomain, setTargetDomain] = useState<CivitaiDomain>(activeDomain);
 
   const [publishMode, setPublishMode] = useState<CivitaiPostPublishMode>('draft');
   const [scheduledAtLocal, setScheduledAtLocal] = useState<string>(() =>
@@ -250,12 +250,13 @@ export function useCivitaiDraftForm({
     if (!hasEditedDetail) setDetail(nextPrefills.prefilledDescription);
     if (!hasEditedTags) setTags(nextPrefills.prefilledTags);
     if (!hasEditedModel) setModelVersionId(nextPrefills.recommendedModelVersionId ?? '');
-    if (!hasEditedDomain) setTargetDomain(nextPrefills.recommendedDomain || 'civitai.com');
+    if (!hasEditedDomain) setTargetDomain(activeDomain);
   }, [
     shareScope,
     stackDerived,
     customDerived,
     eligibility,
+    activeDomain,
     hasEditedTitle,
     hasEditedDetail,
     hasEditedTags,
@@ -292,12 +293,6 @@ export function useCivitaiDraftForm({
   const handleChangeModelVersion = (nextVal: number | '') => {
     setHasEditedModel(true);
     setModelVersionId(nextVal);
-    if (nextVal !== '') {
-      const picked = activeCandidates.find((c) => c.modelVersionId === nextVal);
-      if (picked?.domain === 'civitai.red') {
-        setTargetDomain('civitai.red');
-      }
-    }
   };
 
   const handleChangeDomain = (nextDomain: CivitaiDomain) => {

@@ -16,6 +16,7 @@ import { formatBytes, getModelAvailabilityInfo } from '../../shared/utils.ts';
 import type { ImageRecord, ModelInventoryItem } from '../../shared/types.ts';
 import { formatModelTypeLabel, isBaseModelType } from './BaseModelExplorerGrid.tsx';
 import { InlineEditableTitle } from '../shared/InlineEditableTitle.tsx';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 interface BaseModelDetailViewProps {
   model: ModelInventoryItem;
@@ -61,9 +62,11 @@ export const BaseModelDetailView: React.FC<BaseModelDetailViewProps> = ({
   isSyncingModels = false,
   onOpenImage,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const isBase = isBaseModelType(model.modelType);
   const avail = getModelAvailabilityInfo(model);
+  const resolvedCivitaiUrl = model.civitaiUrl ? resolveUrl(model.civitaiUrl) : null;
 
   const scopedFilter = useMemo(
     () => ({
@@ -112,16 +115,16 @@ export const BaseModelDetailView: React.FC<BaseModelDetailViewProps> = ({
             />
             <span>{isFetchingCivitai ? 'Fetching Details...' : 'Fetch Details'}</span>
           </button>
-          {model.civitaiUrl && (
+          {resolvedCivitaiUrl && (
             <a
-              href={model.civitaiUrl}
+              href={resolvedCivitaiUrl}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-indigo-300 hover:text-indigo-200 rounded-lg transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>
-                {model.civitaiUrl.includes('civitai.red') ? 'View on Civitai.red' : 'View on Civitai'}
+                {resolvedCivitaiUrl.includes('civitai.red') ? 'View on Civitai.red' : 'View on Civitai'}
               </span>
             </a>
           )}
@@ -423,9 +426,9 @@ export const BaseModelDetailView: React.FC<BaseModelDetailViewProps> = ({
             {model.civitaiFetchedAt && (
               <span>Synced {new Date(model.civitaiFetchedAt + 'Z').toLocaleDateString()}</span>
             )}
-            {model.civitaiUrl && (
+            {resolvedCivitaiUrl && (
               <a
-                href={model.civitaiUrl}
+                href={resolvedCivitaiUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 font-sans"

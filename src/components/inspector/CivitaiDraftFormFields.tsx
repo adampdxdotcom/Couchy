@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, ExternalLink, Plus, X } from 'lucide-react';
 import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -56,6 +57,8 @@ export const CivitaiDraftFormFields: React.FC<CivitaiDraftFormFieldsProps> = ({
   onRemoveTag,
   onRetryJpegFallback,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <>
       <div className="space-y-3">
@@ -206,7 +209,7 @@ export const CivitaiDraftFormFields: React.FC<CivitaiDraftFormFieldsProps> = ({
           </div>
           <div className="space-y-1">
             {existingDrafts.slice(0, 3).map((d) => {
-              const targetUrl = d.publishedUrl || d.draftUrl;
+              const targetUrl = resolveUrl(d.publishedUrl || d.draftUrl);
               const domainLabel = targetUrl.includes('civitai.red') ? 'civitai.red' : 'civitai.com';
               const isPub = d.status === 'published';
               const isScheduled = d.status === 'scheduled';

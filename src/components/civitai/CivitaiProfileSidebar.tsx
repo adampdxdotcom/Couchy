@@ -500,7 +500,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                   return (
                     <a
                       key={rank.leaderboardId}
-                      href={rank.url}
+                      href={resolveUrl(rank.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       title={tooltipParts.join(' · ')}
@@ -533,7 +533,7 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                 {profile.links.map((link) => (
                   <a
                     key={link.url}
-                    href={link.url}
+                    href={resolveUrl(link.url)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center justify-between gap-2 py-0.5 text-[11px] text-zinc-300 hover:text-indigo-300 transition-colors"

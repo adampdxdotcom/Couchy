@@ -3,6 +3,7 @@ import { ExternalLink, Eye, EyeOff, Layers } from 'lucide-react';
 import { getLoraCoverInfo, type LoraExplorerListProps } from './LoraExplorerGrid.tsx';
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { getModelAvailabilityInfo } from '../../shared/utils.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 /**
  * Tabular LoRA Explorer view with inline @mention toggles, @nickname editing, and visibility controls.
@@ -15,6 +16,8 @@ export const LoraExplorerTable: React.FC<LoraExplorerListProps> = ({
   onUpdateMentionConfig,
   onToggleVisibility,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-x-auto">
       <table className="w-full text-left text-xs">
@@ -41,6 +44,7 @@ export const LoraExplorerTable: React.FC<LoraExplorerListProps> = ({
         <tbody className="divide-y divide-zinc-800/70">
           {loras.map((l) => {
             const { url: coverUrl, crop: coverCrop } = getLoraCoverInfo(l);
+            const resolvedCivitaiUrl = l.civitaiUrl ? resolveUrl(l.civitaiUrl) : null;
             return (
               <tr
                 key={l.filename}
@@ -96,15 +100,15 @@ export const LoraExplorerTable: React.FC<LoraExplorerListProps> = ({
                         <span className="font-medium text-zinc-100 hover:text-indigo-300 transition-colors truncate">
                           {l.name}
                         </span>
-                        {l.civitaiUrl && (
+                        {resolvedCivitaiUrl && (
                           <a
-                            href={l.civitaiUrl}
+                            href={resolvedCivitaiUrl}
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             className="text-zinc-500 hover:text-indigo-300"
                             title={
-                              l.civitaiUrl.includes('civitai.red')
+                              resolvedCivitaiUrl.includes('civitai.red')
                                 ? 'Open on Civitai.red'
                                 : 'Open on Civitai.com'
                             }

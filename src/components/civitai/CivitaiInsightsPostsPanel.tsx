@@ -6,6 +6,7 @@ import type {
   CivitaiDigestPostSummary,
   CivitaiDigestTagCorrelation,
 } from '../../shared/civitaiAnalyticsDigestTypes.ts';
+import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiInsightsPostsPanelProps {
   topPosts: CivitaiDigestPostSummary[];
@@ -31,6 +32,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
   postToDownloadLift,
   formatBreakdown,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const maxDayAvg = Math.max(1, ...formatBreakdown.byDayOfWeek.map((d) => d.avgReactionsPerImage));
 
   return (
@@ -68,7 +70,7 @@ export const CivitaiInsightsPostsPanel: React.FC<CivitaiInsightsPostsPanelProps>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <a
-                      href={p.publishedUrl}
+                      href={resolveUrl(p.publishedUrl)}
                       target="_blank"
                       rel="noreferrer"
                       className="text-xs font-medium text-zinc-200 hover:text-indigo-300 truncate inline-flex items-center gap-1"

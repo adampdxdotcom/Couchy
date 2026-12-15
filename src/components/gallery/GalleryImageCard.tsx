@@ -24,6 +24,7 @@ import { formatImageAspectRatio } from '../../shared/utils.ts';
 import type { GalleryViewLayout } from '../GalleryFilterBar.tsx';
 import { PendingGhostOverlay } from './PendingGhostOverlay.tsx';
 import { GalleryModelLoraPills } from './GalleryModelLoraPills.tsx';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 export interface GalleryImageCardProps {
   img: ImageRecord;
@@ -71,6 +72,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
     onQuickReject,
     onCancelGhost,
   }) => {
+    const { resolveUrl } = useCivitaiRedDomain();
     const confirmedChars = img.characters.filter((c) => c.status === 'confirmed');
     const suggestedChars = img.characters.filter((c) => c.status === 'suggested');
     const shareSummary = img.civitaiShareSummary ?? null;
@@ -99,7 +101,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
           'inline-flex items-center gap-1 text-[11px] text-violet-400 hover:text-violet-300 transition-colors';
         return shareSummary.primaryUrl ? (
           <a
-            href={shareSummary.primaryUrl}
+            href={resolveUrl(shareSummary.primaryUrl)}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
@@ -142,7 +144,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
       );
       return shareSummary.primaryUrl ? (
         <a
-          href={shareSummary.primaryUrl}
+          href={resolveUrl(shareSummary.primaryUrl)}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}

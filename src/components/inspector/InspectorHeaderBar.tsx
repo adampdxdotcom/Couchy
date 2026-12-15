@@ -18,6 +18,7 @@ import type { CivitaiShareEligibilityResponse } from '../../shared/apiTypes.ts';
 import type { ImageRecord } from '../../shared/types.ts';
 import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
 import type { InspectorCivitaiVisualState } from './useInspectorCivitaiShare.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 interface InspectorHeaderBarProps {
   activeImage: ImageRecord;
@@ -133,6 +134,7 @@ export const InspectorHeaderBar: React.FC<InspectorHeaderBarProps> = ({
   onToggleShortcutsHelp,
   onClose,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const shareDisabled = isLoadingShareStatus || !canOpenShareModal;
 
   return (
@@ -267,7 +269,7 @@ export const InspectorHeaderBar: React.FC<InspectorHeaderBarProps> = ({
         {/* Civitai Published / Scheduled / Draft External Link Badge */}
         {civitaiVisualState.hasShare && civitaiVisualState.primaryUrl && (
           <a
-            href={civitaiVisualState.primaryUrl}
+            href={resolveUrl(civitaiVisualState.primaryUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className={`${

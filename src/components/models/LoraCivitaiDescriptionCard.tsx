@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { LoraExplorerItem } from '../../shared/types.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 interface LoraCivitaiDescriptionCardProps {
   lora: LoraExplorerItem;
@@ -49,6 +50,7 @@ export const LoraCivitaiDescriptionCard: React.FC<LoraCivitaiDescriptionCardProp
   onRefreshStats,
   onOpenLinkModal,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [commentsExpanded, setCommentsExpanded] = useState(false);
 
   const isCivitaiLinked = Boolean(lora.civitaiUrl || lora.civitaiId || lora.civitaiVersionId);
@@ -109,7 +111,7 @@ export const LoraCivitaiDescriptionCard: React.FC<LoraCivitaiDescriptionCardProp
           )}
           {lora.civitaiUrl && (
             <a
-              href={lora.civitaiUrl}
+              href={resolveUrl(lora.civitaiUrl)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 font-sans"

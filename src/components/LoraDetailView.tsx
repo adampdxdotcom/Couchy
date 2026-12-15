@@ -19,6 +19,7 @@ import {
   LoraMentionSettingsCard,
   type LoraMentionConfigPatch,
 } from './models/LoraMentionSettingsCard.tsx';
+import { useCivitaiRedDomain } from './civitai/civitaiDomainPref.ts';
 
 interface LoraDetailViewProps {
   lora: LoraExplorerItem;
@@ -77,8 +78,10 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
   onOpenImage,
   onPushToast,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
+  const resolvedCivitaiUrl = lora.civitaiUrl ? resolveUrl(lora.civitaiUrl) : null;
 
   const scopedFilter = useMemo(
     () => ({
@@ -127,16 +130,16 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
               <span>{isFetchingCivitai ? 'Fetching Details...' : 'Fetch Details'}</span>
             </button>
           )}
-          {lora.civitaiUrl && (
+          {resolvedCivitaiUrl && (
             <a
-              href={lora.civitaiUrl}
+              href={resolvedCivitaiUrl}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-indigo-300 hover:text-indigo-200 rounded-lg transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>
-                {lora.civitaiUrl.includes('civitai.red') ? 'View on Civitai.red' : 'View on Civitai'}
+                {resolvedCivitaiUrl.includes('civitai.red') ? 'View on Civitai.red' : 'View on Civitai'}
               </span>
             </a>
           )}

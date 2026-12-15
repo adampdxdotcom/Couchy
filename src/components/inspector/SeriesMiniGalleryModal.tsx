@@ -16,6 +16,7 @@ import type {
 } from '../../shared/types.ts';
 import { normalizeHttpUrl } from '../../shared/utils.ts';
 import { GhostCancelButton } from '../gallery/GhostCancelButton.tsx';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 interface SeriesMiniGalleryModalProps {
   items: ImageSeriesItem[];
@@ -46,6 +47,7 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
   onOpenConversationForStep,
   onCancelGhost,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [busyId, setBusyId] = useState<number | null>(null);
   const posterIndex = items.findIndex((it) => it.isFavorite);
   const isMultiShot = seriesKind === 'multi_shot';
@@ -103,7 +105,10 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
               const isLatest = idx === items.length - 1;
               const isBusy = busyId === item.imageId;
               const isInspo = Boolean(item.isUploadedReference);
-              const inspoSourceUrl = isInspo ? normalizeHttpUrl(item.inspirationSourceUrl) : null;
+              const rawInspoSourceUrl = isInspo
+                ? normalizeHttpUrl(item.inspirationSourceUrl)
+                : null;
+              const inspoSourceUrl = rawInspoSourceUrl ? resolveUrl(rawInspoSourceUrl) : null;
 
               return (
                 <div

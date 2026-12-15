@@ -16,6 +16,7 @@ import {
   formatScheduledLabel,
 } from './CivitaiPostScheduleControls.tsx';
 import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiCommentRecord,
   CivitaiPostStatus,
@@ -78,6 +79,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   onOpenReleaseSchedule,
   onEditPost,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   // Comments start collapsed by default and reset whenever switching images
   const [isCommentsExpanded, setIsCommentsExpanded] = useState(false);
   const [isUpdatingPublish, setIsUpdatingPublish] = useState(false);
@@ -134,7 +136,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <a
-            href={primaryUrl}
+            href={resolveUrl(primaryUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium shrink-0 transition-colors ${
@@ -377,7 +379,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
                     )}
 
                     <a
-                      href={comment.civitaiUrl}
+                      href={resolveUrl(comment.civitaiUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200 shrink-0"
@@ -398,7 +400,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
                   : 'Configure CIVITAI_API_KEY to fetch comment text locally.'}
               </span>
               <a
-                href={primaryUrl}
+                href={resolveUrl(primaryUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 shrink-0"

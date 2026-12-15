@@ -3,6 +3,7 @@ import { ExternalLink, Eye, EyeOff, Layers } from 'lucide-react';
 import type { LoraExplorerItem, PortraitCrop } from '../../shared/types.ts';
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { getModelAvailabilityInfo } from '../../shared/utils.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 export interface LoraExplorerListProps {
   loras: LoraExplorerItem[];
@@ -58,11 +59,14 @@ export const LoraExplorerGrid: React.FC<LoraExplorerListProps> = ({
   onUpdateMentionConfig,
   onToggleVisibility,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
       {loras.map((l) => {
         const { url: coverUrl, crop: coverCrop } = getLoraCoverInfo(l);
         const hasThumb = Boolean(coverUrl && !brokenThumbs[coverUrl]);
+        const resolvedCivitaiUrl = l.civitaiUrl ? resolveUrl(l.civitaiUrl) : null;
 
         return (
           <div
@@ -135,14 +139,14 @@ export const LoraExplorerGrid: React.FC<LoraExplorerListProps> = ({
                       {l.baseModel}
                     </span>
                   )}
-                  {l.civitaiUrl && (
+                  {resolvedCivitaiUrl && (
                     <a
-                      href={l.civitaiUrl}
+                      href={resolvedCivitaiUrl}
                       target="_blank"
                       rel="noreferrer"
                       onClick={(e) => e.stopPropagation()}
                       title={
-                        l.civitaiUrl.includes('civitai.red')
+                        resolvedCivitaiUrl.includes('civitai.red')
                           ? 'Open on Civitai.red'
                           : 'Open on Civitai.com'
                       }

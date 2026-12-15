@@ -19,6 +19,7 @@ import {
   formatScheduledLabel,
 } from './CivitaiPostScheduleControls.tsx';
 import { useCivitaiDraftForm } from './useCivitaiDraftForm.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiDraftRecord,
   CivitaiShareEligibilityResponse,
@@ -52,6 +53,7 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
   onEditExistingPost,
   onPushToast,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const existingUnpublishedPost =
     eligibility.existingDrafts.find((d) => d.status === 'scheduled') ??
     eligibility.existingDrafts.find((d) => d.status === 'draft') ??
@@ -292,12 +294,16 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
               const isPublished = !createdResult.publishFailed && createdResult.publishMode === 'publish';
               const isScheduled = !createdResult.publishFailed && createdResult.publishMode === 'schedule';
               const isWarning = Boolean(createdResult.publishFailed);
-              const altDomain =
-                createdResult.domain === 'civitai.red' ? 'civitai.com' : 'civitai.red';
-              const primaryHref =
+              const rawPrimaryHref =
                 isPublished && createdResult.publishedUrl
                   ? createdResult.publishedUrl
                   : createdResult.draftUrl;
+              const primaryHref = resolveUrl(rawPrimaryHref);
+              const editDraftHref = resolveUrl(createdResult.draftUrl);
+              const resolvedDomain = primaryHref.includes('civitai.red')
+                ? 'civitai.red'
+                : 'civitai.com';
+              const altDomain = resolvedDomain === 'civitai.red' ? 'civitai.com' : 'civitai.red';
               const altHref = isPublished
                 ? `https://${altDomain}/posts/${createdResult.postId}`
                 : `https://${altDomain}/posts/${createdResult.postId}/edit`;
@@ -384,14 +390,14 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                     >
                       <span>
                         {isPublished
-                          ? `View Published Post (${createdResult.domain})`
-                          : `Open Post Editor (${createdResult.domain})`}
+                          ? `View Published Post (${resolvedDomain})`
+                          : `Open Post Editor (${resolvedDomain})`}
                       </span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                     {isPublished && (
                       <a
-                        href={createdResult.draftUrl}
+                        href={editDraftHref}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"

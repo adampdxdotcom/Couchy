@@ -11,6 +11,7 @@ import { CharacterLoraDownloadOptions } from './CharacterLoraDownloadOptions.tsx
 import { LoraMentionDownloadOptions } from './LoraMentionDownloadOptions.tsx';
 import { DownloaderCardActions } from './DownloaderCardActions.tsx';
 import { getDefaultSubfolderForItem, type ActivePreviewDownloadEntry } from './downloaderUtils.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CharacterDownloadAutomation,
   ExternalModelSearchResult,
@@ -93,6 +94,7 @@ export const DownloaderPreviewCard: React.FC<DownloaderPreviewCardProps> = ({
   onDirectLoraDownload,
   onOpenDownloadModal,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [activeThumbIdx, setActiveThumbIdx] = useState(0);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
@@ -127,6 +129,8 @@ export const DownloaderPreviewCard: React.FC<DownloaderPreviewCardProps> = ({
       : `/${targetFolder}`;
   const displayFilename = activeEntry?.targetFilename || item.filename;
   const isCivitaiRed = Boolean(item.civitaiUrl?.includes('civitai.red'));
+  const resolvedCivitaiUrl = item.civitaiUrl ? resolveUrl(item.civitaiUrl) : null;
+  const isResolvedCivitaiRed = Boolean(resolvedCivitaiUrl?.includes('civitai.red'));
   const providerLabel =
     item.provider === 'civitai'
       ? isCivitaiRed
@@ -340,20 +344,20 @@ export const DownloaderPreviewCard: React.FC<DownloaderPreviewCardProps> = ({
                   <span>Batch</span>
                 </label>
               )}
-              {item.civitaiUrl && (
+              {resolvedCivitaiUrl && (
                 <a
-                  href={item.civitaiUrl}
+                  href={resolvedCivitaiUrl}
                   target="_blank"
                   rel="noreferrer"
                   title={
-                    isCivitaiRed
-                      ? 'Open original Civitai.red page'
-                      : 'Open original Civitai.com page'
+                    isResolvedCivitaiRed
+                      ? 'Open on Civitai.red'
+                      : 'Open on Civitai.com'
                   }
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-zinc-950 hover:bg-zinc-800 border border-zinc-700/80 text-xs text-zinc-200 hover:text-white transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>{isCivitaiRed ? 'Civitai.red' : 'Civitai'}</span>
+                  <span>{isResolvedCivitaiRed ? 'Civitai.red' : 'Civitai'}</span>
                 </a>
               )}
               {!isDownloadingNow && (

@@ -6,6 +6,7 @@ import {
   isBaseModelType,
   type BaseModelExplorerListProps,
 } from './BaseModelExplorerGrid.tsx';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 /**
  * Tabular Base Models view with inline @mention toggles, @nickname editing,
@@ -20,6 +21,8 @@ export const BaseModelExplorerTable: React.FC<BaseModelExplorerListProps> = ({
   onUpdateModelConfig,
   onToggleVisibility,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
+
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-x-auto">
       <table className="w-full text-left text-xs">
@@ -46,6 +49,7 @@ export const BaseModelExplorerTable: React.FC<BaseModelExplorerListProps> = ({
             const coverUrl = m.previewImages?.[0]?.url || null;
             const hasThumb = Boolean(coverUrl && !brokenThumbs[coverUrl]);
             const isBase = isBaseModelType(m.modelType);
+            const resolvedCivitaiUrl = m.civitaiUrl ? resolveUrl(m.civitaiUrl) : null;
             const isHighlighted =
               Boolean(highlightedFilename) &&
               m.filename.toLowerCase() === highlightedFilename!.toLowerCase();
@@ -109,15 +113,15 @@ export const BaseModelExplorerTable: React.FC<BaseModelExplorerListProps> = ({
                         <span className="font-medium text-zinc-100 hover:text-emerald-300 transition-colors truncate">
                           {m.name}
                         </span>
-                        {m.civitaiUrl && (
+                        {resolvedCivitaiUrl && (
                           <a
-                            href={m.civitaiUrl}
+                            href={resolvedCivitaiUrl}
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             className="text-zinc-500 hover:text-indigo-300"
                             title={
-                              m.civitaiUrl.includes('civitai.red')
+                              resolvedCivitaiUrl.includes('civitai.red')
                                 ? 'Open on Civitai.red'
                                 : 'Open on Civitai.com'
                             }

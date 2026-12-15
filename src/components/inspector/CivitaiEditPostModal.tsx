@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
 import {
   CivitaiEditPostImagesSection,
@@ -43,6 +44,7 @@ export const CivitaiEditPostModal: React.FC<CivitaiEditPostModalProps> = ({
   onSaved,
   onPushToast,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [post, setPost] = useState<CivitaiPostEditDetailsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -319,7 +321,7 @@ export const CivitaiEditPostModal: React.FC<CivitaiEditPostModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             {post && (
               <a
-                href={post.editUrl}
+                href={resolveUrl(post.editUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-[11px] text-zinc-300 hover:text-zinc-100 whitespace-nowrap"
@@ -354,7 +356,7 @@ export const CivitaiEditPostModal: React.FC<CivitaiEditPostModalProps> = ({
                 <span>{loadError || 'Unable to load Civitai post.'}</span>
               </div>
               <a
-                href={`https://civitai.com/posts/${postId}/edit`}
+                href={resolveUrl(`https://civitai.com/posts/${postId}/edit`)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 text-[11px]"

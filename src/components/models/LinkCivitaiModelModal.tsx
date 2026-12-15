@@ -14,6 +14,7 @@ import {
 import { api } from '../../api/client.ts';
 import type { CivitaiMyUploadModelItem } from '../../shared/apiTypes.ts';
 import type { LoraExplorerItem } from '../../shared/types.ts';
+import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
 interface LinkCivitaiModelModalProps {
   lora: LoraExplorerItem;
@@ -37,6 +38,7 @@ export const LinkCivitaiModelModal: React.FC<LinkCivitaiModelModalProps> = ({
   onClose,
   onLink,
 }) => {
+  const { resolveUrl } = useCivitaiRedDomain();
   const [activeTab, setActiveTab] = useState<'paste' | 'uploads'>('paste');
   const [inputValue, setInputValue] = useState(
     lora.civitaiVersionId || lora.civitaiUrl || ''
@@ -329,7 +331,7 @@ export const LinkCivitaiModelModal: React.FC<LinkCivitaiModelModalProps> = ({
                         </div>
 
                         <a
-                          href={item.civitaiUrl}
+                          href={resolveUrl(item.civitaiUrl)}
                           target="_blank"
                           rel="noreferrer"
                           className="text-[11px] text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 shrink-0"
