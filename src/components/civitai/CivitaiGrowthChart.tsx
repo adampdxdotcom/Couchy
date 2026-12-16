@@ -2,102 +2,86 @@ import React, { useMemo, useState } from 'react';
 import { Flag, Loader2, Trophy } from 'lucide-react';
 import type {
   CivitaiCreatorGrowthResponse,
-  CivitaiGrowthBucket,
   CivitaiGrowthMetricKey,
   CivitaiGrowthModelReleaseMarker,
   CivitaiPerformancePeriod,
 } from '../../shared/civitaiPerformanceTypes.ts';
+import {
+  GROWTH_METRIC_META,
+  OVERLAY_MODEL_COLORS,
+  PERIODS,
+  buildContiguousSegments,
+  computeGrowthChartScales,
+  formatCompact,
+  getCreatorCountValue,
+  type CountMetricKey,
+  type ValueMode,
+} from './civitaiGrowthChartUtils.ts';
+import { CivitaiGrowthChartTooltip } from './CivitaiGrowthChartTooltip.tsx';
 
-export const OVERLAY_MODEL_COLORS = [
-  { stroke: '#fb7185', dotClass: 'bg-rose-400', chipClass: 'border-rose-500/40 bg-rose-500/10 text-rose-200' },
-  { stroke: '#22d3ee', dotClass: 'bg-cyan-400', chipClass: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200' },
-  { stroke: '#a3e635', dotClass: 'bg-lime-400', chipClass: 'border-lime-500/40 bg-lime-500/10 text-lime-200' },
-] as const;
+export { GROWTH_METRIC_META, OVERLAY_MODEL_COLORS };
 
-type CountMetricKey = Exclude<CivitaiGrowthMetricKey, 'leaderboard'>;
-type ValueMode = 'delta' | 'total';
+interface SvgSeriesLinesProps {
+  points: Array<{ x: number; y: number | null }>;
+  color: string;
+  strokeWidth: string;
+  strokeDasharray?: string;
+  dotRadius: number;
+  hoverDotRadius: number;
+  dotStrokeWidth?: string;
+  alwaysShowDots?: boolean;
+  totalBuckets: number;
+  hoveredIdx: number | null;
+}
 
-const PERIODS: Array<{ value: CivitaiPerformancePeriod; label: string }> = [
-  { value: 'day', label: 'D' },
-  { value: 'week', label: 'W' },
-  { value: 'month', label: 'M' },
-  { value: 'year', label: 'Y' },
-];
-
-export const GROWTH_METRIC_META: Record<
-  CivitaiGrowthMetricKey,
-  { label: string; color: string; dotClass: string; activeBgClass: string }
-> = {
-  leaderboard: {
-    label: 'Leaderboard',
-    color: '#fbbf24',
-    dotClass: 'bg-amber-400',
-    activeBgClass: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
-  },
-  followers: {
-    label: 'Followers',
-    color: '#34d399',
-    dotClass: 'bg-emerald-400',
-    activeBgClass: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200',
-  },
-  downloads: {
-    label: 'Downloads',
-    color: '#818cf8',
-    dotClass: 'bg-indigo-400',
-    activeBgClass: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-200',
-  },
-  generations: {
-    label: 'Generations',
-    color: '#c084fc',
-    dotClass: 'bg-purple-400',
-    activeBgClass: 'border-purple-500/40 bg-purple-500/10 text-purple-200',
-  },
-  totalModels: {
-    label: 'Total Models',
-    color: '#38bdf8',
-    dotClass: 'bg-sky-400',
-    activeBgClass: 'border-sky-500/40 bg-sky-500/10 text-sky-200',
-  },
+/** Renders gap-aware SVG polyline segments and interactive dots for a single chart series. */
+const SvgSeriesLines: React.FC<SvgSeriesLinesProps> = ({
+  points,
+  color,
+  strokeWidth,
+  strokeDasharray,
+  dotRadius,
+  hoverDotRadius,
+  dotStrokeWidth = '1.2',
+  alwaysShowDots = false,
+  totalBuckets,
+  hoveredIdx,
+}) => {
+  const segments = buildContiguousSegments(points);
+  return (
+    <g>
+      {segments.map((seg, sIdx) =>
+        seg.length > 1 ? (
+          <polyline
+            key={sIdx}
+            fill="none"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeDasharray={strokeDasharray}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
+          />
+        ) : null
+      )}
+      {points.map(
+        (p, i) =>
+          p.y !== null &&
+          (alwaysShowDots || totalBuckets <= 24 || hoveredIdx === i) && (
+            <circle
+              key={i}
+              cx={p.x}
+              cy={p.y}
+              r={hoveredIdx === i ? hoverDotRadius : dotRadius}
+              fill={color}
+              stroke="#18181b"
+              strokeWidth={dotStrokeWidth}
+            />
+          )
+      )}
+    </g>
+  );
 };
-
-function formatCompact(val: number): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
-
-function getCreatorCountValue(
-  bucket: CivitaiGrowthBucket,
-  key: CountMetricKey,
-  mode: ValueMode
-): number | null {
-  if (key === 'followers') return mode === 'delta' ? bucket.followersDelta : bucket.followersTotal;
-  if (key === 'downloads') return mode === 'delta' ? bucket.downloadsDelta : bucket.downloadsTotal;
-  if (key === 'generations') return mode === 'delta' ? bucket.generationsDelta : bucket.generationsTotal;
-  return mode === 'delta' ? bucket.totalModelsDelta : bucket.totalModelsTotal;
-}
-
-/** Splits numeric point arrays into contiguous polyline segments so null gaps render cleanly. */
-function buildContiguousSegments(
-  points: Array<{ x: number; y: number | null }>
-): Array<Array<{ x: number; y: number }>> {
-  const segments: Array<Array<{ x: number; y: number }>> = [];
-  let current: Array<{ x: number; y: number }> = [];
-  for (const pt of points) {
-    if (pt.y === null) {
-      if (current.length > 0) {
-        segments.push(current);
-        current = [];
-      }
-    } else {
-      current.push({ x: pt.x, y: pt.y });
-    }
-  }
-  if (current.length > 0) segments.push(current);
-  return segments;
-}
 
 interface CivitaiGrowthChartProps {
   data: CivitaiCreatorGrowthResponse | null;
@@ -137,16 +121,16 @@ export const CivitaiGrowthChart: React.FC<CivitaiGrowthChartProps> = ({
 
   const buckets = data?.buckets ?? [];
   const activeMode: ValueMode = modeOverride ?? (buckets.length > 1 ? 'delta' : 'total');
-  const activeCountKeys = (['followers', 'downloads', 'generations', 'totalModels'] as CountMetricKey[]).filter(
-    (k) => visibleMetrics[k]
+  const activeCountKeys = useMemo(
+    () =>
+      (['followers', 'downloads', 'generations', 'totalModels'] as CountMetricKey[]).filter(
+        (k) => visibleMetrics[k]
+      ),
+    [visibleMetrics]
   );
   const showLeaderboard = Boolean(visibleMetrics.leaderboard && data?.leaderboards.length);
   const modelOverlays = data?.modelOverlays ?? [];
 
-  const totalCountLines = activeCountKeys.length + modelOverlays.length;
-  const useNormalizedCountScale = totalCountLines > 1;
-
-  // Map release markers by bucketKey for fast rendering & hover tooltips
   const markersByBucketKey = useMemo(() => {
     const map = new Map<string, CivitaiGrowthModelReleaseMarker[]>();
     for (const marker of data?.releaseMarkers ?? []) {
@@ -157,112 +141,35 @@ export const CivitaiGrowthChart: React.FC<CivitaiGrowthChartProps> = ({
     return map;
   }, [data?.releaseMarkers]);
 
-  // SVG geometry
-  const width = 760;
-  const height = 256;
-  const padLeft = 50;
-  const padRight = showLeaderboard ? 46 : 18;
-  const padTop = 26;
-  const padBottom = 28;
-  const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
+  const scales = useMemo(
+    () =>
+      computeGrowthChartScales({
+        buckets,
+        activeCountKeys,
+        modelOverlays,
+        activeMode,
+        showLeaderboard,
+      }),
+    [buckets, activeCountKeys, modelOverlays, activeMode, showLeaderboard]
+  );
 
-  const getX = (idx: number): number => {
-    if (buckets.length <= 1) return padLeft + plotW / 2;
-    return padLeft + (idx / (buckets.length - 1)) * plotW;
-  };
-
-  // Compute per-series min/max bounds for count metrics & model download overlays
-  const countSeriesBounds = useMemo(() => {
-    const bounds = new Map<string, { min: number; max: number }>();
-    const computeRange = (vals: Array<number | null>) => {
-      const nums = vals.filter((v): v is number => v !== null && Number.isFinite(v));
-      if (nums.length === 0) return { min: 0, max: 1 };
-      let min = Math.min(...nums);
-      let max = Math.max(...nums);
-      if (min > 0 && activeMode === 'delta') min = 0;
-      if (min === max) {
-        min = Math.min(0, min);
-        max = max === 0 ? 1 : max * 1.15;
-      }
-      return { min, max };
-    };
-
-    for (const key of activeCountKeys) {
-      bounds.set(
-        key,
-        computeRange(buckets.map((b) => getCreatorCountValue(b, key, activeMode)))
-      );
-    }
-    for (const ov of modelOverlays) {
-      bounds.set(
-        `model:${ov.civitaiId}`,
-        computeRange(
-          ov.points.map((p) => (activeMode === 'delta' ? p.downloadsDelta : p.downloadsTotal))
-        )
-      );
-    }
-    return bounds;
-  }, [activeCountKeys, activeMode, buckets, modelOverlays]);
-
-  const toCountY = (seriesId: string, val: number | null): number | null => {
-    if (val === null || !Number.isFinite(val)) return null;
-    const b = countSeriesBounds.get(seriesId) ?? { min: 0, max: 1 };
-    const span = Math.max(1e-6, b.max - b.min);
-    const ratio = (val - b.min) / span;
-    return padTop + plotH - ratio * plotH;
-  };
-
-  // Compute inverted leaderboard rank bounds (#1 / best at top, larger rank numbers lower)
-  const leaderboardBounds = useMemo(() => {
-    const positions = buckets
-      .map((b) => b.leaderboardPosition)
-      .filter((v): v is number => v !== null && v > 0);
-    if (positions.length === 0) return { minRank: 1, maxRank: 100 };
-    const minPos = Math.min(...positions);
-    const maxPos = Math.max(...positions);
-    if (minPos === maxPos) {
-      const best = Math.max(1, minPos - 5);
-      const worst = minPos + 5;
-      return { minRank: best, maxRank: worst };
-    }
-    const pad = Math.max(1, Math.round((maxPos - minPos) * 0.12));
-    return { minRank: Math.max(1, minPos - pad), maxRank: maxPos + pad };
-  }, [buckets]);
-
-  const toRankY = (pos: number | null): number | null => {
-    if (pos === null || pos <= 0) return null;
-    const span = Math.max(1, leaderboardBounds.maxRank - leaderboardBounds.minRank);
-    // Inverted: smaller rank (closer to #1) maps closer to padTop
-    const ratio = (pos - leaderboardBounds.minRank) / span;
-    return padTop + ratio * plotH;
-  };
-
-  const singleCountSeriesId =
-    !useNormalizedCountScale && totalCountLines === 1
-      ? activeCountKeys[0] ?? `model:${modelOverlays[0]?.civitaiId}`
-      : null;
-
-  const leftTicks = useMemo(() => {
-    if (!singleCountSeriesId) return [0, 0.25, 0.5, 0.75, 1];
-    const b = countSeriesBounds.get(singleCountSeriesId) ?? { min: 0, max: 1 };
-    return [0, 0.25, 0.5, 0.75, 1].map((r) => b.min + r * (b.max - b.min));
-  }, [countSeriesBounds, singleCountSeriesId]);
-
-  const rightRankTicks = useMemo(() => {
-    const { minRank, maxRank } = leaderboardBounds;
-    return [0, 0.5, 1].map((r) => Math.round(minRank + r * (maxRank - minRank)));
-  }, [leaderboardBounds]);
-
-  const xLabelIndices = useMemo(() => {
-    if (buckets.length === 0) return [];
-    if (buckets.length <= 7) return buckets.map((_, i) => i);
-    const step = Math.ceil((buckets.length - 1) / 6);
-    const idxs: number[] = [];
-    for (let i = 0; i < buckets.length; i += step) idxs.push(i);
-    if (idxs[idxs.length - 1] !== buckets.length - 1) idxs.push(buckets.length - 1);
-    return idxs;
-  }, [buckets]);
+  const {
+    width,
+    height,
+    padLeft,
+    padRight,
+    padTop,
+    plotW,
+    plotH,
+    useNormalizedCountScale,
+    singleCountSeriesId,
+    leftTicks,
+    rightRankTicks,
+    xLabelIndices,
+    getX,
+    toCountY,
+    toRankY,
+  } = scales;
 
   const hoveredBucket = hoveredIdx !== null ? buckets[hoveredIdx] ?? null : null;
   const hoveredMarkers = hoveredBucket
@@ -453,23 +360,19 @@ export const CivitaiGrowthChart: React.FC<CivitaiGrowthChartProps> = ({
 
             {/* Right Inverted Leaderboard Rank Axis */}
             {showLeaderboard &&
-              [0, 0.5, 1].map((ratio, idx) => {
-                const y = padTop + ratio * plotH;
-                const rank = rightRankTicks[idx];
-                return (
-                  <text
-                    key={ratio}
-                    x={width - padRight + 8}
-                    y={y + 3}
-                    textAnchor="start"
-                    fill="#fbbf24"
-                    fontSize="10"
-                    opacity="0.85"
-                  >
-                    #{rank}
-                  </text>
-                );
-              })}
+              [0, 0.5, 1].map((ratio, idx) => (
+                <text
+                  key={ratio}
+                  x={width - padRight + 8}
+                  y={padTop + ratio * plotH + 3}
+                  textAnchor="start"
+                  fill="#fbbf24"
+                  fontSize="10"
+                  opacity="0.85"
+                >
+                  #{rightRankTicks[idx]}
+                </text>
+              ))}
 
             {/* Model Release Drop Vertical Markers */}
             {showReleaseMarkers &&
@@ -523,134 +426,64 @@ export const CivitaiGrowthChart: React.FC<CivitaiGrowthChartProps> = ({
               })}
 
             {/* Creator Count Metric Lines */}
-            {activeCountKeys.map((key) => {
-              const color = GROWTH_METRIC_META[key].color;
-              const pts = buckets.map((b, i) => ({
-                x: getX(i),
-                y: toCountY(key, getCreatorCountValue(b, key, activeMode)),
-              }));
-              const segments = buildContiguousSegments(pts);
-              return (
-                <g key={key}>
-                  {segments.map((seg, sIdx) =>
-                    seg.length > 1 ? (
-                      <polyline
-                        key={sIdx}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth="2.2"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
-                      />
-                    ) : null
-                  )}
-                  {pts.map(
-                    (p, i) =>
-                      p.y !== null &&
-                      (buckets.length <= 24 || hoveredIdx === i) && (
-                        <circle
-                          key={i}
-                          cx={p.x}
-                          cy={p.y}
-                          r={hoveredIdx === i ? 4.5 : 2.5}
-                          fill={color}
-                          stroke="#18181b"
-                          strokeWidth="1.2"
-                        />
-                      )
-                  )}
-                </g>
-              );
-            })}
+            {activeCountKeys.map((key) => (
+              <SvgSeriesLines
+                key={key}
+                points={buckets.map((b, i) => ({
+                  x: getX(i),
+                  y: toCountY(key, getCreatorCountValue(b, key, activeMode)),
+                }))}
+                color={GROWTH_METRIC_META[key].color}
+                strokeWidth="2.2"
+                dotRadius={2.5}
+                hoverDotRadius={4.5}
+                totalBuckets={buckets.length}
+                hoveredIdx={hoveredIdx}
+              />
+            ))}
 
             {/* Up to 3 Overlaid Model Download Curves (dashed) */}
             {modelOverlays.map((ov, ovIdx) => {
               const palette = OVERLAY_MODEL_COLORS[ovIdx % OVERLAY_MODEL_COLORS.length];
               const seriesId = `model:${ov.civitaiId}`;
-              const pts = ov.points.map((pt, i) => ({
-                x: getX(i),
-                y: toCountY(
-                  seriesId,
-                  activeMode === 'delta' ? pt.downloadsDelta : pt.downloadsTotal
-                ),
-              }));
-              const segments = buildContiguousSegments(pts);
               return (
-                <g key={ov.civitaiId}>
-                  {segments.map((seg, sIdx) =>
-                    seg.length > 1 ? (
-                      <polyline
-                        key={sIdx}
-                        fill="none"
-                        stroke={palette.stroke}
-                        strokeWidth="2"
-                        strokeDasharray="6 3"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
-                      />
-                    ) : null
-                  )}
-                  {pts.map(
-                    (p, i) =>
-                      p.y !== null &&
-                      (buckets.length <= 24 || hoveredIdx === i) && (
-                        <circle
-                          key={i}
-                          cx={p.x}
-                          cy={p.y}
-                          r={hoveredIdx === i ? 4 : 2.2}
-                          fill={palette.stroke}
-                          stroke="#18181b"
-                          strokeWidth="1.2"
-                        />
-                      )
-                  )}
-                </g>
+                <SvgSeriesLines
+                  key={ov.civitaiId}
+                  points={ov.points.map((pt, i) => ({
+                    x: getX(i),
+                    y: toCountY(
+                      seriesId,
+                      activeMode === 'delta' ? pt.downloadsDelta : pt.downloadsTotal
+                    ),
+                  }))}
+                  color={palette.stroke}
+                  strokeWidth="2"
+                  strokeDasharray="6 3"
+                  dotRadius={2.2}
+                  hoverDotRadius={4}
+                  totalBuckets={buckets.length}
+                  hoveredIdx={hoveredIdx}
+                />
               );
             })}
 
             {/* Inverted Leaderboard Rank Line (gaps stay broken on unranked buckets) */}
-            {showLeaderboard && (() => {
-              const color = GROWTH_METRIC_META.leaderboard.color;
-              const pts = buckets.map((b, i) => ({
-                x: getX(i),
-                y: toRankY(b.leaderboardPosition),
-              }));
-              const segments = buildContiguousSegments(pts);
-              return (
-                <g>
-                  {segments.map((seg, sIdx) =>
-                    seg.length > 1 ? (
-                      <polyline
-                        key={sIdx}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth="2.4"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
-                      />
-                    ) : null
-                  )}
-                  {pts.map(
-                    (p, i) =>
-                      p.y !== null && (
-                        <circle
-                          key={i}
-                          cx={p.x}
-                          cy={p.y}
-                          r={hoveredIdx === i ? 5 : 3}
-                          fill={color}
-                          stroke="#18181b"
-                          strokeWidth="1.5"
-                        />
-                      )
-                  )}
-                </g>
-              );
-            })()}
+            {showLeaderboard && (
+              <SvgSeriesLines
+                points={buckets.map((b, i) => ({
+                  x: getX(i),
+                  y: toRankY(b.leaderboardPosition),
+                }))}
+                color={GROWTH_METRIC_META.leaderboard.color}
+                strokeWidth="2.4"
+                dotRadius={3}
+                hoverDotRadius={5}
+                dotStrokeWidth="1.5"
+                alwaysShowDots
+                totalBuckets={buckets.length}
+                hoveredIdx={hoveredIdx}
+              />
+            )}
 
             {/* Hover vertical guide line */}
             {hoveredIdx !== null && (
@@ -703,113 +536,18 @@ export const CivitaiGrowthChart: React.FC<CivitaiGrowthChartProps> = ({
             })}
           </svg>
 
-          {/* Floating Hover Tooltip */}
           {hoveredBucket && hoveredIdx !== null && (
-            <div
-              className="pointer-events-none absolute top-2 z-20 rounded-lg bg-zinc-950/95 border border-zinc-700/90 px-3 py-2 shadow-2xl text-[11px] min-w-[205px] max-w-[280px]"
-              style={{
-                left: hoveredIdx > buckets.length / 2 ? '12px' : undefined,
-                right: hoveredIdx <= buckets.length / 2 ? '12px' : undefined,
-              }}
-            >
-              <div className="font-semibold text-zinc-100 mb-1.5 border-b border-zinc-800 pb-1">
-                {hoveredBucket.label}
-              </div>
-
-              <div className="space-y-1">
-                {showLeaderboard && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center gap-1.5 text-amber-300">
-                      <span className="w-2 h-2 rounded-full bg-amber-400" />
-                      Rank
-                    </span>
-                    <span className="font-mono font-semibold text-zinc-100">
-                      {hoveredBucket.leaderboardPosition !== null
-                        ? `#${hoveredBucket.leaderboardPosition}`
-                        : 'Unranked'}
-                      {hoveredBucket.leaderboardDelta !== null && hoveredBucket.leaderboardDelta !== 0 && (
-                        <span
-                          className={`ml-1 text-[10px] ${
-                            hoveredBucket.leaderboardDelta > 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          ({hoveredBucket.leaderboardDelta > 0 ? '▲' : '▼'}
-                          {Math.abs(hoveredBucket.leaderboardDelta)})
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                )}
-
-                {activeCountKeys.map((key) => {
-                  const meta = GROWTH_METRIC_META[key];
-                  const val = getCreatorCountValue(hoveredBucket, key, activeMode);
-                  const totalVal = getCreatorCountValue(hoveredBucket, key, 'total');
-                  return (
-                    <div key={key} className="flex items-center justify-between gap-3">
-                      <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                        <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
-                        {meta.label}
-                      </span>
-                      <span className="font-mono font-semibold text-zinc-100">
-                        {val === null
-                          ? '—'
-                          : activeMode === 'delta'
-                            ? `${val >= 0 ? '+' : ''}${val.toLocaleString()}`
-                            : val.toLocaleString()}
-                        {activeMode === 'delta' && totalVal !== null && (
-                          <span className="text-[10px] text-zinc-500 ml-1">
-                            ({formatCompact(totalVal)})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-
-                {modelOverlays.length > 0 && (
-                  <div className="pt-1 mt-1 border-t border-zinc-800/80 space-y-1">
-                    {modelOverlays.map((ov, ovIdx) => {
-                      const palette = OVERLAY_MODEL_COLORS[ovIdx % OVERLAY_MODEL_COLORS.length];
-                      const pt = ov.points[hoveredIdx];
-                      const val =
-                        pt && (activeMode === 'delta' ? pt.downloadsDelta : pt.downloadsTotal);
-                      return (
-                        <div key={ov.civitaiId} className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-zinc-300 truncate">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${palette.dotClass}`} />
-                            <span className="truncate">{ov.name}</span>
-                          </span>
-                          <span className="font-mono font-semibold text-zinc-100 shrink-0">
-                            {val === null || val === undefined
-                              ? '—'
-                              : activeMode === 'delta'
-                                ? `+${val.toLocaleString()} dl`
-                                : `${val.toLocaleString()} dl`}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {showReleaseMarkers && hoveredMarkers.length > 0 && (
-                  <div className="pt-1 mt-1 border-t border-amber-500/30 space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-                      Model Drop{hoveredMarkers.length > 1 ? 's' : ''}
-                    </div>
-                    {hoveredMarkers.map((drop) => (
-                      <div key={drop.civitaiId} className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-200 truncate">{drop.name}</span>
-                        <span className="text-[10px] text-zinc-400 shrink-0">
-                          {formatCompact(drop.downloadCount)} dl
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            <CivitaiGrowthChartTooltip
+              hoveredBucket={hoveredBucket}
+              hoveredIdx={hoveredIdx}
+              totalBuckets={buckets.length}
+              activeMode={activeMode}
+              showLeaderboard={showLeaderboard}
+              activeCountKeys={activeCountKeys}
+              modelOverlays={modelOverlays}
+              showReleaseMarkers={showReleaseMarkers}
+              hoveredMarkers={hoveredMarkers}
+            />
           )}
         </div>
       )}

@@ -1,0 +1,255 @@
+import { db } from '../db.ts';
+import { appConfig } from '../config.ts';
+import { testComfyUiConnection } from './comfyuiClientPoller.ts';
+import type {
+  DependencyStatus,
+  ReproductionValidationResult,
+} from '../../shared/types.ts';
+
+/**
+ * Converts a standard ComfyUI visual workflow graph to API prompt format when possible.
+ */
+export function convertVisualWorkflowToApi(visualJsonStr: string): {
+  apiGraph: Record<string, any> | null;
+  unconvertedNodes: string[];
+} {
+  try {
+    const visual = JSON.parse(visualJsonStr);
+    const nodes = Array.isArray(visual.nodes) ? visual.nodes : [];
+    const links = Array.isArray(visual.links) ? visual.links : [];
+    const linkMap = new Map<number, [string, number]>();
+
+    for (const l of links) {
+      // ComfyUI link array: [link_id, origin_node_id, origin_slot, target_node_id, target_slot, type]
+      if (Array.isArray(l) && l.length >= 5) {
+        linkMap.set(Number(l[0]), [String(l[1]), Number(l[2])]);
+      }
+    }
+
+    const widgetMap: Record<string, string[]> = {
+      CheckpointLoaderSimple: ['ckpt_name'],
+      VAELoader: ['vae_name'],
+      CLIPTextEncode: ['text'],
+      EmptyLatentImage: ['width', 'height', 'batch_size'],
+      LoraLoader: ['lora_name', 'strength_model', 'strength_clip'],
+      LoraLoaderModelOnly: ['lora_name', 'strength_model'],
+      KSampler: [
+        'seed',
+        '_control_after_generate',
+        'steps',
+        'cfg',
+        'sampler_name',
+        'scheduler',
+        'denoise',
+      ],
+      SaveImage: ['filename_prefix'],
+    };
+
+    const apiGraph: Record<string, any> = {};
+    const unconvertedNodes: string[] = [];
+
+    for (const node of nodes) {
+      const id = String(node.id);
+      const type = String(node.type || '');
+      if (type === 'Note' || type === 'Reroute') continue;
+
+      const inputs: Record<string, any> = {};
+      if (Array.isArray(node.inputs)) {
+        for (const inp of node.inputs) {
+          if (inp.link !== null && inp.link !== undefined && linkMap.has(Number(inp.link))) {
+            inputs[inp.name] = linkMap.get(Number(inp.link));
+          }
+        }
+      }
+
+      const knownWidgets = widgetMap[type];
+      const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
+      if (knownWidgets) {
+        knownWidgets.forEach((wName, idx) => {
+          if (!wName.startsWith('_') && values[idx] !== undefined) {
+            inputs[wName] = values[idx];
+          }
+        });
+      } else if (values.length > 0) {
+        unconvertedNodes.push(type);
+      }
+
+      apiGraph[id] = {
+        class_type: type,
+        inputs,
+      };
+    }
+
+    return {
+      apiGraph: Object.keys(apiGraph).length > 0 ? apiGraph : null,
+      unconvertedNodes,
+    };
+  } catch {
+    return { apiGraph: null, unconvertedNodes: [] };
+  }
+}
+
+/**
+ * Validates whether an image or saved workflow can be reproduced on ComfyUI,
+ * checking model availability, hashes, and custom nodes without silent substitution.
+ */
+export async function validateWorkflowReproduction(params: {
+  imageId?: number;
+  workflowId?: number;
+}): Promise<ReproductionValidationResult> {
+  let wfRow: any = null;
+  const imageId: number | null = params.imageId ?? null;
+
+  if (params.workflowId) {
+    wfRow = db.prepare('SELECT * FROM workflows WHERE id = ?').get(params.workflowId);
+  } else if (params.imageId) {
+    wfRow = db
+      .prepare(
+        `SELECT w.* FROM image_workflows iw
+         JOIN workflows w ON w.id = iw.workflow_id
+         WHERE iw.image_id = ? LIMIT 1`
+      )
+      .get(params.imageId);
+  }
+
+  const conn = await testComfyUiConnection();
+
+  if (!wfRow) {
+    return {
+      imageId,
+      workflowId: 0,
+      workflowFormat: 'missing',
+      canSubmit: false,
+      readinessStatus: 'unknown',
+      comfyuiOnline: conn.online,
+      requiredModels: [],
+      requiredNodes: [],
+      warnings: ['No embedded visual or API workflow metadata was found for this record.'],
+      apiPromptPayload: null,
+    };
+  }
+
+  let workflowFormat: 'api' | 'visual_converted' | 'visual_only' = 'visual_only';
+  let apiPromptPayload: Record<string, any> | null = null;
+  const warnings: string[] = [];
+
+  if (wfRow.api_workflow_json) {
+    try {
+      apiPromptPayload = JSON.parse(wfRow.api_workflow_json);
+      workflowFormat = 'api';
+    } catch {
+      warnings.push('Stored API workflow JSON is malformed.');
+    }
+  }
+
+  if (!apiPromptPayload && wfRow.visual_workflow_json) {
+    const conv = convertVisualWorkflowToApi(wfRow.visual_workflow_json);
+    if (conv.apiGraph) {
+      apiPromptPayload = conv.apiGraph;
+      workflowFormat = 'visual_converted';
+      if (conv.unconvertedNodes.length > 0) {
+        warnings.push(
+          `Visual workflow converted to API format, but custom nodes (${conv.unconvertedNodes.join(
+            ', '
+          )}) have unverified widget mappings.`
+        );
+      }
+    }
+  }
+
+  // Gather required models from image_models
+  const requiredModels: ReproductionValidationResult['requiredModels'] = [];
+  if (imageId) {
+    const deps = db.prepare('SELECT * FROM image_models WHERE image_id = ?').all(imageId) as any[];
+    for (const d of deps) {
+      const m = db
+        .prepare('SELECT * FROM models WHERE LOWER(filename) = LOWER(?) LIMIT 1')
+        .get(d.model_name) as any;
+      const isInstalled = Boolean(m?.is_installed);
+      const hashVerified = Boolean(
+        isInstalled &&
+          d.model_hash &&
+          (m.sha256_hash === d.model_hash || m.autov2_hash === d.model_hash)
+      );
+      const status = !isInstalled ? 'missing' : hashVerified ? 'exact_match' : 'available';
+      requiredModels.push({
+        name: d.model_name,
+        modelType: d.model_type,
+        hash: d.model_hash || m?.autov2_hash || null,
+        status,
+        reason:
+          status === 'exact_match'
+            ? 'Installed and SHA-256/AutoV2 hash verified'
+            : status === 'available'
+            ? 'Model filename present; hash not historically embedded in image'
+            : 'Model file is missing from ComfyUI model inventory',
+      });
+    }
+  }
+
+  // Check custom node class_types against ComfyUI /object_info if online
+  let availableNodeClasses: Set<string> | null = null;
+  if (conn.online) {
+    try {
+      const res = await fetch(`${appConfig.comfyuiUrl}/object_info`);
+      if (res.ok) {
+        const data = await res.json();
+        availableNodeClasses = new Set(Object.keys(data));
+      }
+    } catch {
+      availableNodeClasses = null;
+    }
+  }
+
+  const requiredNodes: ReproductionValidationResult['requiredNodes'] = [];
+  if (apiPromptPayload) {
+    const seenClasses = new Set<string>();
+    for (const node of Object.values(apiPromptPayload)) {
+      const ct = String((node as any)?.class_type || '');
+      if (ct && !seenClasses.has(ct)) {
+        seenClasses.add(ct);
+        const isAvail = availableNodeClasses ? availableNodeClasses.has(ct) : null;
+        requiredNodes.push({ classType: ct, isAvailable: isAvail });
+        if (isAvail === false) {
+          warnings.push(`Required custom node "${ct}" is not installed in ComfyUI.`);
+        }
+      }
+    }
+  }
+
+  const hasMissingModels = requiredModels.some((m) => m.status === 'missing');
+  const hasMissingNodes = requiredNodes.some((n) => n.isAvailable === false);
+  const allExact =
+    requiredModels.length > 0 && requiredModels.every((m) => m.status === 'exact_match');
+
+  const readinessStatus: DependencyStatus =
+    hasMissingModels || hasMissingNodes
+      ? 'incomplete'
+      : allExact
+      ? 'exact_match'
+      : requiredModels.length > 0
+      ? 'available'
+      : 'unknown';
+
+  if (hasMissingModels) {
+    warnings.push(
+      'One or more required models are missing. Couchy will never silently substitute missing models.'
+    );
+  }
+  if (!conn.online) {
+    warnings.push(`ComfyUI instance at ${conn.baseUrl} is currently offline.`);
+  }
+
+  return {
+    imageId,
+    workflowId: wfRow.id,
+    workflowFormat,
+    canSubmit: Boolean(apiPromptPayload && conn.online && !hasMissingModels && !hasMissingNodes),
+    readinessStatus,
+    comfyuiOnline: conn.online,
+    requiredModels,
+    requiredNodes,
+    warnings,
+    apiPromptPayload,
+  };
+}
