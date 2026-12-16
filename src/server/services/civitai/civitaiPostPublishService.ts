@@ -140,7 +140,10 @@ export async function publishOrScheduleCivitaiPost(params: {
     params.domain ??
     inferDomainFromUrl(existingRows[0]?.published_url || existingRows[0]?.draft_url);
 
-  const trpc = new CivitaiTrpcClient(apiKey, params.deps);
+  const trpc = new CivitaiTrpcClient(apiKey, {
+    ...params.deps,
+    domain: params.deps?.domain ?? domain,
+  });
 
   if (params.waitForScan !== false) {
     await waitForPostImagesScanned(trpc, postId, {

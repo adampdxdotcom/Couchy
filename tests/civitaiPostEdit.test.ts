@@ -333,4 +333,155 @@ describe('Civitai Post Edit Service', () => {
       },
     ]);
   });
+
+  it('fetches and reorders all 5 frames of a mixed SFW/NSFW post via civitai.red instead of SFW-filtered civitai.com', async () => {
+    const postId = 33157941;
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const sfwImages = [
+      { id: 152330101, url: 'uuid-1', name: null, width: 1536, height: 2048, index: 0 },
+      { id: 152330105, url: 'uuid-2', name: null, width: 1536, height: 2048, index: 1 },
+      { id: 152330109, url: 'uuid-3', name: null, width: 1536, height: 2048, index: 2 },
+    ];
+    const allFiveImages = [
+      ...sfwImages,
+      { id: 152330113, url: 'uuid-4', name: null, width: 1536, height: 2048, index: 3 },
+      { id: 152330117, url: 'uuid-5', name: null, width: 1536, height: 2048, index: 4 },
+    ];
+
+    let redImages = [...allFiveImages];
+    const requestedUrls: string[] = [];
+
+    const mockFetch: typeof fetch = async (url, init) => {
+      const urlStr = String(url);
+      requestedUrls.push(urlStr);
+      const isRed = urlStr.startsWith('https://civitai.red/');
+      const proc = urlStr.split('/api/trpc/')[1]?.split('?')[0] || '';
+
+      if (proc === 'post.getEdit') {
+        const images = isRed ? redImages : sfwImages;
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                json: {
+                  id: postId,
+                  title: 'Holiday Set',
+                  detail: 'Mixed ratings',
+                  publishedAt: futureIso,
+                  tags: [],
+                  images,
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (proc === 'post.reorderImages') {
+        assert.equal(isRed, true, 'Reorder mutation must target civitai.red');
+        const body = JSON.parse(String(init?.body || '{}'));
+        const byId = new Map(redImages.map((img) => [img.id, img]));
+        redImages = (body.json.imageIds as number[]).map((id, idx) => ({ ...byId.get(id)!, index: idx }));
+        return new Response(JSON.stringify({ result: { data: { json: { ok: true } } } }), { status: 200 });
+      }
+
+      throw new Error(`Unexpected tRPC call: ${urlStr}`);
+    };
+
+    const loaded = await getCivitaiPostEditDetails(postId, { fetchFn: mockFetch });
+    assert.equal(loaded.images.length, 5);
+    assert.deepEqual(
+      loaded.images.map((i) => i.id),
+      [152330101, 152330105, 152330109, 152330113, 152330117]
+    );
+    assert.ok(requestedUrls[0].startsWith('https://civitai.red/api/trpc/post.getEdit'));
+
+    const saved = await updateCivitaiPostEdit(
+      postId,
+      {
+        finalImageOrder: [
+          { kind: 'remote', remoteImageId: 152330117 },
+          { kind: 'remote', remoteImageId: 152330101 },
+          { kind: 'remote', remoteImageId: 152330105 },
+          { kind: 'remote', remoteImageId: 152330109 },
+          { kind: 'remote', remoteImageId: 152330113 },
+        ],
+      },
+      { fetchFn: mockFetch }
+    );
+    assert.equal(saved.reordered, true);
+    assert.deepEqual(
+      saved.post.images.map((i) => i.id),
+      [152330117, 152330101, 152330105, 152330109, 152330113]
+    );
+  });
+
+  it('merges partial image sets across civitai.red and civitai.com and falls back to civitai.com if .red fails', async () => {
+    const postId = 888444;
+    const imgA = insertGenImage('merge_a.png', 'pe_merge_a', 'merge a');
+    const imgB = insertGenImage('merge_b.png', 'pe_merge_b', 'merge b');
+    ctx.db
+      .prepare(
+        `INSERT INTO image_civitai_drafts
+          (image_id, image_content_hash, civitai_post_id, draft_url, title, upload_mode, status)
+         VALUES (?, 'pe_merge_a', ?, 'https://civitai.red/posts/888444/edit', 'Merge Test', 'original_png', 'draft'),
+                (?, 'pe_merge_b', ?, 'https://civitai.red/posts/888444/edit', 'Merge Test', 'original_png', 'draft')`
+      )
+      .run(imgA, postId, imgB, postId);
+
+    // 1. Partial split: .red returns only mature #202, .com returns SFW #201 -> merged cleanly
+    const splitFetch: typeof fetch = async (url) => {
+      const urlStr = String(url);
+      const isRed = urlStr.startsWith('https://civitai.red/');
+      const images = isRed
+        ? [{ id: 202, url: 'uuid-202', name: 'merge_b.png', width: 64, height: 64, index: 1 }]
+        : [{ id: 201, url: 'uuid-201', name: 'merge_a.png', width: 64, height: 64, index: 0 }];
+      return new Response(
+        JSON.stringify({
+          result: { data: { json: { id: postId, title: 'Merge Test', detail: '', publishedAt: null, tags: [], images } } },
+        }),
+        { status: 200 }
+      );
+    };
+
+    const merged = await getCivitaiPostEditDetails(postId, { fetchFn: splitFetch });
+    assert.deepEqual(
+      merged.images.map((i) => i.id),
+      [201, 202]
+    );
+
+    // 2. Fallback: .red returns HTTP 503 -> falls back cleanly to .com
+    const fallbackFetch: typeof fetch = async (url) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith('https://civitai.red/')) {
+        return new Response(JSON.stringify({ error: { message: 'Temporary outage' } }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          result: {
+            data: {
+              json: {
+                id: postId,
+                title: 'Fallback Post',
+                detail: '',
+                publishedAt: null,
+                tags: [],
+                images: [{ id: 201, url: 'uuid-201', name: 'merge_a.png', width: 64, height: 64, index: 0 }],
+              },
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    };
+
+    const fallbackLoaded = await getCivitaiPostEditDetails(postId, { fetchFn: fallbackFetch });
+    assert.equal(fallbackLoaded.title, 'Fallback Post');
+    assert.deepEqual(
+      fallbackLoaded.images.map((i) => i.id),
+      [201]
+    );
+  });
 });
+

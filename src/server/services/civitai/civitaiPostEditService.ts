@@ -154,6 +154,80 @@ function resolveApiKey(deps?: CivitaiPostEditDeps): string {
   return apiKey;
 }
 
+function mergeRawPostImages(primaryPost: any, secondaryPost: any): any {
+  const primaryImgs: any[] = Array.isArray(primaryPost?.images) ? primaryPost.images : [];
+  const secondaryImgs: any[] = Array.isArray(secondaryPost?.images) ? secondaryPost.images : [];
+  if (secondaryImgs.length === 0) return primaryPost;
+
+  const byId = new Map<number, any>();
+  for (const img of primaryImgs) {
+    const id = Number(img?.id || 0);
+    if (id > 0) byId.set(id, img);
+  }
+  for (const img of secondaryImgs) {
+    const id = Number(img?.id || 0);
+    if (id > 0 && !byId.has(id)) {
+      byId.set(id, img);
+    }
+  }
+  return { ...primaryPost, images: Array.from(byId.values()) };
+}
+
+/**
+ * Queries `post.getEdit` via `civitai.red` first so mature (R/X/XXX) frames in mixed carousels
+ * are not stripped by `civitai.com`'s SFW domain filter. Falls back to or merges with the
+ * alternate domain if the first request fails or returns fewer images than expected locally.
+ */
+async function fetchPostEditWithDomainFallback(
+  apiKey: string,
+  postId: number,
+  expectedImageCount: number,
+  deps?: CivitaiPostEditDeps
+): Promise<{ rawPost: any; trpc: CivitaiTrpcClient }> {
+  const primaryDomain: CivitaiDomain = deps?.domain ?? 'civitai.red';
+  const fallbackDomain: CivitaiDomain =
+    primaryDomain === 'civitai.red' ? 'civitai.com' : 'civitai.red';
+
+  const primaryTrpc = new CivitaiTrpcClient(apiKey, { ...deps, domain: primaryDomain });
+  const fallbackTrpc = new CivitaiTrpcClient(apiKey, { ...deps, domain: fallbackDomain });
+
+  let primaryPost: any = null;
+  let primaryErr: unknown = null;
+  try {
+    primaryPost = await primaryTrpc.query<any>('post.getEdit', { id: postId });
+  } catch (err) {
+    primaryErr = err;
+  }
+
+  if (!primaryPost || !primaryPost.id) {
+    const fallbackPost = await fallbackTrpc
+      .query<any>('post.getEdit', { id: postId })
+      .catch((err) => {
+        if (primaryErr) throw primaryErr;
+        throw err;
+      });
+    if (!fallbackPost || !fallbackPost.id) {
+      throw new CivitaiPostEditValidationError(`Civitai post #${postId} was not found.`);
+    }
+    return { rawPost: fallbackPost, trpc: fallbackTrpc };
+  }
+
+  const primaryCount = Array.isArray(primaryPost.images) ? primaryPost.images.length : 0;
+  if (expectedImageCount > primaryCount) {
+    const secondaryPost = await fallbackTrpc
+      .query<any>('post.getEdit', { id: postId })
+      .catch(() => null);
+    if (secondaryPost && secondaryPost.id) {
+      return {
+        rawPost: mergeRawPostImages(primaryPost, secondaryPost),
+        trpc: primaryTrpc,
+      };
+    }
+  }
+
+  return { rawPost: primaryPost, trpc: primaryTrpc };
+}
+
 /**
  * Fetches live editable details (title, description, tags, and ordered images) for an existing Civitai post.
  */
@@ -167,13 +241,14 @@ export async function getCivitaiPostEditDetails(
   }
 
   const apiKey = resolveApiKey(deps);
-  const trpc = new CivitaiTrpcClient(apiKey, deps);
-  const rawPost = await trpc.query<any>('post.getEdit', { id: numericPostId });
-  if (!rawPost || !rawPost.id) {
-    throw new CivitaiPostEditValidationError(`Civitai post #${numericPostId} was not found.`);
-  }
-
   const localRows = queryLocalDraftRowsForPost(numericPostId);
+  const { rawPost } = await fetchPostEditWithDomainFallback(
+    apiKey,
+    numericPostId,
+    localRows.length,
+    deps
+  );
+
   return parseRawPostToEditDetails(numericPostId, rawPost, localRows);
 }
 
@@ -193,13 +268,14 @@ export async function updateCivitaiPostEdit(
   }
 
   const apiKey = resolveApiKey(deps);
-  const trpc = new CivitaiTrpcClient(apiKey, deps);
-  const rawPost = await trpc.query<any>('post.getEdit', { id: numericPostId });
-  if (!rawPost || !rawPost.id) {
-    throw new CivitaiPostEditValidationError(`Civitai post #${numericPostId} was not found.`);
-  }
-
   const localRows = queryLocalDraftRowsForPost(numericPostId);
+  const { rawPost, trpc } = await fetchPostEditWithDomainFallback(
+    apiKey,
+    numericPostId,
+    localRows.length,
+    deps
+  );
+
   const current = parseRawPostToEditDetails(numericPostId, rawPost, localRows);
   const currentRemoteIdSet = new Set(current.images.map((img) => img.id));
   const currentRemoteById = new Map(current.images.map((img) => [img.id, img]));
@@ -532,11 +608,16 @@ export async function updateCivitaiPostEdit(
   );
 
   // Reload live post details so the UI immediately reflects Civitai's persisted state
-  const refreshedRaw = await trpc.query<any>('post.getEdit', { id: numericPostId }).catch(() => null);
   const refreshedLocal = queryLocalDraftRowsForPost(numericPostId);
+  const refreshed = await fetchPostEditWithDomainFallback(
+    apiKey,
+    numericPostId,
+    refreshedLocal.length,
+    { ...deps, domain: trpc.getDomain() }
+  ).catch(() => null);
   const refreshedPost =
-    refreshedRaw && refreshedRaw.id
-      ? parseRawPostToEditDetails(numericPostId, refreshedRaw, refreshedLocal)
+    refreshed?.rawPost && refreshed.rawPost.id
+      ? parseRawPostToEditDetails(numericPostId, refreshed.rawPost, refreshedLocal)
       : current;
 
   return {

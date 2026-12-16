@@ -9,13 +9,17 @@ import {
   type PutPartResult,
 } from './civitaiMultipartUploader.ts';
 
+import type { CivitaiDomain } from '../../../shared/apiTypes.ts';
+
 const CIVITAI_BASE_URL = 'https://civitai.com';
+const CIVITAI_RED_BASE_URL = 'https://civitai.red';
 const UPLOAD_CONTROL_TIMEOUT_MS = 30_000;
 
 export interface CivitaiTrpcClientDeps {
   fetchFn?: typeof fetch;
   putPartFn?: (options: PutPartOptions) => Promise<PutPartResult>;
   timeoutMs?: number;
+  domain?: CivitaiDomain;
 }
 
 export class CivitaiTrpcError extends Error {
@@ -107,6 +111,8 @@ export class CivitaiTrpcClient {
   private readonly hasCustomFetchFn: boolean;
   private readonly putPartFn?: (options: PutPartOptions) => Promise<PutPartResult>;
   private readonly timeoutMs: number;
+  private readonly domain: CivitaiDomain;
+  private readonly baseUrl: string;
 
   constructor(apiKey: string, deps?: CivitaiTrpcClientDeps) {
     const cleanKey = (apiKey || '').trim();
@@ -118,6 +124,12 @@ export class CivitaiTrpcClient {
     this.fetchFn = deps?.fetchFn ?? fetch;
     this.putPartFn = deps?.putPartFn;
     this.timeoutMs = deps?.timeoutMs ?? 20_000;
+    this.domain = deps?.domain === 'civitai.red' ? 'civitai.red' : 'civitai.com';
+    this.baseUrl = this.domain === 'civitai.red' ? CIVITAI_RED_BASE_URL : CIVITAI_BASE_URL;
+  }
+
+  getDomain(): CivitaiDomain {
+    return this.domain;
   }
 
   private buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -161,7 +173,7 @@ export class CivitaiTrpcClient {
     superjsonMeta?: Record<string, unknown>
   ): Promise<T> {
     const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
-    const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}?input=${encodeURIComponent(
+    const url = `${this.baseUrl}/api/trpc/${procedure}?input=${encodeURIComponent(
       JSON.stringify(envelope)
     )}`;
     const res = await this.fetchWithTimeout(
@@ -186,7 +198,7 @@ export class CivitaiTrpcClient {
     superjsonMeta?: Record<string, unknown>
   ): Promise<T> {
     const envelope = superjsonMeta ? { json: input, meta: superjsonMeta } : { json: input };
-    const url = `${CIVITAI_BASE_URL}/api/trpc/${procedure}`;
+    const url = `${this.baseUrl}/api/trpc/${procedure}`;
     const res = await this.fetchWithTimeout(
       url,
       {
@@ -265,7 +277,7 @@ export class CivitaiTrpcClient {
 
     onStatus?.(`Requesting upload session for ${filename}`);
     const startRes = await this.fetchWithTimeout(
-      `${CIVITAI_BASE_URL}/api/upload`,
+      `${this.baseUrl}/api/upload`,
       {
         method: 'POST',
         headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
@@ -393,7 +405,7 @@ export class CivitaiTrpcClient {
       // Best-effort abort so Civitai doesn't keep an orphaned multipart session open
       if (uploadId) {
         await this.fetchWithTimeout(
-          `${CIVITAI_BASE_URL}/api/upload/abort`,
+          `${this.baseUrl}/api/upload/abort`,
           {
             method: 'POST',
             headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
@@ -408,7 +420,7 @@ export class CivitaiTrpcClient {
 
     onStatus?.(`Finalizing upload for ${filename}`);
     const completeRes = await this.fetchWithTimeout(
-      `${CIVITAI_BASE_URL}/api/upload/complete`,
+      `${this.baseUrl}/api/upload/complete`,
       {
         method: 'POST',
         headers: this.buildHeaders({ 'Content-Type': 'application/json' }),
