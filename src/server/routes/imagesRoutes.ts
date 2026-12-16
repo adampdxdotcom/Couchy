@@ -46,6 +46,10 @@ import {
   getCivitaiPostEditDetails,
   updateCivitaiPostEdit,
 } from '../services/civitai/civitaiPostEditService.ts';
+import {
+  CivitaiPostDeleteValidationError,
+  deleteCivitaiPost,
+} from '../services/civitai/civitaiPostDeleteService.ts';
 import type {
   CivitaiPostEditSaveRequest,
   CivitaiPostPublishRequest,
@@ -719,5 +723,28 @@ imagesRouter.post('/civitai-posts/:postId/edit', async (req, res) => {
     res.status(502).json({ error: err?.message || 'Failed to save Civitai post edits' });
   }
 });
+
+/**
+ * DELETE /api/images/civitai-posts/:postId
+ * Permanently deletes an image post on Civitai and clears local draft/schedule rows for it.
+ */
+imagesRouter.delete('/civitai-posts/:postId', async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    if (!Number.isInteger(postId) || postId <= 0) {
+      res.status(400).json({ error: 'Invalid Civitai post ID' });
+      return;
+    }
+    const result = await deleteCivitaiPost(postId);
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof CivitaiPostDeleteValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: err?.message || 'Failed to delete Civitai post' });
+  }
+});
+
 
 

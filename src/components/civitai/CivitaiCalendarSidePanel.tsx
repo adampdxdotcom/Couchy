@@ -11,6 +11,7 @@ import {
   PanelRightClose,
   Pencil,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -45,6 +46,7 @@ interface CivitaiCalendarSidePanelProps {
   onPublishNow: (entry: ScheduledReleaseEntry) => Promise<void>;
   onEditModel?: (modelId: number, versionId?: number | null) => void;
   onEditPost?: (postId: number) => void;
+  onDeletePost?: (entry: ScheduledReleaseEntry) => Promise<void>;
 }
 
 function formatDayKeyHeading(dayKey: string): string {
@@ -79,14 +81,17 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   onPublishNow,
   onEditModel,
   onEditPost,
+  onDeletePost,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [scheduleValue, setScheduleValue] = useState<string>(getDefaultScheduleLocalValue);
   const [localError, setLocalError] = useState<string | null>(null);
   const [upcomingExpanded, setUpcomingExpanded] = useState<boolean>(false);
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
 
   useEffect(() => {
     setLocalError(null);
+    setConfirmDelete(false);
     if (!selectedEntry) return;
     const parsed = new Date(selectedEntry.iso);
     if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) {
@@ -336,51 +341,99 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
         </div>
       )}
 
-      {/* Quick external / edit links */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {isImage && selectedEntry.civitaiPostId && onEditPost && (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onEditPost(selectedEntry.civitaiPostId!)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
-          >
-            <Pencil className="w-3 h-3" />
-            <span>Edit Post</span>
-          </button>
-        )}
-        {!isImage && selectedEntry.modelId && onEditModel && (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onEditModel(selectedEntry.modelId!, selectedEntry.versionId ?? null)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
-          >
-            <Pencil className="w-3 h-3" />
-            <span>Edit Model</span>
-          </button>
-        )}
-        {openUrl && (
-          <a
-            href={openUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
-          >
-            <span>{isImage ? 'Post Editor' : 'Open'}</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        )}
-        {wizardUrl && (
-          <a
-            href={wizardUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
-          >
-            <span>Wizard</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
+      {/* Quick external / edit / delete links */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isImage && selectedEntry.civitaiPostId && onEditPost && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onEditPost(selectedEntry.civitaiPostId!)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Edit Post</span>
+            </button>
+          )}
+          {isImage && selectedEntry.civitaiPostId && onDeletePost && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmDelete((prev) => !prev)}
+              title="Delete this scheduled post from Civitai"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer disabled:opacity-50 transition-colors ${
+                confirmDelete
+                  ? 'bg-rose-600/25 border-rose-500/60 text-rose-200'
+                  : 'bg-zinc-900 border-zinc-800 hover:border-rose-500/50 text-zinc-300 hover:text-rose-200'
+              }`}
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Delete</span>
+            </button>
+          )}
+          {!isImage && selectedEntry.modelId && onEditModel && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onEditModel(selectedEntry.modelId!, selectedEntry.versionId ?? null)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 border border-indigo-500/45 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Edit Model</span>
+            </button>
+          )}
+          {openUrl && (
+            <a
+              href={openUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
+            >
+              <span>{isImage ? 'Post Editor' : 'Open'}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+          {wizardUrl && (
+            <a
+              href={wizardUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
+            >
+              <span>Wizard</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+
+        {confirmDelete && isImage && onDeletePost && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-2.5 space-y-2">
+            <p className="text-[11px] text-rose-200 leading-snug">
+              Permanently delete this post on Civitai? Your local photos stay in Couchy.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  void onDeletePost(selectedEntry);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                <span>Delete Post</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmDelete(false)}
+                className="px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
       </div>
 

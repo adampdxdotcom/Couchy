@@ -621,6 +621,13 @@ export interface CivitaiPostEditSaveResponse {
   warnings: string[];
 }
 
+export interface CivitaiPostDeleteResponse {
+  ok: boolean;
+  postId: number;
+  removedLocalRows: number;
+  alreadyDeletedRemotely: boolean;
+}
+
 export interface CivitaiUserProfileBadge {
   id: number | string;
   name: string;

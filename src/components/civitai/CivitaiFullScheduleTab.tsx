@@ -242,6 +242,30 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
     }
   };
 
+  const handleDeletePost = async (entry: ScheduledReleaseEntry) => {
+    if (entry.kind !== 'image' || !entry.civitaiPostId) return;
+    setBusyKey(entry.key);
+    setActionError(null);
+    try {
+      const res = await api.deleteCivitaiPost(entry.civitaiPostId);
+      invalidateCivitaiScheduleCache();
+      setSelectedKey(null);
+      await onRefreshDrafts();
+      onPushToast?.(
+        res.alreadyDeletedRemotely
+          ? `Removed "${entry.label}" from Couchy schedule (already deleted on Civitai)`
+          : `Deleted "${entry.label}" from Civitai`,
+        'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to delete post on Civitai.';
+      setActionError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleDropOnDay = (targetDayKey: string, droppedKey: string | null) => {
     setDraggingKey(null);
     setDropTargetDayKey(null);
@@ -447,6 +471,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             onPublishNow={handlePublishNow}
             onEditModel={onEditModel}
             onEditPost={(postId) => setEditingPostId(postId)}
+            onDeletePost={handleDeletePost}
           />
         )}
       </div>

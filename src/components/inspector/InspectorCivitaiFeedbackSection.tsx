@@ -125,6 +125,27 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
     }
   };
 
+  const handleDeletePost = async () => {
+    if (!primaryPostId || isUpdatingPublish) return;
+    setIsUpdatingPublish(true);
+    setPublishError(null);
+    try {
+      const res = await api.deleteCivitaiPost(primaryPostId);
+      onPushToast?.(
+        res.alreadyDeletedRemotely
+          ? `Removed Civitai post #${primaryPostId} from Couchy (already deleted on Civitai)`
+          : `Deleted Civitai post #${primaryPostId}`,
+        'success'
+      );
+      invalidateCivitaiScheduleCache();
+      onPostStatusUpdated?.();
+    } catch (err: any) {
+      setPublishError(err?.message || 'Failed to delete Civitai post.');
+    } finally {
+      setIsUpdatingPublish(false);
+    }
+  };
+
   return (
     <section
       aria-label={isUnpublished ? 'Civitai Post' : 'Civitai Feedback'}
@@ -240,6 +261,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
               onEditPost={
                 onEditPost && primaryPostId != null ? () => onEditPost(primaryPostId) : undefined
               }
+              onDeletePost={primaryPostId != null ? handleDeletePost : undefined}
             />
           )}
         </div>

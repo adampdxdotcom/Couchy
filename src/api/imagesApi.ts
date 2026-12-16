@@ -5,6 +5,7 @@ import type {
   VisualTagItem,
 } from '../shared/types.ts';
 import type {
+  CivitaiPostDeleteResponse,
   CivitaiPostEditDetailsResponse,
   CivitaiPostEditSaveRequest,
   CivitaiPostEditSaveResponse,
@@ -124,6 +125,14 @@ export const imagesApi = {
       {
         method: 'POST',
         body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteCivitaiPost: (postId: number) =>
+    requestJson<CivitaiPostDeleteResponse>(
+      `/api/images/civitai-posts/${encodeURIComponent(String(postId))}`,
+      {
+        method: 'DELETE',
       }
     ),
 

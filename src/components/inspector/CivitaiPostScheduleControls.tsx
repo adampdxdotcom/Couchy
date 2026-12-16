@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, CalendarDays, FileEdit, Loader2, Pencil, Send } from 'lucide-react';
+import { CalendarClock, CalendarDays, FileEdit, Loader2, Pencil, Send, Trash2 } from 'lucide-react';
 import type { CivitaiPostPublishMode } from '../../shared/apiTypes.ts';
 import { CivitaiScheduleCalendarPicker } from '../civitai/CivitaiScheduleCalendarPicker.tsx';
 import {
@@ -180,10 +180,11 @@ interface CivitaiExistingPostPublishBarProps {
   onSchedule: (scheduledAtIso: string) => Promise<void> | void;
   onOpenSchedule?: () => void;
   onEditPost?: () => void;
+  onDeletePost?: () => Promise<void> | void;
 }
 
 /**
- * Compact inline Publish Now / Schedule (or Reschedule) / Edit Post control bar for existing Civitai
+ * Compact inline Publish Now / Schedule (or Reschedule) / Edit Post / Delete control bar for existing Civitai
  * Draft or Scheduled posts — reused in the Inspector panel and the Share modal's publish-failure fallback.
  */
 export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishBarProps> = ({
@@ -196,8 +197,10 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
   onSchedule,
   onOpenSchedule,
   onEditPost,
+  onDeletePost,
 }) => {
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [localInput, setLocalInput] = useState(() => isoToLocalScheduleInput(scheduledAt));
   const [localError, setLocalError] = useState<string | null>(null);
   const { drafts, scheduledImages } = useCivitaiScheduleData(showSchedulePicker);
@@ -206,7 +209,8 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
     setLocalInput(isoToLocalScheduleInput(scheduledAt));
     setLocalError(null);
     setShowSchedulePicker(false);
-  }, [scheduledAt]);
+    setConfirmDelete(false);
+  }, [scheduledAt, excludePostId]);
 
   const handlePublishClick = async () => {
     setLocalError(null);
@@ -245,6 +249,7 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
           disabled={isBusy}
           onClick={() => {
             setLocalError(null);
+            setConfirmDelete(false);
             setShowSchedulePicker((prev) => !prev);
           }}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors ${
@@ -282,7 +287,58 @@ export const CivitaiExistingPostPublishBar: React.FC<CivitaiExistingPostPublishB
             <span>Release Schedule</span>
           </button>
         )}
+
+        {onDeletePost && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => {
+              setLocalError(null);
+              setShowSchedulePicker(false);
+              setConfirmDelete((prev) => !prev);
+            }}
+            title="Delete this post on Civitai"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors ${
+              confirmDelete
+                ? 'bg-rose-600/25 border-rose-500/60 text-rose-200'
+                : 'bg-zinc-900 border-zinc-800 hover:border-rose-500/50 text-zinc-300 hover:text-rose-200'
+            }`}
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Delete</span>
+          </button>
+        )}
       </div>
+
+      {confirmDelete && onDeletePost && (
+        <div className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-2.5 space-y-2">
+          <p className="text-[11px] text-rose-200 leading-snug">
+            Permanently delete this post on Civitai? Your local photos stay in Couchy.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setConfirmDelete(false);
+                void onDeletePost();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+              <span>Delete Post</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setConfirmDelete(false)}
+              className="px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {showSchedulePicker && (
         <div className="space-y-2 pt-1">
