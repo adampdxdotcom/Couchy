@@ -335,6 +335,10 @@ Similarly, once you have `rpc.result`:
    }
    Returns nested comments and replies with HTML content and reaction counts.
 
+For the full categorized catalog of all 55 live MCP tools (comments, DMs,
+notifications, collections, articles, bounties, reviews, etc.), see the
+companion file: `docs/civitai_mcp_tools.txt`.
+
 
 --------------------------------------------------------------------------------
 5. TUTORIAL: UPLOADING A LoRA END-TO-END (5-STEP RESUMABLE PIPELINE)
@@ -714,6 +718,49 @@ Instead:
      actually intend to change them, so you never accidentally clear untouched
      fields.
 
+6.5 Photo Content Ratings (`nsfwLevel`), Mixed-Rating `.red` Routing & `post.delete`
+------------------------------------------------------------------------------------
+Civitai assigns every uploaded image a maturity rating (`nsfwLevel`) using a
+power-of-two bitmask on the PG - XXX scale (matching `browsingLevel: 31` = all):
+
+  Bitmask | Label | REST v1 String Aliases
+  --------+-------+-----------------------
+     1    | PG    | "PG", "None", "SFW"
+     2    | PG-13 | "PG13", "PG-13", "Soft"
+     4    | R     | "R", "Mature"
+     8    | X     | "X"
+    16    | XXX   | "XXX"
+    32    | (Blocked / non-public — do not map to PG)
+
+Where to read Civitai-assigned photo ratings:
+  - Published posts: `GET /api/v1/images?postId=<postId>&nsfw=X` (or `browsingLevel=31`)
+    returns `nsfwLevel` on each image item.
+  - Draft or scheduled posts (not yet indexed by public REST): call
+    `GET /api/trpc/post.getEdit?input={"json":{"id":<postId>}}` — each entry in
+    `images[]` includes `nsfwLevel` (bitmask integer) once Civitai finishes
+    scanning the upload.
+
+GOTCHA #15: `post.getEdit` on `civitai.com` Drops R/X/XXX Frames in Mixed Posts!
+If a 5-image post contains 3 PG/PG-13 images and 2 R/X/XXX images, calling
+`https://civitai.com/api/trpc/post.getEdit` silently returns only the 3 SFW
+images! Always call `https://civitai.red/api/trpc/post.getEdit` first (with
+`civitai.com` as fallback, and merge any images returned across domains if local
+records expect more frames). Route `post.update`, `post.addImage`, and
+`post.delete` to the same resolved domain.
+
+Deleting a Post:
+  POST https://civitai.red/api/trpc/post.delete   (fallback: civitai.com)
+  { "json": { "id": 555666 } }
+Works for draft, scheduled, and published posts you own. (Treat HTTP 404 as
+already deleted remotely.)
+
+Note on Creator Announcements:
+Creator profile announcements are NOT on `civitai.com`/`civitai.red` tRPC or
+MCP (MCP's `*_announcement` tools are moderator-only sitewide homepage banners).
+Creator Announcements live in a separate SvelteKit app at
+`https://creator-studio.civitai.com` (`/announcement-cover` + `/announcements?/save=`)
+authenticated via browser session cookie (`__Host-civ-token`), not Bearer API keys.
+
 
 --------------------------------------------------------------------------------
 7. TUTORIAL: CIVITAI ARTICLES & LOSSLESS RICH-TEXT HTML
@@ -870,8 +917,9 @@ set `blockApiKeys: true`):
 Verified live via `tools/list`: Civitai's Site MCP server currently exposes
 **55 tools** covering search/browse, posting, articles, comments, reactions,
 collections, notifications, DMs/chats, bounties, announcements/changelogs,
-platform feedback, and `whoami`. It does **not** expose any creator analytics,
-Buzz dashboard, or view-count tools — use REST + tRPC for telemetry.
+platform feedback, and `whoami` (full catalog in `docs/civitai_mcp_tools.txt`).
+It does **not** expose any creator analytics, Buzz dashboard, or view-count
+tools — use REST + tRPC for telemetry.
 
 
 --------------------------------------------------------------------------------
@@ -888,10 +936,10 @@ REST v1 (Read-Only)
   GET  https://civitai.com/api/v1/images
   GET  https://civitai.com/api/v1/creator/engagement (Full Access key; image/video views; flag-gated 404)
 
-MCP SERVER (JSON-RPC 2.0 over Streamable HTTP — 55 tools, no analytics tools)
+MCP SERVER (JSON-RPC 2.0 over Streamable HTTP — 55 tools; see `docs/civitai_mcp_tools.txt`)
   POST https://mcp.civitai.com/mcp
-  Methods: initialize -> notifications/initialized -> tools/call
-  Tools:   whoami | upload_image | create_post | list_comments (+ social/DMs/bounties)
+  Methods: initialize -> notifications/initialized -> tools/list | tools/call
+  Tools:   whoami | upload_image | create_post | list_comments (+ 51 more)
 
 MULTIPART WEIGHTS UPLOAD (S3 / Backblaze B2)
   POST https://civitai.com/api/upload               (start session)
@@ -904,13 +952,13 @@ INTERNAL tRPC (GET = query, POST = mutation)
   Models:    model.getMyDraftModels | model.getById | model.upsert | model.publish
   Versions:  modelVersion.getById   | modelVersion.upsert | modelVersion.publish
   Files:     modelFile.create
-  Posts:     post.getEdit           | post.update   | post.addImage
+  Posts:     post.getEdit (.red!)   | post.update   | post.addImage | post.delete
   Articles:  article.getMyDraftArticles | article.getInfinite
              article.getById        | article.upsert
   Analytics: buzz.getDailyBuzzCompensation | buzz.getEarnPotential
              buzz.getTransactionsReport    | creatorJourney.getMine
 
-TOP 14 GOTCHAS SUMMARY
+TOP 16 GOTCHAS SUMMARY
   1. Always send `meta: { values: { publishedAt: ["Date"] } }` with ISO dates.
   2. Parse bracketed JSON strings inside `error.json.message` for real Zod errors.
   3. MCP responses may be either JSON or SSE (`data: ...`), and results may be
@@ -939,6 +987,11 @@ TOP 14 GOTCHAS SUMMARY
  14. Read-only Buzz/Creator Dashboard tRPC queries (`buzz.getDailyBuzzCompensation`,
      `buzz.getEarnPotential`, `buzz.getTransactionsReport`, `creatorJourney.getMine`)
      work with Bearer API keys (`Buzz: Read`), while money mutations block API keys.
+ 15. `post.getEdit` on `civitai.com` silently omits R/X/XXX images in mixed-rating
+     posts — query `civitai.red` first (fallback `.com`) to see all frames and
+     read unpublished `nsfwLevel` ratings (`1=PG, 2=PG-13, 4=R, 8=X, 16=XXX`).
+ 16. Creator Announcements live at `creator-studio.civitai.com` (cookie-auth
+     SvelteKit actions), not on main-site tRPC or MCP.
 
 
 --------------------------------------------------------------------------------
@@ -1033,4 +1086,9 @@ directly via live requests, error responses, and debugging against Civitai:
   - Zod validation errors serialized as a JSON string inside `error.json.message`
   - `model.upsert` requiring `status` on edits and `model.getById` briefly
     serving cached/read-replica data immediately after a write
+  - `post.getEdit` on `civitai.com` filtering out R/X/XXX images on mixed-rating
+    posts (whereas `civitai.red` returns all frames and their `nsfwLevel` ratings)
+  - Creator Studio announcements (`creator-studio.civitai.com/announcements?/save=`)
+    requiring browser session cookies (`__Host-civ-token`) instead of API keys
+
 

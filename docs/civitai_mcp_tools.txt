@@ -1,0 +1,156 @@
+================================================================================
+CIVITAI STREAMABLE HTTP MCP SERVER — FULL TOOL CATALOG (55 TOOLS)
+================================================================================
+Companion to `docs/civitai_api.txt` (Section 4 covers handshake & JSON/SSE parsing).
+
+Endpoint:  https://mcp.civitai.com/mcp
+Auth:      Authorization: Bearer <CIVITAI_API_KEY>
+Headers:   Content-Type: application/json
+           Accept: application/json, text/event-stream
+
+Live discovery (refresh this list anytime):
+  POST https://mcp.civitai.com/mcp
+  { "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }
+
+
+--------------------------------------------------------------------------------
+1. ACCOUNT & PLATFORM UTILITIES (4)
+--------------------------------------------------------------------------------
+- whoami                       Resolve current user (id, username) & account status
+                               via `user.getSelfStatus` (tier, muted, onboarded).
+- list_enums                   List Civitai filter enums (model types, sorts,
+                               base models, timeframes).
+- send_platform_feedback       Send API/CLI/SDK/MCP bug reports or feature requests
+                               to Civitai's developer platform team.
+- get_platform_feedback_status Check status of previously submitted platform feedback
+                               (received, acknowledged, fixed).
+
+
+--------------------------------------------------------------------------------
+2. SEARCH & DISCOVERY (6)
+--------------------------------------------------------------------------------
+- search_models                Search checkpoints, LoRAs, embeddings (returns
+                               trigger words, base models, stats, AIR URNs).
+- get_model                    Batch-fetch full model details by ID (versions,
+                               files, trigger words, AIR URNs).
+- get_model_version            Batch-fetch model version details by version ID.
+- search_images                Search images with full generation metadata (prompt,
+                               negative, sampler, steps, CFG, seed, resources).
+- get_image                    Batch-fetch full generation metadata for image IDs.
+- search_creators              Search creators/users by name (username, model count).
+
+
+--------------------------------------------------------------------------------
+3. POSTS & IMAGE UPLOADS (5)
+--------------------------------------------------------------------------------
+- upload_image                 Upload PNG/JPEG/GIF/WebP/AVIF from URL or base64 ->
+                               returns `{ uuid, width, height }` (note: large base64
+                               PNGs can hit HTTP 413; prefer JPEG fallback).
+- create_post                  Create a post and attach 1-20 images in order
+                               (`post.createWithImages`; supports `modelVersionId`).
+- get_post                     Fetch post summary by ID (`post.get`).
+- publish_post                 Publish a draft post (`publishedAt = now` via
+                               `post.update`).
+- delete_post                  Delete a post you own (`post.delete`).
+
+
+--------------------------------------------------------------------------------
+4. ARTICLES (4)
+--------------------------------------------------------------------------------
+- upsert_article               Create (omit `id`) or update (pass `id`) an article
+                               (Markdown converted to HTML server-side + cover).
+- publish_article              Publish a draft article (`status=Published`).
+- unpublish_article            Unpublish a published article (`article.unpublish`).
+- get_article                  Fetch article by ID (`article.getById`).
+
+
+--------------------------------------------------------------------------------
+5. COMMENTS & THREAD MODERATION (8)
+--------------------------------------------------------------------------------
+- list_comments                List comments on a model, image, post, article,
+                               review, or bounty (or replies to a comment).
+- get_comment                  Fetch a single comment with full uncapped body.
+- post_comment                 Post a comment or reply (`commentv3.create`).
+- edit_comment                 Edit a comment you wrote (`commentv3.update`).
+- delete_comment               Delete a comment you wrote (`commentv3.delete`).
+- react_to_comment             Toggle Like/Dislike/Laugh/Cry/Heart on a comment.
+- pin_comment                  Toggle pinned state (`commentv3.togglePinned`;
+                               allowed for entity owner or moderator).
+- lock_thread                  Toggle lock on an entity's comment section
+                               (`commentv3.toggleSectionLock`).
+
+
+--------------------------------------------------------------------------------
+6. COLLECTIONS (3)
+--------------------------------------------------------------------------------
+- upsert_collection            Create or update a collection (`collection.upsert`).
+- add_to_collection            Save one image, post, model, or article into one or
+                               more collections (`collection.saveItem`).
+- follow_collection            Follow or unfollow a collection (`collection.follow`).
+
+
+--------------------------------------------------------------------------------
+7. NOTIFICATIONS & DIRECT MESSAGES (9)
+--------------------------------------------------------------------------------
+- check_notifications          Return unread notification count.
+- list_notifications           List notifications (`notification.getAllByUser`;
+                               filter unread/category, cursor-paginated).
+- mark_notifications_read      Mark one, a category, or all notifications read.
+- list_chats                   List chat threads (`chat.getAllByUser`).
+- get_chat_messages            Read messages in a chat (`chat.getInfiniteMessages`).
+- send_direct_message          Start/send a DM by user ID or username.
+- reply_to_chat                Send Markdown reply (max 2000 chars) into an existing
+                               chat thread (`chat.createMessage`).
+- mark_chat_read               Mark a single chat conversation as read.
+- mark_all_chats_read          Mark all chat conversations as read.
+
+
+--------------------------------------------------------------------------------
+8. REACTIONS, REVIEWS & ENGAGEMENT (8)
+--------------------------------------------------------------------------------
+- react                        Toggle Like/Dislike/Laugh/Cry/Heart on an image,
+                               post, article, comment, or resourceReview.
+- upsert_resource_review       Create/update a 1-5 star review + recommend flag for
+                               a model version.
+- get_my_resource_review       Fetch your existing review for a model version.
+- toggle_follow_user           Follow/unfollow a user by ID or username.
+- toggle_favorite_model        Add/remove a model from favorites (`setTo` boolean).
+- notify_model                 Toggle new-version notifications for a model.
+- toggle_bookmark_article      Bookmark/unbookmark an article.
+- complete_onboarding_step     Complete an onboarding step for a brand-new account.
+
+
+--------------------------------------------------------------------------------
+9. BOUNTIES (4)
+--------------------------------------------------------------------------------
+- create_bounty                Create a bounty (`bounty.create`; `bounty.upsert` is
+                               blocked for API keys).
+- update_bounty                Update a bounty you own (`bounty.update`).
+- create_bounty_entry          Submit an entry (`bountyEntry.submit`).
+- award_bounty                 Award a bounty to an entry (`bountyEntry.award`).
+
+
+--------------------------------------------------------------------------------
+10. SITEWIDE MODERATOR TOOLS (4)
+--------------------------------------------------------------------------------
+- list_announcements           List sitewide homepage banners (`scope="current"`
+                               public; `scope="all"` moderator-only).
+- upsert_announcement          Create/update sitewide homepage banner (moderator).
+- delete_announcement          Delete sitewide homepage banner (moderator).
+- upsert_changelog             Create/update `/changelog` entry (moderator).
+
+NOTE ON CREATOR STUDIO ANNOUNCEMENTS:
+The `*_announcement` tools above are for Civitai's sitewide homepage banners,
+NOT creator profile announcements. Creator Announcements live in a separate
+SvelteKit app (`https://creator-studio.civitai.com/announcements?/save=` and
+`/announcement-cover`) authenticated via browser session cookie
+(`__Host-civ-token`), not `CIVITAI_API_KEY`.
+
+
+--------------------------------------------------------------------------------
+SCOPE NOTES
+--------------------------------------------------------------------------------
+- Verified live via `tools/list` on 2026-12-16 (55 tools total).
+- No creator analytics / Buzz dashboard / view-count tools exist in MCP (use
+  tRPC `buzz.*` / `creatorJourney.getMine` and REST `/api/v1/creator/engagement`
+  documented in `docs/civitai_api.txt` Section 8).

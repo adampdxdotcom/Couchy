@@ -29,6 +29,14 @@ import type {
   CivitaiAnalyticsBriefListResponse,
   CivitaiAnalyticsBriefRecord,
 } from '../shared/civitaiAnalyticsBriefTypes.ts';
+import type {
+  CivitaiBuzzAccountFilter,
+  CivitaiBuzzDashboardResponse,
+  CivitaiBuzzDirection,
+  CivitaiBuzzPeriod,
+  CivitaiBuzzSyncResponse,
+  CivitaiBuzzTransactionsResponse,
+} from '../shared/civitaiBuzzTypes.ts';
 import { requestJson } from './http.ts';
 
 /**
@@ -201,4 +209,43 @@ export const civitaiApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Civitai Buzz Analytics & Ledger
+  getCivitaiBuzzDashboard: (params: {
+    period: CivitaiBuzzPeriod;
+    accountType?: CivitaiBuzzAccountFilter;
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.accountType) qs.set('accountType', params.accountType);
+    if (params.refresh) qs.set('refresh', '1');
+    return requestJson<CivitaiBuzzDashboardResponse>(`/api/civitai/buzz/dashboard?${qs.toString()}`);
+  },
+
+  syncCivitaiBuzz: (payload?: { backfillDays?: number; forceFullRange?: boolean }) =>
+    requestJson<CivitaiBuzzSyncResponse>('/api/civitai/buzz/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  listCivitaiBuzzTransactions: (params: {
+    period: CivitaiBuzzPeriod;
+    accountType?: CivitaiBuzzAccountFilter;
+    direction?: 'all' | CivitaiBuzzDirection;
+    category?: string | null;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.accountType) qs.set('accountType', params.accountType);
+    if (params.direction && params.direction !== 'all') qs.set('direction', params.direction);
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.search?.trim()) qs.set('search', params.search.trim());
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    if (params.offset != null) qs.set('offset', String(params.offset));
+    return requestJson<CivitaiBuzzTransactionsResponse>(
+      `/api/civitai/buzz/transactions?${qs.toString()}`
+    );
+  },
 };

@@ -7,6 +7,7 @@ import {
   Loader2,
   TrendingUp,
   Upload,
+  Zap,
 } from 'lucide-react';
 import { api } from '../api/client.ts';
 import type { AppToastMessage, CharacterProfile } from '../shared/types.ts';
@@ -45,6 +46,10 @@ const CivitaiArticlesSection = lazyNamed(
   () => import('./civitai/CivitaiArticlesSection.tsx'),
   'CivitaiArticlesSection'
 );
+const CivitaiBuzzTab = lazyNamed(
+  () => import('./civitai/CivitaiBuzzTab.tsx'),
+  'CivitaiBuzzTab'
+);
 
 const CivitaiSubTabFallback: React.FC = () => (
   <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-10 flex items-center justify-center gap-2.5 text-zinc-400 text-xs">
@@ -58,6 +63,7 @@ type CivitaiWorkspaceSubTab =
   | 'schedule'
   | 'stats'
   | 'growth'
+  | 'buzz'
   | 'insights'
   | 'articles';
 
@@ -73,6 +79,7 @@ const WORKSPACE_TABS: Array<{
   { id: 'schedule', label: 'Schedule', Icon: CalendarDays },
   { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
   { id: 'growth', label: 'Growth', Icon: TrendingUp },
+  { id: 'buzz', label: 'Buzz', Icon: Zap },
   { id: 'insights', label: 'Insights', Icon: Lightbulb },
   { id: 'articles', label: 'Articles', Icon: FileText },
 ];
@@ -85,6 +92,7 @@ function readInitialTab(): CivitaiWorkspaceSubTab {
       saved === 'schedule' ||
       saved === 'stats' ||
       saved === 'growth' ||
+      saved === 'buzz' ||
       saved === 'insights' ||
       saved === 'articles'
     ) {
@@ -378,6 +386,18 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                 <CivitaiGrowthSection
                   refreshToken={performanceRefreshToken}
                   silentRefreshToken={silentStatsRefreshToken}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.has('buzz') && (
+            <div className={activeTab === 'buzz' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiBuzzTab
+                  refreshToken={performanceRefreshToken}
+                  silentRefreshToken={silentStatsRefreshToken}
+                  onPushToast={onPushToast}
                 />
               </Suspense>
             </div>
