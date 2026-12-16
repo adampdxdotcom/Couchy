@@ -350,6 +350,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                     status={civitaiVisualState.status}
                     primaryPostId={civitaiVisualState.primaryPostId}
                     scheduledAt={civitaiVisualState.scheduledAt}
+                    nsfwLevel={civitaiVisualState.nsfwLevel}
                     primaryUrl={civitaiVisualState.primaryUrl}
                     hasUnseenActivity={civitaiVisualState.hasUnseenActivity}
                     reactionCount={civitaiVisualState.reactionCount}

@@ -1,4 +1,8 @@
 import type { CivitaiDomain } from './civitaiHttpAndParse.ts';
+import {
+  maxCivitaiNsfwLevel,
+  normalizeCivitaiNsfwLevel,
+} from '../../../shared/civitaiNsfwRating.ts';
 import type {
   CivitaiCommentRecord,
   CivitaiDraftRecord,
@@ -84,6 +88,7 @@ export function mapDraftRowToRecord(row: any): CivitaiDraftRecord {
     scheduledAt: row.scheduled_at ? String(row.scheduled_at) : null,
     civitaiImageId: row.civitai_image_id ? Number(row.civitai_image_id) : null,
     publishedUrl: row.published_url ? String(row.published_url) : null,
+    nsfwLevel: normalizeCivitaiNsfwLevel(row.civitai_nsfw_level),
     reactionCount,
     reactionBreakdown,
     commentCount,
@@ -148,6 +153,9 @@ export function summarizeCivitaiDraftRows(rows: any[]): CivitaiShareSummary | nu
   const primaryUrl = String(primaryRow.published_url || primaryRow.draft_url || '');
   const scheduledAt =
     status === 'scheduled' && primaryRow.scheduled_at ? String(primaryRow.scheduled_at) : null;
+  const nsfwLevel =
+    normalizeCivitaiNsfwLevel(primaryRow.civitai_nsfw_level) ??
+    maxCivitaiNsfwLevel(sorted.map((r) => r.civitai_nsfw_level));
 
   return {
     status,
@@ -160,6 +168,7 @@ export function summarizeCivitaiDraftRows(rows: any[]): CivitaiShareSummary | nu
     hasActivity: status === 'published' && (reactionCount > 0 || commentCount > 0),
     hasUnseenActivity,
     primaryUrl,
+    nsfwLevel,
   };
 }
 
@@ -174,6 +183,7 @@ export function extractCivitaiPostStats(
 ): {
   civitaiImageId: number | null;
   publishedUrl: string;
+  nsfwLevel: number | null;
   reactionCount: number;
   reactionBreakdown: CivitaiReactionBreakdown;
   commentCount: number;
@@ -200,6 +210,7 @@ export function extractCivitaiPostStats(
     const itemLaugh = Math.max(0, Number(stats.laughCount || 0));
     const itemCry = Math.max(0, Number(stats.cryCount || 0));
     const itemComment = Math.max(0, Number(stats.commentCount || 0));
+    const itemNsfwLevel = normalizeCivitaiNsfwLevel(item?.nsfwLevel ?? item?.nsfw);
 
     heartCount += itemHeart;
     likeCount += itemLike;
@@ -219,6 +230,7 @@ export function extractCivitaiPostStats(
         laughCount: itemLaugh,
         cryCount: itemCry,
         commentCount: itemComment,
+        nsfwLevel: itemNsfwLevel,
       });
     }
   });
@@ -228,10 +240,12 @@ export function extractCivitaiPostStats(
   const publishedUrl = firstId
     ? `https://${domain}/images/${firstId}`
     : `https://${domain}/posts/${postId}`;
+  const nsfwLevel = maxCivitaiNsfwLevel(postImages.map((pi) => pi.nsfwLevel));
 
   return {
     civitaiImageId: firstId,
     publishedUrl,
+    nsfwLevel,
     reactionCount,
     reactionBreakdown: { heartCount, likeCount, laughCount, cryCount },
     commentCount,

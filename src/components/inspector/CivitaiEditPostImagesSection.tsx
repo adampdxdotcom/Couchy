@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
 import { CivitaiCustomSetPicker } from './CivitaiCustomSetPicker.tsx';
+import { CivitaiNsfwRatingBadge } from '../civitai/CivitaiNsfwRatingBadge.tsx';
 import type { CivitaiCustomSetItem } from './CivitaiCustomSetSelectedTray.tsx';
 import type { CivitaiPostEditImage } from '../../shared/apiTypes.ts';
 
@@ -131,6 +132,16 @@ export const CivitaiEditPostImagesSection: React.FC<CivitaiEditPostImagesSection
                 >
                   {isRemote ? 'On Civitai' : 'New'}
                 </span>
+
+                {isRemote && (
+                  <CivitaiNsfwRatingBadge
+                    nsfwLevel={item.remote.nsfwLevel}
+                    ingestion={item.remote.ingestion}
+                    blockedFor={item.remote.blockedFor}
+                    variant="overlay"
+                    className="absolute bottom-1.5 right-1.5"
+                  />
+                )}
 
                 <button
                   type="button"

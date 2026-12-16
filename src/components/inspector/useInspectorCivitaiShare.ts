@@ -7,11 +7,17 @@ import type {
 } from '../../shared/apiTypes.ts';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
 
+import {
+  maxCivitaiNsfwLevel,
+  normalizeCivitaiNsfwLevel,
+} from '../../shared/civitaiNsfwRating.ts';
+
 export interface InspectorCivitaiVisualState {
   hasShare: boolean;
   status: 'draft' | 'scheduled' | 'published' | null;
   primaryPostId: number | null;
   scheduledAt: string | null;
+  nsfwLevel: number | null;
   totalDrafts: number;
   reactionCount: number;
   reactionBreakdown: CivitaiReactionBreakdown;
@@ -192,11 +198,21 @@ export function useInspectorCivitaiShare({
         }
       }
       const primary = publishedDrafts[0] || scheduledDrafts[0] || drafts[0];
+      const matchedImageRating = primary.postImages?.find(
+        (pi) => pi.localImageId === activeImage.id || pi.civitaiImageId === primary.civitaiImageId
+      )?.nsfwLevel;
+      const resolvedNsfwLevel =
+        normalizeCivitaiNsfwLevel(primary.nsfwLevel) ??
+        normalizeCivitaiNsfwLevel(matchedImageRating) ??
+        maxCivitaiNsfwLevel(drafts.map((d) => d.nsfwLevel)) ??
+        normalizeCivitaiNsfwLevel(summary?.nsfwLevel);
+
       return {
         hasShare: true,
         status: resolvedStatus,
         primaryPostId: primary.civitaiPostId ?? null,
         scheduledAt: resolvedStatus === 'scheduled' ? primary.scheduledAt ?? null : null,
+        nsfwLevel: resolvedNsfwLevel,
         totalDrafts: drafts.length,
         reactionCount,
         reactionBreakdown: { heartCount, likeCount, laughCount, cryCount },
@@ -213,6 +229,7 @@ export function useInspectorCivitaiShare({
         status: summary.status,
         primaryPostId: null,
         scheduledAt: summary.scheduledAt ?? null,
+        nsfwLevel: normalizeCivitaiNsfwLevel(summary.nsfwLevel),
         totalDrafts: summary.totalDrafts,
         reactionCount: summary.reactionCount,
         reactionBreakdown: summary.reactionBreakdown ?? emptyBreakdown,
@@ -228,6 +245,7 @@ export function useInspectorCivitaiShare({
       status: null,
       primaryPostId: null,
       scheduledAt: null,
+      nsfwLevel: null,
       totalDrafts: 0,
       reactionCount: 0,
       reactionBreakdown: emptyBreakdown,

@@ -10,6 +10,10 @@ import {
   type CivitaiMcpClientDeps,
 } from './civitaiMcpClient.ts';
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
+import {
+  maxCivitaiNsfwLevel,
+  normalizeCivitaiNsfwLevel,
+} from '../../../shared/civitaiNsfwRating.ts';
 import type {
   CivitaiDomain,
   CivitaiPostEditDetailsResponse,
@@ -114,11 +118,16 @@ function parseRawPostToEditDetails(
         index: Number.isFinite(Number(img?.index)) ? Number(img.index) : fallbackIdx,
         ingestion: typeof img?.ingestion === 'string' ? img.ingestion : null,
         blockedFor: typeof img?.blockedFor === 'string' ? img.blockedFor : null,
+        nsfwLevel: normalizeCivitaiNsfwLevel(img?.nsfwLevel),
         localImageId: matchedLocalId,
       };
     })
     .filter((img) => img.id > 0)
     .sort((a, b) => a.index - b.index);
+
+  const postNsfwLevel =
+    normalizeCivitaiNsfwLevel(rawPost?.nsfwLevel) ??
+    maxCivitaiNsfwLevel(images.map((img) => img.nsfwLevel));
 
   const rawTags: any[] = Array.isArray(rawPost?.tags) ? rawPost.tags : [];
   const tags: CivitaiPostEditTag[] = rawTags
@@ -138,12 +147,50 @@ function parseRawPostToEditDetails(
     modelVersionId: Number.isFinite(Number(rawPost?.modelVersionId))
       ? Number(rawPost.modelVersionId)
       : localRows[0]?.model_version_id ?? null,
+    nsfwLevel: postNsfwLevel,
     editUrl: `https://${domain}/posts/${postId}/edit`,
     viewUrl: `https://${domain}/posts/${postId}`,
     tags,
     images,
     maxImages: MAX_POST_IMAGES,
   };
+}
+
+/**
+ * Persists live Civitai per-image ratings (and remote image IDs when missing) back into
+ * `image_civitai_drafts` so the Metadata Inspector CIVITAI POST card displays up-to-date ratings.
+ */
+function syncLocalDraftRatingsFromPost(
+  parsed: CivitaiPostEditDetailsResponse,
+  localRows: LocalDraftMatchRow[]
+): void {
+  if (localRows.length === 0 || parsed.images.length === 0) return;
+
+  const updateStmt = db.prepare(
+    `UPDATE image_civitai_drafts
+     SET civitai_image_id = COALESCE(?, civitai_image_id),
+         civitai_nsfw_level = COALESCE(?, civitai_nsfw_level)
+     WHERE id = ?`
+  );
+
+  const tx = db.transaction(() => {
+    localRows.forEach((row, idx) => {
+      const matched =
+        (row.civitai_image_id
+          ? parsed.images.find((img) => img.id === Number(row.civitai_image_id))
+          : undefined) ||
+        parsed.images.find((img) => img.localImageId === row.image_id) ||
+        (parsed.images.length === localRows.length ? parsed.images[idx] : undefined) ||
+        (localRows.length === 1 ? parsed.images[0] : undefined);
+
+      const remoteId = matched?.id ?? null;
+      const rating = matched?.nsfwLevel ?? parsed.nsfwLevel ?? null;
+      if (remoteId !== null || rating !== null) {
+        updateStmt.run(remoteId, rating, row.id);
+      }
+    });
+  });
+  tx();
 }
 
 function resolveApiKey(deps?: CivitaiPostEditDeps): string {
@@ -249,7 +296,9 @@ export async function getCivitaiPostEditDetails(
     deps
   );
 
-  return parseRawPostToEditDetails(numericPostId, rawPost, localRows);
+  const parsed = parseRawPostToEditDetails(numericPostId, rawPost, localRows);
+  syncLocalDraftRatingsFromPost(parsed, localRows);
+  return parsed;
 }
 
 /**
@@ -619,6 +668,9 @@ export async function updateCivitaiPostEdit(
     refreshed?.rawPost && refreshed.rawPost.id
       ? parseRawPostToEditDetails(numericPostId, refreshed.rawPost, refreshedLocal)
       : current;
+  if (refreshed?.rawPost && refreshed.rawPost.id) {
+    syncLocalDraftRatingsFromPost(refreshedPost, refreshedLocal);
+  }
 
   return {
     ok: true,

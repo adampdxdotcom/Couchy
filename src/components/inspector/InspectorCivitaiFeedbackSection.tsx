@@ -17,6 +17,7 @@ import {
 } from './CivitaiPostScheduleControls.tsx';
 import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
+import { CivitaiNsfwRatingBadge } from '../civitai/CivitaiNsfwRatingBadge.tsx';
 import type {
   CivitaiCommentRecord,
   CivitaiPostStatus,
@@ -28,6 +29,7 @@ interface InspectorCivitaiFeedbackSectionProps {
   status: CivitaiPostStatus;
   primaryPostId?: number | null;
   scheduledAt?: string | null;
+  nsfwLevel?: number | null;
   primaryUrl: string;
   hasUnseenActivity: boolean;
   reactionCount: number;
@@ -64,6 +66,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   status,
   primaryPostId = null,
   scheduledAt = null,
+  nsfwLevel = null,
   primaryUrl,
   hasUnseenActivity,
   reactionCount,
@@ -184,6 +187,8 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
             </span>
             <ExternalLink className="w-2.5 h-2.5 opacity-75" />
           </a>
+
+          <CivitaiNsfwRatingBadge nsfwLevel={nsfwLevel} variant="inline" />
 
           <span className="text-[11px] font-display font-semibold text-zinc-400 uppercase tracking-wider truncate">
             {isUnpublished ? 'Civitai Post' : 'Civitai Feedback'}

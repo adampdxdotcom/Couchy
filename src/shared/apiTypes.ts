@@ -284,6 +284,7 @@ export interface CivitaiPostImageStats {
   laughCount: number;
   cryCount: number;
   commentCount: number;
+  nsfwLevel?: number | null;
 }
 
 export interface CivitaiCommentRecord {
@@ -369,6 +370,7 @@ export interface CivitaiShareSummary {
   hasActivity: boolean;
   hasUnseenActivity: boolean;
   primaryUrl: string;
+  nsfwLevel?: number | null;
 }
 
 export interface CivitaiDraftRecord {
@@ -382,6 +384,7 @@ export interface CivitaiDraftRecord {
   scheduledAt?: string | null;
   civitaiImageId: number | null;
   publishedUrl: string | null;
+  nsfwLevel?: number | null;
   reactionCount: number;
   reactionBreakdown: CivitaiReactionBreakdown;
   commentCount: number;
@@ -577,6 +580,7 @@ export interface CivitaiPostEditImage {
   index: number;
   ingestion: string | null;
   blockedFor: string | null;
+  nsfwLevel: number | null;
   localImageId: number | null;
 }
 
@@ -588,6 +592,7 @@ export interface CivitaiPostEditDetailsResponse {
   detail: string;
   publishedAt: string | null;
   modelVersionId: number | null;
+  nsfwLevel: number | null;
   editUrl: string;
   viewUrl: string;
   tags: CivitaiPostEditTag[];

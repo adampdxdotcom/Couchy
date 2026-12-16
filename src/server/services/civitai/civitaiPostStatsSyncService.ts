@@ -10,6 +10,11 @@ import {
   parseSqliteUtcMs,
   safeParseJsonArray,
 } from './civitaiDraftStatsMapper.ts';
+import { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
+import {
+  maxCivitaiNsfwLevel,
+  normalizeCivitaiNsfwLevel,
+} from '../../../shared/civitaiNsfwRating.ts';
 import type {
   CivitaiPostImageStats,
   CivitaiReactionBreakdown,
@@ -37,6 +42,7 @@ interface QueriedPostStats {
   domain: CivitaiDomain;
   civitaiImageId: number | null;
   publishedUrl: string;
+  nsfwLevel: number | null;
   reactionCount: number;
   reactionBreakdown: CivitaiReactionBreakdown;
   commentCount: number;
@@ -119,17 +125,20 @@ export async function syncPostIdStats(
   // Match Civitai post images to local Couchy draft rows in upload order (id ASC)
   const draftRowsForPost = db
     .prepare(
-      `SELECT id, image_id, status, civitai_image_id, reaction_count, comment_count,
-              heart_count, like_count, laugh_count, cry_count, comments_json
-       FROM image_civitai_drafts
-       WHERE civitai_post_id = ?
-       ORDER BY id ASC`
+      `SELECT d.id, d.image_id, d.status, d.civitai_image_id, d.civitai_nsfw_level,
+              d.reaction_count, d.comment_count, d.heart_count, d.like_count,
+              d.laugh_count, d.cry_count, d.comments_json, i.filename
+       FROM image_civitai_drafts d
+       LEFT JOIN images i ON i.id = d.image_id
+       WHERE d.civitai_post_id = ?
+       ORDER BY d.id ASC`
     )
     .all(postId) as Array<{
     id: number;
     image_id: number;
     status: string;
     civitai_image_id: number | null;
+    civitai_nsfw_level: number | null;
     reaction_count: number;
     comment_count: number;
     heart_count: number;
@@ -137,6 +146,7 @@ export async function syncPostIdStats(
     laugh_count: number;
     cry_count: number;
     comments_json: string | null;
+    filename: string | null;
   }>;
 
   const live = await queryPostStatsAcrossDomains(
@@ -146,6 +156,70 @@ export async function syncPostIdStats(
     Math.max(1, draftRowsForPost.length)
   );
   if (!live) {
+    // Draft & Scheduled posts aren't visible on /api/v1/images yet; try tRPC post.getEdit on
+    // civitai.red to backfill Civitai's assigned per-image PG-XXX rating when an API key is set.
+    let ratingChanged = false;
+    const apiKey = (appConfig.civitaiApiKey || '').trim();
+    if (apiKey && draftRowsForPost.length > 0) {
+      try {
+        const trpc = new CivitaiTrpcClient(apiKey, {
+          fetchFn,
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          domain: 'civitai.red',
+        });
+        const rawPost = await trpc.query<any>('post.getEdit', { id: postId }).catch(() => null);
+        const rawImages: any[] = Array.isArray(rawPost?.images) ? rawPost.images : [];
+        if (rawPost?.id && rawImages.length > 0) {
+          const sortedRemote = [...rawImages]
+            .filter((img) => Number(img?.id || 0) > 0)
+            .sort((a, b) => Number(a?.index ?? 0) - Number(b?.index ?? 0));
+          const postMaxLevel =
+            normalizeCivitaiNsfwLevel(rawPost?.nsfwLevel) ??
+            maxCivitaiNsfwLevel(sortedRemote.map((img) => img?.nsfwLevel));
+
+          const updateRatingStmt = db.prepare(
+            `UPDATE image_civitai_drafts
+             SET civitai_image_id = COALESCE(?, civitai_image_id),
+                 civitai_nsfw_level = COALESCE(?, civitai_nsfw_level),
+                 stats_synced_at = datetime('now')
+             WHERE id = ?`
+          );
+
+          const ratingTx = db.transaction(() => {
+            draftRowsForPost.forEach((row, idx) => {
+              const matchedRemote =
+                (row.civitai_image_id
+                  ? sortedRemote.find((img) => Number(img.id) === Number(row.civitai_image_id))
+                  : undefined) ||
+                (row.filename
+                  ? sortedRemote.find(
+                      (img) =>
+                        typeof img?.name === 'string' &&
+                        img.name.trim().toLowerCase() === row.filename!.trim().toLowerCase()
+                    )
+                  : undefined) ||
+                (sortedRemote.length === draftRowsForPost.length ? sortedRemote[idx] : undefined) ||
+                (draftRowsForPost.length === 1 ? sortedRemote[0] : undefined);
+
+              const nextImageId = matchedRemote ? Number(matchedRemote.id) : null;
+              const nextLevel =
+                normalizeCivitaiNsfwLevel(matchedRemote?.nsfwLevel) ?? postMaxLevel;
+              const prevLevel = normalizeCivitaiNsfwLevel(row.civitai_nsfw_level);
+
+              if (nextLevel !== null && nextLevel !== prevLevel) {
+                ratingChanged = true;
+              }
+              updateRatingStmt.run(nextImageId, nextLevel, row.id);
+            });
+          });
+          ratingTx();
+          return ratingChanged;
+        }
+      } catch {
+        // Non-fatal: leave stats_synced_at updated below
+      }
+    }
+
     db.prepare(
       `UPDATE image_civitai_drafts
        SET stats_synced_at = datetime('now')
@@ -226,9 +300,12 @@ export async function syncPostIdStats(
   const changed = draftRowsForPost.some((row) => {
     const matched = mappedPostImages.find((pi) => pi.localImageId === Number(row.image_id));
     const rowCivitaiImageId = matched?.civitaiImageId ?? live.civitaiImageId;
+    const rowNsfwLevel = matched?.nsfwLevel ?? live.nsfwLevel ?? null;
+    const prevNsfwLevel = normalizeCivitaiNsfwLevel(row.civitai_nsfw_level);
     return (
       row.status !== 'published' ||
       (row.civitai_image_id ? Number(row.civitai_image_id) : null) !== rowCivitaiImageId ||
+      (rowNsfwLevel !== null && rowNsfwLevel !== prevNsfwLevel) ||
       Number(row.reaction_count || 0) !== live.reactionCount ||
       Number(row.comment_count || 0) !== nextCommentCount ||
       Number(row.heart_count || 0) !== live.reactionBreakdown.heartCount ||
@@ -246,6 +323,7 @@ export async function syncPostIdStats(
      SET status = 'published',
          scheduled_at = NULL,
          civitai_image_id = COALESCE(?, civitai_image_id),
+         civitai_nsfw_level = COALESCE(?, civitai_nsfw_level),
          published_url = ?,
          reaction_count = ?,
          heart_count = ?,
@@ -267,10 +345,12 @@ export async function syncPostIdStats(
       const row = draftRowsForPost[i];
       const matched = mappedPostImages.find((pi) => pi.localImageId === Number(row.image_id));
       const rowCivitaiImageId = matched?.civitaiImageId ?? live.civitaiImageId;
+      const rowNsfwLevel = matched?.nsfwLevel ?? live.nsfwLevel ?? null;
       const rowPublishedUrl = matched?.url ?? live.publishedUrl;
 
       updateRowStmt.run(
         rowCivitaiImageId,
+        rowNsfwLevel,
         rowPublishedUrl,
         live.reactionCount,
         live.reactionBreakdown.heartCount,
@@ -333,11 +413,13 @@ export async function syncCivitaiActivityForImage(
       syncComments &&
       row.status === 'published' &&
       (!row.comments_synced_at || (Number(row.comment_count || 0) > 0 && !row.comments_json));
+    const needsRatingBackfill = normalizeCivitaiNsfwLevel(row.civitai_nsfw_level) === null;
 
     const lastSyncMs = parseSqliteUtcMs(row.stats_synced_at);
     if (
       !needsBreakdownBackfill &&
       !needsCommentBackfill &&
+      !needsRatingBackfill &&
       minIntervalMs > 0 &&
       lastSyncMs > 0 &&
       nowMs - lastSyncMs < minIntervalMs
