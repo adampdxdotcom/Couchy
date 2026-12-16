@@ -19,7 +19,6 @@ import {
   formatScheduledLabel,
 } from './CivitaiPostScheduleControls.tsx';
 import { useCivitaiDraftForm } from './useCivitaiDraftForm.ts';
-import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiDraftRecord,
   CivitaiShareEligibilityResponse,
@@ -53,7 +52,6 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
   onEditExistingPost,
   onPushToast,
 }) => {
-  const { resolveUrl } = useCivitaiRedDomain();
   const existingUnpublishedPost =
     eligibility.existingDrafts.find((d) => d.status === 'scheduled') ??
     eligibility.existingDrafts.find((d) => d.status === 'draft') ??
@@ -83,6 +81,29 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
       : shareScope === 'custom'
       ? customItems.length
       : 0;
+
+  // Resolve exact uploaded images in order for the post-submit confirmation preview
+  const uploadedPreviewItems = createdResult
+    ? createdResult.shareScope === 'stack' && stack
+      ? stack.eligibleItems
+          .filter((item) => selectedStackIds.includes(item.imageId))
+          .map((item) => ({
+            imageId: item.imageId,
+            filename: item.filename,
+            thumbnailUrl: item.thumbnailUrl,
+            width: item.width,
+            height: item.height,
+          }))
+      : createdResult.shareScope === 'custom'
+      ? customItems.map((item) => ({
+          imageId: item.imageId,
+          filename: item.filename,
+          thumbnailUrl: item.thumbnailUrl,
+          width: item.width,
+          height: item.height,
+        }))
+      : []
+    : [];
 
   return (
     <div
@@ -216,8 +237,68 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
             </div>
           )}
 
-          {/* Active Scope Summary / Stack Selector / Custom Set Mini-Gallery */}
-          {shareScope === 'stack' && stack && !createdResult ? (
+          {/* Active Scope Summary / Stack Selector / Custom Set Mini-Gallery / Uploaded Preview */}
+          {createdResult && uploadedPreviewItems.length > 1 ? (
+            <div className="space-y-2.5 pb-4 border-b border-zinc-800/80">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-zinc-300 font-medium font-mono tabular-nums">
+                  Uploaded Images ({uploadedPreviewItems.length})
+                </span>
+                <span className="text-zinc-500">Order uploaded · #1 Cover first</span>
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-60 overflow-y-auto pr-0.5">
+                {uploadedPreviewItems.map((item, idx) => (
+                  <div
+                    key={item.imageId}
+                    className="rounded-lg overflow-hidden border border-zinc-800 bg-zinc-950"
+                    title={`${item.filename} (${item.width}×${item.height})`}
+                  >
+                    <div className="relative aspect-square bg-zinc-900">
+                      <img
+                        src={item.thumbnailUrl}
+                        alt={item.filename}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                      <span
+                        className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums ${
+                          idx === 0
+                            ? 'bg-indigo-600/90 text-white'
+                            : 'bg-black/75 text-zinc-200'
+                        }`}
+                      >
+                        {idx === 0 ? '#1 Cover' : `#${idx + 1}`}
+                      </span>
+                    </div>
+                    <div className="px-1.5 py-1 text-[10px] font-mono text-zinc-400 truncate">
+                      {item.filename}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : createdResult &&
+            uploadedPreviewItems.length === 1 &&
+            uploadedPreviewItems[0].imageId !== image.id ? (
+            <div className="flex items-start gap-4 pb-4 border-b border-zinc-800/80">
+              <img
+                src={uploadedPreviewItems[0].thumbnailUrl}
+                alt={uploadedPreviewItems[0].filename}
+                className="w-20 h-20 rounded-lg object-cover bg-zinc-950 border border-zinc-800 shrink-0"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div
+                  className="font-mono text-zinc-100 truncate"
+                  title={uploadedPreviewItems[0].filename}
+                >
+                  {uploadedPreviewItems[0].filename}
+                </div>
+                <div className="text-[11px] text-zinc-400 font-mono tabular-nums">
+                  {uploadedPreviewItems[0].width}×{uploadedPreviewItems[0].height}
+                </div>
+              </div>
+            </div>
+          ) : shareScope === 'stack' && stack && !createdResult ? (
             <CivitaiStackSelector
               stack={stack}
               selectedIds={selectedStackIds}
@@ -294,19 +375,11 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
               const isPublished = !createdResult.publishFailed && createdResult.publishMode === 'publish';
               const isScheduled = !createdResult.publishFailed && createdResult.publishMode === 'schedule';
               const isWarning = Boolean(createdResult.publishFailed);
-              const rawPrimaryHref =
+              const primaryHref =
                 isPublished && createdResult.publishedUrl
                   ? createdResult.publishedUrl
                   : createdResult.draftUrl;
-              const primaryHref = resolveUrl(rawPrimaryHref);
-              const editDraftHref = resolveUrl(createdResult.draftUrl);
-              const resolvedDomain = primaryHref.includes('civitai.red')
-                ? 'civitai.red'
-                : 'civitai.com';
-              const altDomain = resolvedDomain === 'civitai.red' ? 'civitai.com' : 'civitai.red';
-              const altHref = isPublished
-                ? `https://${altDomain}/posts/${createdResult.postId}`
-                : `https://${altDomain}/posts/${createdResult.postId}/edit`;
+              const chosenDomain = createdResult.domain;
               const uploadDetail =
                 createdResult.shareScope === 'stack' || createdResult.shareScope === 'custom'
                   ? `${createdResult.uploadedCount ?? 1} ${
@@ -390,31 +463,10 @@ export const CivitaiDraftModal: React.FC<CivitaiDraftModalProps> = ({
                     >
                       <span>
                         {isPublished
-                          ? `View Published Post (${resolvedDomain})`
-                          : `Open Post Editor (${resolvedDomain})`}
+                          ? `View Published Post (${chosenDomain})`
+                          : `Open Post Editor (${chosenDomain})`}
                       </span>
                       <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                    {isPublished && (
-                      <a
-                        href={editDraftHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"
-                      >
-                        <span>Edit Post</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                    <a
-                      href={altHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 whitespace-nowrap"
-                      title="Open on the alternate Civitai domain"
-                    >
-                      <span>Try {altDomain}</span>
-                      <ExternalLink className="w-3 h-3" />
                     </a>
                     <button
                       type="button"
