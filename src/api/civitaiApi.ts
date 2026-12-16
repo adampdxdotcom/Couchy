@@ -214,15 +214,17 @@ export const civitaiApi = {
   getCivitaiBuzzDashboard: (params: {
     period: CivitaiBuzzPeriod;
     accountType?: CivitaiBuzzAccountFilter;
-    refresh?: boolean;
   }) => {
     const qs = new URLSearchParams({ period: params.period });
     if (params.accountType) qs.set('accountType', params.accountType);
-    if (params.refresh) qs.set('refresh', '1');
     return requestJson<CivitaiBuzzDashboardResponse>(`/api/civitai/buzz/dashboard?${qs.toString()}`);
   },
 
-  syncCivitaiBuzz: (payload?: { backfillDays?: number; forceFullRange?: boolean }) =>
+  syncCivitaiBuzz: (payload?: {
+    backfillDays?: number;
+    forceFullRange?: boolean;
+    onlyIfStale?: boolean;
+  }) =>
     requestJson<CivitaiBuzzSyncResponse>('/api/civitai/buzz/sync', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),

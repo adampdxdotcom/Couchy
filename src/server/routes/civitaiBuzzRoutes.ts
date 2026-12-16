@@ -1,11 +1,11 @@
 import express from 'express';
-import { appConfig } from '../config.ts';
 import {
   buildCivitaiBuzzDashboard,
   queryCivitaiBuzzTransactions,
 } from '../services/civitai/civitaiBuzzDashboardService.ts';
 import {
   isBuzzSyncStale,
+  readBuzzSyncMeta,
   syncCivitaiBuzzLedger,
 } from '../services/civitai/civitaiBuzzSyncService.ts';
 import type {
@@ -27,20 +27,13 @@ function parseAccountType(raw: unknown): CivitaiBuzzAccountFilter {
 
 /**
  * GET /api/civitai/buzz/dashboard
- * Returns balances, pool forecast, income/spend category breakdown, stacked timeline,
- * and top earning models. Triggers a bounded sync if stale or `refresh=1` is passed.
+ * Strictly read-only: returns cached balances, pool forecast, income/spend category
+ * breakdown, stacked timeline, and top earning models from SQLite.
  */
-civitaiBuzzRouter.get('/dashboard', async (req, res) => {
+civitaiBuzzRouter.get('/dashboard', (req, res) => {
   try {
     const period = parsePeriod(req.query.period);
     const accountType = parseAccountType(req.query.accountType);
-    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-
-    const hasKey = Boolean((appConfig.civitaiApiKey || '').trim());
-    if (hasKey && (forceRefresh || isBuzzSyncStale())) {
-      await syncCivitaiBuzzLedger({ forceFullRange: false });
-    }
-
     const dashboard = buildCivitaiBuzzDashboard({ period, accountType });
     res.json(dashboard);
   } catch (err: any) {
@@ -51,9 +44,25 @@ civitaiBuzzRouter.get('/dashboard', async (req, res) => {
 /**
  * POST /api/civitai/buzz/sync
  * Explicitly syncs recent Buzz transactions or performs a deeper historical backfill.
+ * Supports `{ onlyIfStale: true }` for automatic background refreshes on tab mount.
  */
 civitaiBuzzRouter.post('/sync', async (req, res) => {
   try {
+    const onlyIfStale = Boolean(req.body?.onlyIfStale);
+    if (onlyIfStale && !isBuzzSyncStale()) {
+      const sync = readBuzzSyncMeta();
+      res.json({
+        syncedAt: sync.lastSyncedAt || new Date().toISOString(),
+        insertedRows: 0,
+        fetchedPages: 0,
+        hitPageCap: false,
+        rateLimited: false,
+        warning: null,
+        sync,
+      });
+      return;
+    }
+
     const rawDays = Number(req.body?.backfillDays ?? 90);
     const backfillDays = Number.isFinite(rawDays)
       ? Math.max(7, Math.min(365, Math.trunc(rawDays)))

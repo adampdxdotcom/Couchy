@@ -1,5 +1,8 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import express from 'express';
+import http from 'http';
+import { appConfig } from '../src/server/config.ts';
 import { db, runMigrations } from '../src/server/db.ts';
 import {
   categorizeBuzzTransaction,
@@ -10,6 +13,7 @@ import {
   buildCivitaiBuzzDashboard,
   queryCivitaiBuzzTransactions,
 } from '../src/server/services/civitai/civitaiBuzzDashboardService.ts';
+import { civitaiBuzzRouter } from '../src/server/routes/civitaiBuzzRoutes.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -307,5 +311,67 @@ describe('Civitai Buzz Categorizer, Sync & Dashboard', () => {
       nowMs: Date.parse(nowIso),
     });
     assert.equal(dash.totalBalance, 5000);
+  });
+
+  it('keeps GET /dashboard strictly read-only even with ?refresh=1 and skips fresh POST /sync when onlyIfStale=true', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/civitai/buzz', civitaiBuzzRouter);
+
+    let server!: http.Server;
+    const baseUrl = await new Promise<string>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        assert.ok(addr && typeof addr === 'object');
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    });
+
+    const originalKey = appConfig.civitaiApiKey;
+    const originalFetch = globalThis.fetch;
+    let outboundCivitaiCalls = 0;
+
+    try {
+      // Simulate a configured API key and intercept any outbound Civitai traffic
+      appConfig.civitaiApiKey = 'test-key-for-readonly-check';
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('civitai.')) {
+          outboundCivitaiCalls += 1;
+          throw new Error('Unexpected outbound Civitai fetch');
+        }
+        return originalFetch(input, init);
+      }) as typeof fetch;
+
+      // 1. GET /dashboard?refresh=1 must NOT trigger any Civitai sync or mutate SQLite
+      const dashRes = await originalFetch(`${baseUrl}/api/civitai/buzz/dashboard?period=30d&refresh=1`);
+      assert.equal(dashRes.status, 200);
+      const dash = await dashRes.json();
+      assert.equal(dash.sync.lastSyncedAt, null);
+      assert.equal(outboundCivitaiCalls, 0);
+
+      // 2. When cached sync timestamp is fresh, POST /sync with onlyIfStale=true skips outbound sync
+      const freshIso = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO civitai_buzz_account_state (singleton_id, last_synced_at)
+         VALUES (1, ?)
+         ON CONFLICT(singleton_id) DO UPDATE SET last_synced_at = excluded.last_synced_at`
+      ).run(freshIso);
+
+      const skipRes = await originalFetch(`${baseUrl}/api/civitai/buzz/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onlyIfStale: true }),
+      });
+      assert.equal(skipRes.status, 200);
+      const skipBody = await skipRes.json();
+      assert.equal(skipBody.fetchedPages, 0);
+      assert.equal(skipBody.sync.lastSyncedAt, freshIso);
+      assert.equal(outboundCivitaiCalls, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      appConfig.civitaiApiKey = originalKey;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, History, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type {
@@ -33,6 +33,14 @@ const ACCOUNT_OPTIONS: Array<{ id: CivitaiBuzzAccountFilter; label: string }> = 
   { id: 'blue', label: 'Blue' },
 ];
 
+const BUZZ_AUTO_SYNC_STALE_MS = 10 * 60 * 1000;
+
+function isSyncTimestampStale(iso: string | null): boolean {
+  if (!iso) return true;
+  const parsed = Date.parse(iso);
+  return !Number.isFinite(parsed) || Date.now() - parsed >= BUZZ_AUTO_SYNC_STALE_MS;
+}
+
 function formatRelativeTime(iso: string | null): string {
   if (!iso) return 'Not synced yet';
   const ms = Date.parse(iso);
@@ -64,48 +72,83 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
   const [isBackfilling, setIsBackfilling] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [ledgerReloadToken, setLedgerReloadToken] = useState<number>(0);
+  const hasAttemptedAutoSyncRef = useRef<boolean>(false);
+  const lastRefreshTokenRef = useRef<number>(refreshToken);
+  const lastSilentRefreshTokenRef = useRef<number>(silentRefreshToken);
 
   const loadDashboard = useCallback(
-    async (forceRefresh = false, options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean }): Promise<CivitaiBuzzDashboardResponse | null> => {
       const silent = Boolean(options?.silent);
       if (!silent) {
-        if (forceRefresh) setIsSyncing(true);
-        else setIsLoading((prev) => prev || data === null);
+        setIsLoading((prev) => prev || data === null);
         setError(null);
       }
       try {
-        const res = await api.getCivitaiBuzzDashboard({
-          period,
-          accountType,
-          refresh: forceRefresh,
-        });
+        const res = await api.getCivitaiBuzzDashboard({ period, accountType });
         setData(res);
         setLedgerReloadToken((t) => t + 1);
+        return res;
       } catch (err: any) {
         if (!silent) {
           setError(err?.message || 'Failed to load Civitai Buzz dashboard.');
         }
+        return null;
       } finally {
         if (!silent) {
           setIsLoading(false);
-          setIsSyncing(false);
         }
       }
     },
     [period, accountType]
   );
 
-  useEffect(() => {
-    void loadDashboard(false);
-  }, [loadDashboard]);
+  // Explicit or stale-triggered syncs always use POST so GET remains strictly read-only
+  const handleSyncBuzz = useCallback(
+    async (options?: { onlyIfStale?: boolean }) => {
+      setIsSyncing(true);
+      setError(null);
+      try {
+        await api.syncCivitaiBuzz({
+          forceFullRange: false,
+          onlyIfStale: options?.onlyIfStale,
+        });
+        await loadDashboard({ silent: true });
+      } catch (err: any) {
+        setError(err?.message || 'Failed to sync Civitai Buzz ledger.');
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [loadDashboard]
+  );
 
   useEffect(() => {
-    if (refreshToken > 0) void loadDashboard(true);
-  }, [refreshToken]);
+    void loadDashboard().then((res) => {
+      if (
+        res &&
+        res.hasCivitaiKey &&
+        !hasAttemptedAutoSyncRef.current &&
+        isSyncTimestampStale(res.sync.lastSyncedAt)
+      ) {
+        hasAttemptedAutoSyncRef.current = true;
+        void handleSyncBuzz({ onlyIfStale: true });
+      }
+    });
+  }, [loadDashboard, handleSyncBuzz]);
 
   useEffect(() => {
-    if (silentRefreshToken > 0) void loadDashboard(false, { silent: true });
-  }, [silentRefreshToken]);
+    if (refreshToken > 0 && refreshToken !== lastRefreshTokenRef.current) {
+      lastRefreshTokenRef.current = refreshToken;
+      void handleSyncBuzz();
+    }
+  }, [refreshToken, handleSyncBuzz]);
+
+  useEffect(() => {
+    if (silentRefreshToken > 0 && silentRefreshToken !== lastSilentRefreshTokenRef.current) {
+      lastSilentRefreshTokenRef.current = silentRefreshToken;
+      void loadDashboard({ silent: true });
+    }
+  }, [silentRefreshToken, loadDashboard]);
 
   const handleBackfillYear = async () => {
     setIsBackfilling(true);
@@ -120,7 +163,7 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
           'success'
         );
       }
-      await loadDashboard(false);
+      await loadDashboard();
     } catch (err: any) {
       setError(err?.message || 'Failed to backfill older Buzz history.');
     } finally {
@@ -220,7 +263,7 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
           <button
             type="button"
             disabled={isSyncing || isBackfilling || data?.hasCivitaiKey === false}
-            onClick={() => void loadDashboard(true)}
+            onClick={() => void handleSyncBuzz()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />

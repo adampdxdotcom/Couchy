@@ -16,7 +16,8 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9980:8080"
+      # Bound to localhost by default for safety; change to "9980:8080" for LAN access (enable AUTH_ENABLED=true if exposed)
+      - "127.0.0.1:9980:8080"
     env_file:
       - .env
     extra_hosts:
@@ -45,7 +46,7 @@ services:
       retries: 3
 ```
 
-> **Port Mapping**: Host port `9980` maps to container port `8080`; change `"9980:8080"` as needed.
+> **Port Mapping**: Bound to localhost (`127.0.0.1:9980:8080`) by default so the container is not accidentally exposed on all interfaces. To access Couchy from other devices on your LAN, change it to `"9980:8080"` (or bind your specific LAN/VPN IP) and consider enabling `AUTH_ENABLED=true`.
 >
 > **Security & Network Exposure**: Couchy runs with login disabled by default (`AUTH_ENABLED=false`) for frictionless local and trusted-LAN setups. Set `AUTH_ENABLED=true` in `.env` to require an admin login backed by 30-day `HttpOnly` session cookies—create the admin account on first visit, or pre-seed/reset it with `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`. Toggling `AUTH_ENABLED` off never deletes accounts or library data. Do not expose unencrypted HTTP directly to the public internet; use HTTPS via a reverse proxy or Tailscale/VPN.
 

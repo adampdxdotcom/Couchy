@@ -9,7 +9,8 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9980:8080"
+      # Bound to localhost by default for safety; change to "9980:8080" for LAN access (enable AUTH_ENABLED=true if exposed)
+      - "127.0.0.1:9980:8080"
     env_file:
       - .env
     extra_hosts:
