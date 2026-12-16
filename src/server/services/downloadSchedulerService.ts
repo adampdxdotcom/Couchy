@@ -18,6 +18,7 @@ import {
 } from './modelManagerService.ts';
 import { VALID_LORA_CATEGORIES } from '../../shared/pillSettings.ts';
 import type { LoraCategory, ModelType } from '../../shared/types.ts';
+import { getErrorMessage, getErrorStatus } from '../../shared/errorUtils.ts';
 
 const SCHEDULER_INTERVAL_MS = 30_000;
 const MAX_UNLOCK_RETRIES = 3;
@@ -187,9 +188,9 @@ async function runClaimedScheduledJob(job: any, skipEarlyAccessRefresh = false):
       mentionAutomation: payload.mentionAutomation ?? null,
       deferAuthErrorToCaller: !skipEarlyAccessRefresh,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     const retryCount = payload.retryCount || 0;
-    if ((err?.httpStatus === 401 || err?.httpStatus === 403) && retryCount < MAX_UNLOCK_RETRIES) {
+    if ((getErrorStatus(err) === 401 || getErrorStatus(err) === 403) && retryCount < MAX_UNLOCK_RETRIES) {
       const nextRetry = retryCount + 1;
       const nextSchedule = new Date(Date.now() + RETRY_DELAY_MS).toISOString();
       const nextPayload = JSON.stringify({ ...payload, retryCount: nextRetry });
@@ -210,7 +211,7 @@ async function runClaimedScheduledJob(job: any, skipEarlyAccessRefresh = false):
       `UPDATE download_jobs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`
-    ).run(err?.message || 'Scheduled download failed', job.id);
+    ).run(getErrorMessage(err, 'Scheduled download failed'), job.id);
   }
 }
 

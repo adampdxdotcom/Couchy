@@ -12,6 +12,7 @@ import { CivitaiBuzzCategoryBreakdown } from './CivitaiBuzzCategoryBreakdown.tsx
 import { CivitaiBuzzLedgerTable } from './CivitaiBuzzLedgerTable.tsx';
 import { CivitaiBuzzTimelineChart } from './CivitaiBuzzTimelineChart.tsx';
 import { formatBuzzAccountLabel, formatBuzzCompact } from './civitaiBuzzVisuals.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiBuzzTabProps {
   refreshToken: number;
@@ -88,9 +89,9 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
         setData(res);
         setLedgerReloadToken((t) => t + 1);
         return res;
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!silent) {
-          setError(err?.message || 'Failed to load Civitai Buzz dashboard.');
+          setError(getErrorMessage(err, 'Failed to load Civitai Buzz dashboard.'));
         }
         return null;
       } finally {
@@ -113,8 +114,8 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
           onlyIfStale: options?.onlyIfStale,
         });
         await loadDashboard({ silent: true });
-      } catch (err: any) {
-        setError(err?.message || 'Failed to sync Civitai Buzz ledger.');
+      } catch (err: unknown) {
+        setError(getErrorMessage(err, 'Failed to sync Civitai Buzz ledger.'));
       } finally {
         setIsSyncing(false);
       }
@@ -164,8 +165,8 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
         );
       }
       await loadDashboard();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to backfill older Buzz history.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to backfill older Buzz history.'));
     } finally {
       setIsBackfilling(false);
     }

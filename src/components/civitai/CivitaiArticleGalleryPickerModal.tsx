@@ -3,6 +3,7 @@ import { Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
+import { getErrorMessage, isAbortError } from '../../shared/errorUtils.ts';
 
 const PAGE_SIZE = 30;
 
@@ -47,9 +48,9 @@ export const CivitaiArticleGalleryPickerModal: React.FC<CivitaiArticleGalleryPic
         setImages((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
         setPage(targetPage);
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setError(err?.message || 'Failed to load gallery images.');
+      } catch (err: unknown) {
+        if (isAbortError(err)) return;
+        setError(getErrorMessage(err, 'Failed to load gallery images.'));
       } finally {
         setIsLoading(false);
       }

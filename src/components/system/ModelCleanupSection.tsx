@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, HardDrive, Loader2, RefreshCw, ShieldCheck, Trash2, AlertTriangle } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { ModelCleanupStatus } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface ModelCleanupSectionProps {
   initialStatus?: ModelCleanupStatus | null;
@@ -38,8 +39,8 @@ export const ModelCleanupSection: React.FC<ModelCleanupSectionProps> = ({
       const next = await api.getModelCleanupStatus();
       setStatus(next);
       setHoursInput(String(next.retentionHours));
-    } catch (err: any) {
-      onFeedback(`Failed to load model cleanup status: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      onFeedback(`Failed to load model cleanup status: ${getErrorMessage(err, 'Unknown error')}`);
     }
   };
 
@@ -57,8 +58,8 @@ export const ModelCleanupSection: React.FC<ModelCleanupSectionProps> = ({
           ? `Automatic copied-model cleanup enabled (${next.retentionHours}h retention after verification).`
           : 'Automatic copied-model cleanup disabled.'
       );
-    } catch (err: any) {
-      onFeedback(`Failed to update cleanup toggle: ${err?.message}`);
+    } catch (err: unknown) {
+      onFeedback(`Failed to update cleanup toggle: ${getErrorMessage(err)}`);
     } finally {
       setIsBusy(false);
     }
@@ -72,8 +73,8 @@ export const ModelCleanupSection: React.FC<ModelCleanupSectionProps> = ({
       const next = await api.updateModelCleanupConfig({ retentionHours: clamped });
       setStatus(next);
       onFeedback(`Saved cleanup retention window: ${next.retentionHours} hour(s) after copy verification.`);
-    } catch (err: any) {
-      onFeedback(`Failed to save retention hours: ${err?.message}`);
+    } catch (err: unknown) {
+      onFeedback(`Failed to save retention hours: ${getErrorMessage(err)}`);
     } finally {
       setIsBusy(false);
     }
@@ -104,8 +105,8 @@ export const ModelCleanupSection: React.FC<ModelCleanupSectionProps> = ({
           await onRefreshAll();
         }
       }
-    } catch (err: any) {
-      onFeedback(`Model cleanup error: ${err?.message || 'Request failed'}`);
+    } catch (err: unknown) {
+      onFeedback(`Model cleanup error: ${getErrorMessage(err, 'Request failed')}`);
     } finally {
       setIsBusy(false);
     }

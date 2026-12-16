@@ -15,6 +15,7 @@ import type {
   CivitaiAnalyticsBriefRecord,
 } from '../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../shared/civitaiAnalyticsDigestTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiInsightsAiBriefCardProps {
   windowDays: CivitaiDigestWindowDays;
@@ -69,8 +70,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
       setSelectedId((prev) =>
         prev && res.items.some((b) => b.id === prev) ? prev : (res.items[0]?.id ?? null)
       );
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load AI performance briefs.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to load AI performance briefs.'));
     }
   }, []);
 
@@ -93,8 +94,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
       setBriefs((prev) => [res.brief, ...prev]);
       setSelectedId(res.brief.id);
       setCustomQuestion('');
-    } catch (err: any) {
-      setError(err?.message || 'Local LLM analysis failed.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Local LLM analysis failed.'));
     } finally {
       setIsGenerating(false);
     }
@@ -111,9 +112,9 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
     try {
       const res = await api.askCivitaiAnalyticsBriefFollowup(activeBrief.id, trimmed);
       setBriefs((prev) => prev.map((b) => (b.id === res.brief.id ? res.brief : b)));
-    } catch (err: any) {
+    } catch (err: unknown) {
       setFollowupInput(trimmed);
-      setError(err?.message || 'Follow-up question failed.');
+      setError(getErrorMessage(err, 'Follow-up question failed.'));
     } finally {
       setPendingFollowup(null);
       setIsAskingFollowup(false);
@@ -129,8 +130,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
         if (selectedId === id) setSelectedId(next[0]?.id ?? null);
         return next;
       });
-    } catch (err: any) {
-      setError(err?.message || 'Failed to delete saved brief.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to delete saved brief.'));
     }
   };
 

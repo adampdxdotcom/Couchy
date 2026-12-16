@@ -14,6 +14,7 @@ import type {
   SavedSearchPreset,
   WorkflowLibraryItem,
 } from '../shared/types.ts';
+import { isAbortError } from '../shared/errorUtils.ts';
 
 export const INITIAL_FILTERS: GalleryFilterState = {
   query: '',
@@ -197,8 +198,8 @@ export function useWorkspaceData(activeTab: WorkspaceTab = 'gallery') {
           page: resolvedPage,
           totalPages: resolvedTotalPages,
         };
-      } catch (err: any) {
-        if (err?.name === 'AbortError' || seq !== galleryQuerySeqRef.current) return null;
+      } catch (err: unknown) {
+        if (isAbortError(err) || seq !== galleryQuerySeqRef.current) return null;
         console.error('Failed to query gallery images:', err);
         return null;
       } finally {

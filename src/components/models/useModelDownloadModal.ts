@@ -22,6 +22,7 @@ import type {
   LoraMentionAutomation,
   ModelType,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export type RegisterStartedDownloadFn = (
   jobId: number,
@@ -296,9 +297,9 @@ export function useModelDownloadModal({
               if (isScheduled) scheduledCount += 1;
               else startedCount += 1;
             }
-          } catch (err: any) {
+          } catch (err: unknown) {
             failedFiles.push(file);
-            errors.push(`${file.filename}: ${err?.message || 'Download could not start'}`);
+            errors.push(`${file.filename}: ${getErrorMessage(err, 'Download could not start')}`);
           }
         }
 
@@ -379,8 +380,8 @@ export function useModelDownloadModal({
       setPendingDownload(null);
       setSelectedFiles([]);
       await onRefreshDownloads();
-    } catch (err: any) {
-      setDlError(err.message || 'Download could not start');
+    } catch (err: unknown) {
+      setDlError(getErrorMessage(err, 'Download could not start'));
     } finally {
       setIsSubmitting(false);
     }

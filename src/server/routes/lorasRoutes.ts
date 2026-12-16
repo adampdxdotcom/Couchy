@@ -4,6 +4,7 @@ import { updateLoraCategory } from '../services/characterService.ts';
 import { triggerBackgroundCivitaiLinkHealOnce } from '../services/civitai/civitaiModelEnrichmentService.ts';
 import { updateLoraMentionConfig, updateLoraVisibility } from '../services/modelInventoryService.ts';
 import { suggestTriggerWordForLora } from '../services/loraTriggerExtractor.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export const lorasRouter = Router();
 
@@ -18,8 +19,8 @@ lorasRouter.get('/loras', (req, res) => {
       triggerBackgroundCivitaiLinkHealOnce();
     }
     res.json({ items: listLoraExplorerItems({ compact }) });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to list LoRAs' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to list LoRAs') });
   }
 });
 
@@ -35,8 +36,8 @@ lorasRouter.get('/loras/suggest-trigger', (req, res) => {
       return;
     }
     res.json(suggestTriggerWordForLora(filename));
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to inspect LoRA trigger word' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to inspect LoRA trigger word') });
   }
 });
 
@@ -53,8 +54,8 @@ lorasRouter.patch('/loras/classify', (req, res) => {
     }
     updateLoraCategory(String(loraName), loraCategory || 'other', userNotes);
     res.json({ ok: true, items: listLoraExplorerItems() });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to classify LoRA' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to classify LoRA') });
   }
 });
 
@@ -71,8 +72,8 @@ lorasRouter.patch('/loras/visibility', (req, res) => {
     }
     updateLoraVisibility(String(loraName), Boolean(isHidden));
     res.json({ ok: true, items: listLoraExplorerItems() });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to update LoRA visibility' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to update LoRA visibility') });
   }
 });
 
@@ -109,7 +110,7 @@ lorasRouter.patch('/loras/mention-config', (req, res) => {
     });
 
     res.json({ ok: true, items: listLoraExplorerItems() });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to update LoRA mention settings' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to update LoRA mention settings') });
   }
 });

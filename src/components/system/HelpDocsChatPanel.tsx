@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { ArrowRight, Bot, Loader2, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { HelpChatMessage, LmStudioStatus } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface HelpDocsChatPanelProps {
   lmStatus: LmStudioStatus;
@@ -63,8 +64,8 @@ export const HelpDocsChatPanel: React.FC<HelpDocsChatPanelProps> = ({
         modelUsed: res.modelUsed,
       };
       setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to get an answer from the Local LLM.');
+    } catch (err: unknown) {
+      setErrorMsg(getErrorMessage(err, 'Failed to get an answer from the Local LLM.'));
     } finally {
       setIsAsking(false);
     }

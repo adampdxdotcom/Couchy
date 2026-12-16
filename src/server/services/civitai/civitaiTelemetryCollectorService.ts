@@ -7,6 +7,7 @@ import type {
   CivitaiTelemetrySourceHealth,
   CivitaiTelemetrySourceKey,
 } from '../../../shared/civitaiPerformanceTypes.ts';
+import { getErrorMessage, getErrorStatus } from '../../../shared/errorUtils.ts';
 
 const BUZZ_COMP_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 const STANDARD_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -461,9 +462,9 @@ export async function syncCivitaiTelemetryIfDue(options?: {
         itemsLastRun: count,
         lastError: null,
       });
-    } catch (err: any) {
-      const msg = err?.message || `Failed to collect ${sourceKey}`;
-      const isGated = err?.status === 404 || err?.status === 403;
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, `Failed to collect ${sourceKey}`);
+      const isGated = getErrorStatus(err) === 404 || getErrorStatus(err) === 403;
       result.errors.push(`${sourceKey}: ${msg}`);
       saveCollectorState({
         sourceKey,

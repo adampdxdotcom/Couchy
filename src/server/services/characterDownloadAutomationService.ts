@@ -24,6 +24,7 @@ import {
   normalizeResolutionSelectorRatio,
   type CharacterDownloadAutomation,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 const WATCHER_INTERVAL_MS = 15_000;
 let watcherTimer: ReturnType<typeof setInterval> | null = null;
@@ -459,8 +460,8 @@ export async function processPendingLoraHeadshotTasks(): Promise<void> {
 
       try {
         await dispatchHeadshotGeneration(task, comfyLoraPath);
-      } catch (err: any) {
-        const msg = err?.message || 'Failed to submit headshot generation';
+      } catch (err: unknown) {
+        const msg = getErrorMessage(err, 'Failed to submit headshot generation');
         db.prepare(
           `UPDATE pending_lora_character_tasks
            SET status = 'failed', error_message = ?, updated_at = datetime('now')

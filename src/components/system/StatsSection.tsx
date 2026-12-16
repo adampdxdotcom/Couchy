@@ -9,6 +9,7 @@ import type {
   StatsGranularity,
   StatsPeriod,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 const PERIOD_OPTIONS: Array<{ id: StatsPeriod; label: string }> = [
   { id: 'day', label: 'Day' },
@@ -158,8 +159,8 @@ export const StatsSection: React.FC = () => {
       });
       setStats(res);
       setSelectedIndex(null);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load generation stats.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to load generation stats.'));
     } finally {
       setIsLoading(false);
     }

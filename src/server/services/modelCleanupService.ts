@@ -14,6 +14,7 @@ import {
 } from './settingsService.ts';
 import { invalidateStorageUsageStatsCache } from './storageStatsService.ts';
 import type { ModelCleanupCandidate, ModelCleanupStatus } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 const COPY_STABILITY_MS = 60_000;
 const CLEANUP_TICK_MS = 15 * 60_000;
@@ -357,8 +358,8 @@ export async function scanAndCleanCopiedDownloads(options?: {
                 ).toFixed(1)} MB freed; verified copy at ${matchedComfy.fullPath})`
               );
             }
-          } catch (err: any) {
-            logger.warn('ModelCleanup', `Failed to remove duplicate ${dl.fullPath}: ${err?.message}`);
+          } catch (err: unknown) {
+            logger.warn('ModelCleanup', `Failed to remove duplicate ${dl.fullPath}: ${getErrorMessage(err)}`);
           }
         }
       }
@@ -377,7 +378,7 @@ export async function scanAndCleanCopiedDownloads(options?: {
       lastDeletedBytes = freedBytes;
       lastCleanupAt = nowIso;
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     logger.error('ModelCleanup', 'Model cleanup scan failed', err);
   } finally {
     isCleanupRunning = false;

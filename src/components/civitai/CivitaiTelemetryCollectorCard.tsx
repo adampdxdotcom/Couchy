@@ -5,6 +5,7 @@ import type {
   CivitaiTelemetrySourceHealth,
   CivitaiTelemetryStatusResponse,
 } from '../../shared/civitaiPerformanceTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiTelemetryCollectorCardProps {
   refreshToken?: number;
@@ -70,8 +71,8 @@ export const CivitaiTelemetryCollectorCard: React.FC<CivitaiTelemetryCollectorCa
     try {
       const res = await api.collectCivitaiTelemetryNow();
       setData(res.status);
-    } catch (err: any) {
-      setError(err?.message || 'Collection failed.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Collection failed.'));
     } finally {
       setIsCollecting(false);
     }

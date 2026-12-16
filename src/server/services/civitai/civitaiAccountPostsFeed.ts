@@ -1,5 +1,6 @@
 import { getCivitaiHeaders, type CivitaiDomain } from './civitaiHttpAndParse.ts';
 import type { CivitaiPostImageStats } from '../../../shared/apiTypes.ts';
+import { isAbortError } from '../../../shared/errorUtils.ts';
 
 const REQUEST_TIMEOUT_MS = 9000;
 export const MAX_FEED_PAGES = 2;
@@ -138,9 +139,9 @@ export async function fetchCreatorImagesForDomain(
       const rawNext = data?.metadata?.nextPage;
       const safeNext = toSafeHttpUrl(rawNext);
       nextUrl = safeNext && safeNext.includes(domain) ? safeNext : null;
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timer);
-      status = err?.name === 'AbortError' ? 'timeout' : 'err';
+      status = isAbortError(err) ? 'timeout' : 'err';
       break;
     }
   }

@@ -10,6 +10,7 @@ import {
 } from './civitaiMultipartUploader.ts';
 
 import type { CivitaiDomain } from '../../../shared/apiTypes.ts';
+import { isAbortError } from '../../../shared/errorUtils.ts';
 
 const CIVITAI_BASE_URL = 'https://civitai.com';
 const CIVITAI_RED_BASE_URL = 'https://civitai.red';
@@ -151,8 +152,8 @@ export class CivitaiTrpcClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await this.fetchFn(url, { ...init, signal: controller.signal });
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || controller.signal.aborted) {
+    } catch (err: unknown) {
+      if (isAbortError(err) || controller.signal.aborted) {
         throw new CivitaiTrpcError(
           `${contextLabel} timed out after ${Math.round(timeoutMs / 1000)}s.`,
           504
@@ -379,7 +380,7 @@ export class CivitaiTrpcClient {
                   },
                 });
             break;
-          } catch (err: any) {
+          } catch (err: unknown) {
             lastErr = err instanceof Error ? err : new Error(formatNetworkError(err, 'upload error'));
             console.warn(
               `[CivitaiModelUpload] Part ${partIndex}/${totalParts} attempt ${attempt}/3 failed: ${lastErr.message}`

@@ -3,6 +3,7 @@ import { api } from '../../api/client.ts';
 import type { ActivePreviewDownloadEntry } from '../ModelDownloaderTab.tsx';
 import { getDownloaderCardKey } from '../ModelDownloaderTab.tsx';
 import type { ExternalModelSearchResult } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 /**
  * Manages lifted downloader search state, active preview stack, and background polling
@@ -109,8 +110,8 @@ export function useModelDownloaderState(
       setSearchResults(res.items || []);
       setSearchNotice(res.notice || null);
       setSearchBatchTimestamp(Date.now());
-    } catch (err: any) {
-      setSearchError(err.message || 'External model search failed');
+    } catch (err: unknown) {
+      setSearchError(getErrorMessage(err, 'External model search failed'));
     } finally {
       setIsSearchingExt(false);
     }

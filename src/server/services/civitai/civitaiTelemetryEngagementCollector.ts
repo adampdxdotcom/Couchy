@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { getCivitaiHeaders } from './civitaiHttpClient.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 const ENGAGEMENT_ENDPOINT = 'https://civitai.com/api/v1/creator/engagement';
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -120,14 +121,14 @@ export async function collectCivitaiCreatorEngagement(options: {
         headers,
         signal: controller.signal,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timer);
       return {
         status: 'error',
         insertedCount: 0,
         scannedItems: collected.length,
         hasViews: false,
-        note: err?.message || 'Network error probing creator engagement endpoint',
+        note: getErrorMessage(err, 'Network error probing creator engagement endpoint'),
       };
     } finally {
       clearTimeout(timer);

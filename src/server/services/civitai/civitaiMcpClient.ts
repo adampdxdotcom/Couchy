@@ -1,3 +1,4 @@
+import { isAbortError } from '../../../shared/errorUtils.ts';
 export const CIVITAI_MCP_URL = 'https://mcp.civitai.com/mcp';
 
 /**
@@ -133,8 +134,8 @@ export class CivitaiMcpClient {
       if (sid) this.sessionId = sid;
 
       text = await res.text();
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || controller.signal.aborted) {
+    } catch (err: unknown) {
+      if (isAbortError(err) || controller.signal.aborted) {
         throw new Error(`Civitai MCP request timed out after ${Math.round(timeoutMs / 1000)}s.`);
       }
       throw err;

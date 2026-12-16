@@ -15,6 +15,7 @@ import {
   setSetting,
 } from './settingsService.ts';
 import type { VisualTagItem, VisualTaggerStatus } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 const HF_MODEL_URL =
   'https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx';
@@ -180,8 +181,8 @@ export async function ensureTaggerModelDownloaded(): Promise<boolean> {
     tagDefinitions = null;
     ortSession = null;
     return true;
-  } catch (err: any) {
-    downloadError = err?.message || 'Failed to download WD14 tagger model';
+  } catch (err: unknown) {
+    downloadError = getErrorMessage(err, 'Failed to download WD14 tagger model');
     return false;
   } finally {
     isDownloading = false;
@@ -566,8 +567,8 @@ export async function startVisualTaggerQueue(): Promise<void> {
 
       try {
         await tagSingleImageById(nextRow.id);
-      } catch (err: any) {
-        lastError = err?.message || `Error tagging image #${nextRow.id}`;
+      } catch (err: unknown) {
+        lastError = getErrorMessage(err, `Error tagging image #${nextRow.id}`);
         // Mark scanned so one corrupt image never blocks the entire queue
         db.prepare("UPDATE images SET visual_tags_scanned_at = datetime('now') WHERE id = ?").run(
           nextRow.id

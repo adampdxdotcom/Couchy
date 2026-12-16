@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { GenerationReadinessResponse } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface GenerationReadinessCardProps {
   onRefreshAll?: () => Promise<void>;
@@ -38,8 +39,8 @@ export const GenerationReadinessCard: React.FC<GenerationReadinessCardProps> = (
       setReadiness(res);
       setSelectedUnet(res.defaultUnetName || res.availableUnets[0] || '');
       onReadinessUpdated?.(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to check generation readiness.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to check generation readiness.'));
     } finally {
       setIsLoading(false);
     }
@@ -65,8 +66,8 @@ export const GenerationReadinessCard: React.FC<GenerationReadinessCardProps> = (
       setSavedMsg(`Default Krea 2 base model set to ${updated.defaultUnetName}.`);
       setTimeout(() => setSavedMsg(null), 3500);
       await onRefreshAll?.();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to save default base model.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to save default base model.'));
     } finally {
       setIsSavingUnet(false);
     }

@@ -10,6 +10,7 @@ import type {
 import { INITIAL_FILTERS } from '../../hooks/useWorkspaceData.ts';
 import { lazyNamed } from '../../utils/lazyWithRetry.ts';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
+import { getErrorMessage, isAbortError } from '../../shared/errorUtils.ts';
 
 const CivitaiRichTextEditor = lazyNamed(
   () => import('./CivitaiRichTextEditor.tsx'),
@@ -91,9 +92,9 @@ export const CivitaiSampleImagePicker: React.FC<CivitaiSampleImagePickerProps> =
         setImages((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
         setPage(targetPage);
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setError(err?.message || 'Failed to load character gallery images.');
+      } catch (err: unknown) {
+        if (isAbortError(err)) return;
+        setError(getErrorMessage(err, 'Failed to load character gallery images.'));
       } finally {
         setIsLoading(false);
       }

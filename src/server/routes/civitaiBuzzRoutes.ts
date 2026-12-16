@@ -12,6 +12,7 @@ import type {
   CivitaiBuzzAccountFilter,
   CivitaiBuzzPeriod,
 } from '../../shared/civitaiBuzzTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export const civitaiBuzzRouter = express.Router();
 
@@ -36,8 +37,8 @@ civitaiBuzzRouter.get('/dashboard', (req, res) => {
     const accountType = parseAccountType(req.query.accountType);
     const dashboard = buildCivitaiBuzzDashboard({ period, accountType });
     res.json(dashboard);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to load Civitai Buzz dashboard.' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai Buzz dashboard.') });
   }
 });
 
@@ -71,8 +72,8 @@ civitaiBuzzRouter.post('/sync', async (req, res) => {
 
     const result = await syncCivitaiBuzzLedger({ backfillDays, forceFullRange });
     res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to sync Civitai Buzz ledger.' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to sync Civitai Buzz ledger.') });
   }
 });
 
@@ -101,7 +102,7 @@ civitaiBuzzRouter.get('/transactions', (req, res) => {
       offset: Number.isFinite(offset) ? offset : 0,
     });
     res.json(payload);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to query Buzz transactions.' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to query Buzz transactions.') });
   }
 });

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { api } from '../../api/client.ts';
 import { matchAspectRatioPreset } from '../../shared/utils.ts';
 import type { ImageLoraRecord, ImageRecord } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export interface InspectorEditableGenParams {
   checkpointName: string;
@@ -153,9 +154,9 @@ export function useInspectorReproduction({
         `Submitted to ComfyUI — will stack automatically on completion (Prompt ID: ${res.job.comfyui_prompt_id})`
       );
       onUpdated();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setReproStatusIsError(true);
-      setReproStatusMsg(err.message || 'Failed to run workflow');
+      setReproStatusMsg(getErrorMessage(err, 'Failed to run workflow'));
     } finally {
       setIsRunningWorkflow(false);
     }
@@ -172,9 +173,9 @@ export function useInspectorReproduction({
         `Upscale queued at ${res.targetMegapixels.toFixed(1)} MP — will stack automatically on completion`
       );
       onUpdated();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setReproStatusIsError(true);
-      setReproStatusMsg(err.message || 'Failed to queue image upscale');
+      setReproStatusMsg(getErrorMessage(err, 'Failed to queue image upscale'));
     } finally {
       setIsUpscalingImage(false);
     }

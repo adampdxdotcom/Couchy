@@ -7,6 +7,7 @@ import type {
   PillTypeSettings,
   VisualTaggerStatus,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface UseSystemConfigAndToolsParams {
   healthData: any;
@@ -142,7 +143,7 @@ export function useSystemConfigAndTools({
       setIntegrityOk(backupsRes.integrityOk);
       setTaggerStatus(taggerRes);
       onHydrateLmStudio(lmRes);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load system details:', err);
     }
   }, [onHydrateLmStudio]);
@@ -166,8 +167,8 @@ export function useSystemConfigAndTools({
       await api.updateConfig(opts.patch);
       flashBanner(opts.enabled ? opts.enabledMsg : opts.disabledMsg, opts.durationMs ?? 3000);
       await onRefreshAll();
-    } catch (err: any) {
-      setBackupMsg(`Failed to update ${opts.errorLabel}: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Failed to update ${opts.errorLabel}: ${getErrorMessage(err)}`);
     }
   };
 
@@ -284,8 +285,8 @@ export function useSystemConfigAndTools({
       await api.updateConfig({ pillTypeSettings: normalized });
       flashBanner('Updated pill colors & @mention settings.', 2500);
       await onRefreshAll();
-    } catch (err: any) {
-      setBackupMsg(`Failed to update pill settings: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Failed to update pill settings: ${getErrorMessage(err)}`);
     }
   };
 
@@ -295,8 +296,8 @@ export function useSystemConfigAndTools({
     try {
       const res = await api.testComfyUi(comfyuiUrl);
       setConnTestResult(res);
-    } catch (err: any) {
-      setConnTestResult({ online: false, error: err.message });
+    } catch (err: unknown) {
+      setConnTestResult({ online: false, error: getErrorMessage(err) });
     } finally {
       setIsTestingConn(false);
     }
@@ -313,8 +314,8 @@ export function useSystemConfigAndTools({
           : 'Visual Keyword Tagging disabled and background scan paused.',
         4000
       );
-    } catch (err: any) {
-      setBackupMsg(`Tagger error: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Tagger error: ${getErrorMessage(err)}`);
     } finally {
       setIsUpdatingTagger(false);
     }
@@ -328,8 +329,8 @@ export function useSystemConfigAndTools({
     try {
       const nextStatus = await api.updateVisualTaggerConfig(payload);
       setTaggerStatus(nextStatus);
-    } catch (err: any) {
-      setBackupMsg(`Tagger config error: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Tagger config error: ${getErrorMessage(err)}`);
     } finally {
       setIsUpdatingTagger(false);
     }
@@ -342,8 +343,8 @@ export function useSystemConfigAndTools({
     try {
       const nextStatus = await api.controlVisualTaggerQueue(action);
       setTaggerStatus(nextStatus);
-    } catch (err: any) {
-      setBackupMsg(`Tagger queue error: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Tagger queue error: ${getErrorMessage(err)}`);
     } finally {
       setIsUpdatingTagger(false);
     }
@@ -366,8 +367,8 @@ export function useSystemConfigAndTools({
       setBackupMsg(
         `Restored annotations: ${res.restoredCounts.ratings} ratings, ${res.restoredCounts.characters} characters, ${res.restoredCounts.collections} collections.`
       );
-    } catch (err: any) {
-      setBackupMsg(`Restore error: ${err.message}`);
+    } catch (err: unknown) {
+      setBackupMsg(`Restore error: ${getErrorMessage(err)}`);
     }
   };
 

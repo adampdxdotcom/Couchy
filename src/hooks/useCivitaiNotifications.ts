@@ -6,6 +6,7 @@ import type {
   CivitaiUnseenActivityItem,
 } from '../shared/apiTypes.ts';
 import type { AppToastMessage } from '../shared/types.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 interface UseCivitaiNotificationsParams {
   refreshVersion: number;
@@ -201,8 +202,8 @@ export function useCivitaiNotifications({
       // Clear the unseen-activity filter so the gallery returns to showing all images
       const clearedUnseenFilter = onClearGalleryUnseenFilter?.() ?? false;
       await onRefreshAll({ skipGalleryFetch: clearedUnseenFilter });
-    } catch (err: any) {
-      pushToast(err?.message || 'Failed to mark Civitai activity as seen', 'error');
+    } catch (err: unknown) {
+      pushToast(getErrorMessage(err, 'Failed to mark Civitai activity as seen'), 'error');
     }
   }, [onClearGalleryUnseenFilter, onRefreshAll, pushToast]);
 

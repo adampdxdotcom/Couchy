@@ -30,6 +30,7 @@ import type {
   CivitaiShareStackItem,
   CivitaiShareUploadMode,
 } from '../../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 export type CivitaiDraftShareDeps = CivitaiMcpClientDeps & CivitaiPostPublishDeps;
 
@@ -138,9 +139,9 @@ function resolvePublishIntent(request: CivitaiShareDraftRequest): {
         publishMode,
         scheduledAt: validatePostScheduleTimestamp(request.scheduledAt),
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof CivitaiPostPublishValidationError) {
-        throw new CivitaiShareValidationError(err.message);
+        throw new CivitaiShareValidationError(getErrorMessage(err));
       }
       throw err;
     }
@@ -191,7 +192,7 @@ async function finalizeDraftPublishState(params: {
       publishedUrl: published.publishedUrl,
       scheduledAt: published.scheduledAt,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       publishMode: 'draft',
       draft: params.fallbackDraft,
@@ -199,8 +200,7 @@ async function finalizeDraftPublishState(params: {
       scheduledAt: null,
       publishFailed: true,
       publishWarning:
-        err?.message ||
-        'Your image was saved as a private Civitai draft, but publishing could not be completed automatically.',
+        getErrorMessage(err, 'Your image was saved as a private Civitai draft, but publishing could not be completed automatically.'),
     };
   }
 }

@@ -17,6 +17,7 @@ import {
   listMyCivitaiUploads,
   syncLinkedModelsCivitaiStats,
 } from '../services/civitai/civitaiCreatorModelsService.ts';
+import { getErrorMessage, getErrorStatus } from '../../shared/errorUtils.ts';
 
 export const modelsRouter = Router();
 
@@ -28,8 +29,8 @@ modelsRouter.get('/models/inventory', (req, res) => {
   try {
     const compact = req.query.mode === 'compact';
     res.json({ items: listModelInventory({ compact }) });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to list model inventory' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to list model inventory') });
   }
 });
 
@@ -41,8 +42,8 @@ modelsRouter.post('/models/sync', async (_req, res) => {
   try {
     const items = await syncModelInventory();
     res.json({ items });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to sync model inventory' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to sync model inventory') });
   }
 });
 
@@ -55,8 +56,8 @@ modelsRouter.post('/models/civitai-heal', async (_req, res) => {
   try {
     const summary = await healExistingCivitaiLinks();
     res.json({ ok: true, ...summary });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to heal Civitai links' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to heal Civitai links') });
   }
 });
 
@@ -84,9 +85,9 @@ modelsRouter.post('/models/:id/civitai-fetch', async (req, res) => {
       recommendedWeight: result.meta.recommendedWeight,
       previewCount: result.cachedPreviews.length,
     });
-  } catch (err: any) {
-    const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
-    res.status(status).json({ error: err?.message || 'Failed to fetch model details' });
+  } catch (err: unknown) {
+    const status = getErrorStatus(err) ?? 500;
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to fetch model details') });
   }
 });
 
@@ -99,8 +100,8 @@ modelsRouter.get('/models/civitai-uploads', async (req, res) => {
     const forceRefresh = req.query.refresh === '1';
     const result = await listMyCivitaiUploads({ forceRefresh });
     res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to load Civitai uploads' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Civitai uploads') });
   }
 });
 
@@ -144,9 +145,9 @@ modelsRouter.post('/models/:id/civitai-link', async (req, res) => {
       filledTriggerWord: result.filledTriggerWord,
       filledDefaultStrength: result.filledDefaultStrength,
     });
-  } catch (err: any) {
-    const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
-    res.status(status).json({ error: err?.message || 'Failed to link Civitai model' });
+  } catch (err: unknown) {
+    const status = getErrorStatus(err) ?? 500;
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to link Civitai model') });
   }
 });
 
@@ -174,8 +175,8 @@ modelsRouter.post('/models/:id/civitai-stats-refresh', async (req, res) => {
       isOwnUpload: Boolean(syncRes.isOwnUpload),
       syncedAt: syncRes.syncedAt ?? null,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to refresh Civitai model stats' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to refresh Civitai model stats') });
   }
 });
 
@@ -239,8 +240,8 @@ modelsRouter.get('/models/:name/impact', (req, res) => {
       workflows,
       characters,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to compute model impact report' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to compute model impact report') });
   }
 });
 
@@ -258,8 +259,8 @@ modelsRouter.patch('/models/:id/visibility', (req, res) => {
     const { isHidden } = req.body || {};
     updateModelVisibility(modelId, Boolean(isHidden));
     res.json({ ok: true, items: listModelInventory() });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to update model visibility' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to update model visibility') });
   }
 });
 
@@ -277,7 +278,7 @@ modelsRouter.patch('/models/:id/config', (req, res) => {
     const { name, mentionEnabled, nickname, llmDescription, userNotes } = req.body || {};
     updateModelConfig(modelId, { name, mentionEnabled, nickname, llmDescription, userNotes });
     res.json({ ok: true, items: listModelInventory() });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to update model settings' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to update model settings') });
   }
 });

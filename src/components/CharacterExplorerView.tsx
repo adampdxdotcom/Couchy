@@ -215,7 +215,7 @@ export const CharacterExplorerView: React.FC<CharacterExplorerViewProps> = ({
         onPushToast(`Set ${selectedCharacter.name}'s portrait`, 'success');
       }
       setTimeout(() => setStatusMessage(null), 3000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to set character portrait:', err);
       setOptimisticPortrait(null);
       setStatusMessage('Failed to set character portrait.');

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client.ts';
 import type { GalleryFilterState, ImageRecord } from '../shared/types.ts';
+import { isAbortError } from '../shared/errorUtils.ts';
 
 /**
  * Fetches a scoped subset of gallery images on demand for entity detail views
@@ -44,8 +45,8 @@ export function useScopedGalleryImages(
         if (seq !== seqRef.current) return;
         setItems(res.items || []);
       })
-      .catch((err: any) => {
-        if (err?.name === 'AbortError' || seq !== seqRef.current) return;
+      .catch((err: unknown) => {
+        if (isAbortError(err) || seq !== seqRef.current) return;
         console.error('Failed to query scoped gallery images:', err);
       })
       .finally(() => {

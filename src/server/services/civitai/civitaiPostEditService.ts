@@ -25,6 +25,7 @@ import type {
   CivitaiPostStatus,
   CivitaiShareUploadMode,
 } from '../../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 const MAX_POST_IMAGES = 20;
 
@@ -617,8 +618,8 @@ export async function updateCivitaiPostEdit(
     try {
       await trpc.mutate('post.removeTag', { id: numericPostId, tagId });
       tagsRemoved += 1;
-    } catch (err: any) {
-      warnings.push(`Could not remove tag #${tagId}: ${err?.message || 'Civitai error'}`);
+    } catch (err: unknown) {
+      warnings.push(`Could not remove tag #${tagId}: ${getErrorMessage(err, 'Civitai error')}`);
     }
   }
 
@@ -638,8 +639,8 @@ export async function updateCivitaiPostEdit(
     try {
       await trpc.mutate('post.addTag', { id: numericPostId, name: tagName });
       tagsAdded += 1;
-    } catch (err: any) {
-      warnings.push(`Could not add tag "${tagName}": ${err?.message || 'Civitai error'}`);
+    } catch (err: unknown) {
+      warnings.push(`Could not add tag "${tagName}": ${getErrorMessage(err, 'Civitai error')}`);
     }
   }
 

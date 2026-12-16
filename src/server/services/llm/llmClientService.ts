@@ -9,6 +9,7 @@ import {
   DEFAULT_CONVERSATION_SYSTEM_PROMPT,
   DEFAULT_BATCH_EXPANSION_PROMPT,
 } from '../../../shared/agentPromptDefaults.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 export { DEFAULT_CONVERSATION_SYSTEM_PROMPT, DEFAULT_BATCH_EXPANSION_PROMPT };
 
@@ -586,7 +587,7 @@ async function runLmStudioStatusProbe(
       apiKeyConfigured: Boolean(appConfig.localLlmApiKey),
       error: null,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       online: false,
       baseUrl,
@@ -601,7 +602,7 @@ async function runLmStudioStatusProbe(
       availableModels: [],
       guidingTemplates,
       apiKeyConfigured: Boolean(appConfig.localLlmApiKey),
-      error: err?.message || 'Local LLM server unreachable at ' + baseUrl,
+      error: getErrorMessage(err, 'Local LLM server unreachable at ') + baseUrl,
     };
   }
 }

@@ -25,6 +25,7 @@ import { CharacterLoraSearchSelect } from './CharacterLoraSearchSelect.tsx';
 import { CharacterPortraitImage } from './CharacterPortraitImage.tsx';
 import { PortraitCropModal } from './PortraitCropModal.tsx';
 import { RetireCharacterModal } from './RetireCharacterModal.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CharacterProfileHeaderProps {
   character: CharacterProfile;
@@ -123,8 +124,8 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
       await api.updateCharacter(character.id, { name: trimmed });
       setIsEditingName(false);
       await onRefresh();
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to rename character', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to rename character'), 'error');
       setNameInput(character.name);
       setIsEditingName(false);
     } finally {
@@ -149,8 +150,8 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
       setAnalyzeStatus(msg);
       onPushToast?.(msg, 'success');
       await onRefresh();
-    } catch (err: any) {
-      const errMsg = err?.message || 'Failed to analyze character portrait.';
+    } catch (err: unknown) {
+      const errMsg = getErrorMessage(err, 'Failed to analyze character portrait.');
       setAnalyzeStatus(errMsg);
       onPushToast?.(errMsg, 'error');
     } finally {
@@ -212,9 +213,9 @@ export const CharacterProfileHeader: React.FC<CharacterProfileHeaderProps> = ({
                     : `Share on CivitAI disabled for ${character.name}.`,
                   'success'
                 );
-              } catch (err: any) {
+              } catch (err: unknown) {
                 onPushToast?.(
-                  err?.message || 'Failed to update Civitai sharing permission.',
+                  getErrorMessage(err, 'Failed to update Civitai sharing permission.'),
                   'error'
                 );
               } finally {

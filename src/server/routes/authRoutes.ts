@@ -12,7 +12,7 @@ import {
 } from '../services/authService.ts';
 import { isTrustedMutationOrigin } from '../middleware/authMiddleware.ts';
 import { createAuthRateLimiter } from '../utils/authRateLimiter.ts';
-import { getErrorMessage } from '../utils/httpError.ts';
+import { getErrorMessage, getErrorStatus } from '../utils/httpError.ts';
 
 export const authRouter = Router();
 
@@ -50,9 +50,9 @@ authRouter.post('/setup', (req, res) => {
     authRateLimiter.clearFailedAttempts(req);
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, rawToken, SESSION_TTL_SECONDS));
     res.status(201).json({ user });
-  } catch (err: any) {
+  } catch (err: unknown) {
     authRateLimiter.recordFailedAttempt(req);
-    const status = Number(err?.statusCode) || 400;
+    const status = getErrorStatus(err) || 400;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to create admin account.') });
   }
 });
@@ -134,8 +134,8 @@ authRouter.post('/change-password', (req, res) => {
       req.authSessionToken
     );
     res.json({ ok: true, ...result });
-  } catch (err: any) {
-    const status = Number(err?.statusCode) || 400;
+  } catch (err: unknown) {
+    const status = getErrorStatus(err) || 400;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to update password.') });
   }
 });

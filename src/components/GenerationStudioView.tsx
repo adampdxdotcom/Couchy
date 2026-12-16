@@ -21,6 +21,7 @@ import { ResolutionSelectorPanel } from './generation/ResolutionSelectorPanel.ts
 import { WorkflowSelectionPanel } from './generation/WorkflowSelectionPanel.tsx';
 import { PromptTemplateEditor } from './generation/PromptTemplateEditor.tsx';
 import { BatchQueueHistory } from './generation/BatchQueueHistory.tsx';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 interface GenerationStudioViewProps {
   characters: CharacterProfile[];
@@ -255,8 +256,8 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
       setAgentFeedback(
         `Local LLM connection verified: ${status.availableModels?.length || 0} models available.`
       );
-    } catch (err: any) {
-      setAgentFeedback(`Connection check failed: ${err.message}`);
+    } catch (err: unknown) {
+      setAgentFeedback(`Connection check failed: ${getErrorMessage(err)}`);
     } finally {
       setIsTestingLm(false);
     }
@@ -288,8 +289,8 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
       } else {
         setAgentFeedback('Local LLM did not return prompt variations. Used fallback prompts.');
       }
-    } catch (err: any) {
-      setAgentFeedback(`Local LLM Agent failed: ${err.message}`);
+    } catch (err: unknown) {
+      setAgentFeedback(`Local LLM Agent failed: ${getErrorMessage(err)}`);
     } finally {
       setIsGeneratingAgentPrompts(false);
     }
@@ -313,8 +314,8 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
       const listRes = await api.listPromptTemplates();
       setTemplates(listRes.items || []);
       setSelectedTemplateId(res.template.id);
-    } catch (err: any) {
-      setTemplateSaveFeedback(`Save error: ${err.message}`);
+    } catch (err: unknown) {
+      setTemplateSaveFeedback(`Save error: ${getErrorMessage(err)}`);
     }
   };
 
@@ -351,9 +352,9 @@ export const GenerationStudioView: React.FC<GenerationStudioViewProps> = ({
       const batchRes = await api.listGenerationBatches();
       setBatches(batchRes.items || []);
       await onRefreshAll();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setSubmitFeedback({
-        message: `Batch submission failed: ${err.message}`,
+        message: `Batch submission failed: ${getErrorMessage(err)}`,
         type: 'error',
       });
     } finally {

@@ -19,6 +19,7 @@ import type {
 } from '../../shared/apiTypes.ts';
 import type { ImageRecord } from '../../shared/types.ts';
 import type { CivitaiCustomSetItem } from './CivitaiCustomSetSelectedTray.tsx';
+import { getErrorCode, getErrorMessage, getErrorStatus } from '../../shared/errorUtils.ts';
 
 const MAX_CUSTOM_SET_IMAGES = 20;
 
@@ -468,16 +469,15 @@ export function useCivitaiDraftForm({
       } else {
         onPushToast?.(`Created Civitai draft #${res.postId} (${scopeLabel})`, 'success');
       }
-    } catch (err: any) {
-      const isTooLarge = err?.code === 'PAYLOAD_TOO_LARGE' || err?.status === 413;
+    } catch (err: unknown) {
+      const isTooLarge = getErrorCode(err) === 'PAYLOAD_TOO_LARGE' || getErrorStatus(err) === 413;
       if (shareScope === 'single' && isTooLarge && mode === 'original_png') {
         setNeedsJpegFallback(true);
         setErrorMsg(
-          err?.message ||
-            'Original PNG exceeded Civitai upload size limits. You can retry with high-quality JPEG + EXIF generation parameters.'
+          getErrorMessage(err, 'Original PNG exceeded Civitai upload size limits. You can retry with high-quality JPEG + EXIF generation parameters.')
         );
       } else {
-        setErrorMsg(err?.message || 'Failed to share to Civitai.');
+        setErrorMsg(getErrorMessage(err, 'Failed to share to Civitai.'));
       }
     } finally {
       setIsSubmitting(false);
@@ -523,8 +523,8 @@ export function useCivitaiDraftForm({
           'success'
         );
       }
-    } catch (err: any) {
-      setRetryPublishError(err?.message || 'Failed to update Civitai post publish state.');
+    } catch (err: unknown) {
+      setRetryPublishError(getErrorMessage(err, 'Failed to update Civitai post publish state.'));
     } finally {
       setIsRetryingPublish(false);
     }

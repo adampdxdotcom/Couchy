@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Archive, HardDrive, Loader2, ShieldCheck, X } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { CharacterRetirePreview } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface RetireCharacterModalProps {
   isOpen: boolean;
@@ -52,9 +53,9 @@ export const RetireCharacterModal: React.FC<RetireCharacterModalProps> = ({
           res.preview.totalDeletableBytes > 0 && res.preview.allExclusiveCanRedownload
         );
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (cancelled) return;
-        setLoadError(err?.message || 'Failed to inspect character LoRAs.');
+        setLoadError(getErrorMessage(err, 'Failed to inspect character LoRAs.'));
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);

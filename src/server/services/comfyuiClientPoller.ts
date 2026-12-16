@@ -12,6 +12,7 @@ import {
   notifyImageIndexed,
 } from './comfyuiLiveMonitor.ts';
 import { liveMonitorState } from './liveMonitor/liveMonitorState.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export interface PolledComfyOutputResult {
   outputImageIds: number[];
@@ -216,7 +217,7 @@ export async function testComfyUiConnection(customUrl?: string): Promise<{
     ).run(baseUrl, JSON.stringify(stats));
     appConfig.comfyuiUrl = baseUrl;
     return { online: true, baseUrl, systemStats: stats, error: null };
-  } catch (err: any) {
+  } catch (err: unknown) {
     db.prepare(
       `UPDATE comfyui_instances
        SET base_url = ?, last_status = 'offline', last_checked_at = datetime('now')
@@ -226,7 +227,7 @@ export async function testComfyUiConnection(customUrl?: string): Promise<{
       online: false,
       baseUrl,
       systemStats: null,
-      error: err?.message || 'ComfyUI unreachable',
+      error: getErrorMessage(err, 'ComfyUI unreachable'),
     };
   }
 }

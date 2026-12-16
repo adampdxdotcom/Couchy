@@ -6,6 +6,7 @@ import {
   saveOrUpdateWorkflow,
   setDefaultWorkflow,
 } from '../services/workflowLibraryService.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export const workflowsRouter = Router();
 
@@ -17,8 +18,8 @@ workflowsRouter.get('/workflows', (req, res) => {
   try {
     const savedOnly = req.query.scope === 'saved';
     res.json({ items: listWorkflowLibraryItems({ savedOnly }) });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to list workflows' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to list workflows') });
   }
 });
 
@@ -29,9 +30,9 @@ workflowsRouter.get('/workflows/:id', (req, res) => {
   try {
     const workflow = getWorkflowRecordById(Number(req.params.id));
     res.json({ workflow });
-  } catch (err: any) {
+  } catch (err: unknown) {
     const status = err instanceof WorkflowServiceError ? err.statusCode : 500;
-    res.status(status).json({ error: err?.message || 'Failed to read workflow' });
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to read workflow') });
   }
 });
 
@@ -43,9 +44,9 @@ workflowsRouter.post('/workflows/:id/set-default', (req, res) => {
   try {
     const updated = setDefaultWorkflow(Number(req.params.id));
     res.json({ ok: true, workflow: updated });
-  } catch (err: any) {
+  } catch (err: unknown) {
     const status = err instanceof WorkflowServiceError ? err.statusCode : 400;
-    res.status(status).json({ error: err?.message || 'Failed to set default workflow' });
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to set default workflow') });
   }
 });
 
@@ -57,8 +58,8 @@ workflowsRouter.post('/workflows', (req, res) => {
   try {
     const workflow = saveOrUpdateWorkflow(req.body || {});
     res.json({ workflow });
-  } catch (err: any) {
+  } catch (err: unknown) {
     const status = err instanceof WorkflowServiceError ? err.statusCode : 400;
-    res.status(status).json({ error: err?.message || 'Failed to save workflow' });
+    res.status(status).json({ error: getErrorMessage(err, 'Failed to save workflow') });
   }
 });

@@ -25,6 +25,7 @@ import {
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiDraftsAndScheduledPanelProps {
   items: CivitaiDraftModelItem[];
@@ -78,10 +79,10 @@ export const CivitaiDraftsAndScheduledPanel: React.FC<CivitaiDraftsAndScheduledP
       });
       invalidateCivitaiScheduleCache();
       onActionSuccess();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setFeedback({
         type: 'error',
-        message: err?.message || 'Failed to update Civitai release status.',
+        message: getErrorMessage(err, 'Failed to update Civitai release status.'),
       });
     } finally {
       setBusyKey(null);

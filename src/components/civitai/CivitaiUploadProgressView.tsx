@@ -16,6 +16,7 @@ import type {
 } from '../../shared/civitaiUploadTypes.ts';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import { formatDateTimeLabel, formatFileSize } from './civitaiUploadHelpers.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiUploadProgressViewProps {
   job: CivitaiModelUploadJob;
@@ -119,8 +120,8 @@ export const CivitaiUploadProgressView: React.FC<CivitaiUploadProgressViewProps>
       } else {
         onJobUpdated(res.job);
       }
-    } catch (err: any) {
-      setRetryError(err?.message || 'Failed to retry upload job.');
+    } catch (err: unknown) {
+      setRetryError(getErrorMessage(err, 'Failed to retry upload job.'));
     } finally {
       setIsRetrying(false);
     }

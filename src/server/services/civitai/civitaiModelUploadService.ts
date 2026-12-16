@@ -21,6 +21,7 @@ import type {
   CivitaiUploadStepKey,
   CivitaiUploadStepState,
 } from '../../../shared/civitaiUploadTypes.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 export { CivitaiModelUploadValidationError, type CivitaiModelUploadDeps };
 
@@ -178,8 +179,8 @@ async function executeUploadPipeline(state: InternalJobState): Promise<CivitaiMo
     });
 
     return cloneJobSnapshot(job);
-  } catch (err: any) {
-    const message = err?.message || 'Civitai upload step failed.';
+  } catch (err: unknown) {
+    const message = getErrorMessage(err, 'Civitai upload step failed.');
     console.error(`[CivitaiModelUpload] Job ${job.id} failed at step "${activeStep}": ${message}`);
     updateStep(activeStep, 'failed', message);
     job.status = 'failed';

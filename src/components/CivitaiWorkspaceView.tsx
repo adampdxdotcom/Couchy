@@ -21,6 +21,7 @@ import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { invalidateCivitaiScheduleCache } from './civitai/useCivitaiScheduleData.ts';
 import type { CivitaiScheduleFocusTarget } from './civitai/civitaiScheduleCalendarUtils.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 const CivitaiModelUploaderSection = lazyNamed(
   () => import('./civitai/CivitaiModelUploaderSection.tsx'),
@@ -205,8 +206,8 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
       const data = await api.listCivitaiDraftAndScheduledModels();
       setScheduledDrafts(data.items);
       setScheduledImages(data.scheduledImages ?? []);
-    } catch (err: any) {
-      setDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+    } catch (err: unknown) {
+      setDraftsError(getErrorMessage(err, 'Failed to load Civitai drafts and scheduled releases.'));
       // Still load locally scheduled Civitai image posts even if remote drafts fail
       try {
         const localRes = await api.listCivitaiScheduledImagePosts();
@@ -246,9 +247,9 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         setAvatarFailed(false);
         setCoverFailed(false);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!silent) {
-        setLoadError(err?.message || 'Failed to load Civitai profile.');
+        setLoadError(getErrorMessage(err, 'Failed to load Civitai profile.'));
       }
     } finally {
       if (!silent) {

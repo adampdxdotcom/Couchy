@@ -33,6 +33,7 @@ import type {
   QueuedGhostCardItem,
 } from '../shared/types.ts';
 import type { InspectorVisibilityFilter } from './inspector/inspectorNavigation.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 interface ImageInspectorDrawerProps {
   image: ImageRecord;
@@ -233,8 +234,8 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
         onUpdated,
         onPushToast,
       });
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to create preset from image.', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to create preset from image.'), 'error');
     } finally {
       setIsCreatingPreset(false);
     }

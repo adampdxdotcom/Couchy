@@ -8,6 +8,7 @@ import type {
   ImageRecord,
   QueuedGhostCardItem,
 } from '../shared/types.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 interface UseLiveStatusPollingParams {
   visibleImages: ImageRecord[];
@@ -146,8 +147,8 @@ export function useLiveStatusPolling({
         pushToast(isSeries ? 'Cancelled active series batch' : 'Cancelled generation', 'info');
         refreshComfyStatus();
         await onRefreshWorkspace();
-      } catch (err: any) {
-        pushToast(err?.message || 'Failed to cancel generation.', 'error');
+      } catch (err: unknown) {
+        pushToast(getErrorMessage(err, 'Failed to cancel generation.'), 'error');
       }
     },
     [pushToast, refreshComfyStatus, onRefreshWorkspace]

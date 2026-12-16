@@ -12,6 +12,7 @@ import {
   getCleanLoraLabel,
   normalizeLoraKey,
 } from './quickGenUtils.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface UseQuickGenMediaImportParams {
   loras: LoraExplorerItem[];
@@ -153,9 +154,9 @@ export function useQuickGenMediaImport({
               'info'
             );
           }
-        } catch (matchErr: any) {
+        } catch (matchErr: unknown) {
           onPushToast(
-            `Model Match skipped (${matchErr?.message || 'face scan unavailable'}).`,
+            `Model Match skipped (${getErrorMessage(matchErr, 'face scan unavailable')}).`,
             'warning'
           );
         } finally {
@@ -186,8 +187,8 @@ export function useQuickGenMediaImport({
         onPushToast(`${prefix}Interrogated image via ${modeLabel} (${matchedRatio})`, 'success');
         focusInputAtEnd(50, false);
       }
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to interrogate uploaded image.', 'error');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to interrogate uploaded image.'), 'error');
     } finally {
       setIsMatchingFace(false);
       setIsInterrogating(false);
@@ -275,8 +276,8 @@ export function useQuickGenMediaImport({
 
       const suffix = omittedParts.length > 0 ? ` (${omittedParts.join('; ')})` : '';
       onPushToast(`Imported Civitai ${importedParts.join(' · ')}${suffix}`, 'success');
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to read Civitai image URL.', 'warning');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to read Civitai image URL.'), 'warning');
     } finally {
       setIsImportingCivitai(false);
     }

@@ -19,6 +19,7 @@ import type {
   CivitaiShareStackEligibility,
 } from '../../shared/apiTypes.ts';
 import type { CharacterProfile, ImageRecord } from '../../shared/types.ts';
+import { getErrorMessage, isAbortError } from '../../shared/errorUtils.ts';
 
 const MAX_CUSTOM_IMAGES = 20;
 const PAGE_SIZE = 24;
@@ -201,9 +202,9 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
             })
             .catch(() => {});
         }
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setGalleryError(err?.message || 'Failed to load gallery images.');
+      } catch (err: unknown) {
+        if (isAbortError(err)) return;
+        setGalleryError(getErrorMessage(err, 'Failed to load gallery images.'));
       } finally {
         setIsLoadingGallery(false);
       }
@@ -251,12 +252,12 @@ export const CivitaiCustomSetPicker: React.FC<CivitaiCustomSetPickerProps> = ({
         error: res.stack ? null : 'Could not inspect images in this stack.',
         data: res.stack ?? null,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setActiveStack({
         seriesId: card.seriesId,
         anchorImageId: card.id,
         loading: false,
-        error: err?.message || 'Failed to inspect stack.',
+        error: getErrorMessage(err, 'Failed to inspect stack.'),
         data: null,
       });
     }

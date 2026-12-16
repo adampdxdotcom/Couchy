@@ -28,6 +28,7 @@ import { useCivitaiNotifications } from './hooks/useCivitaiNotifications.ts';
 import { useCivitaiUploadMonitor } from './hooks/useCivitaiUploadMonitor.ts';
 import { useInspectedImage } from './hooks/useInspectedImage.ts';
 import { lazyNamed, scheduleIdlePrefetch } from './utils/lazyWithRetry.ts';
+import { getErrorMessage } from './shared/errorUtils.ts';
 
 const loadImageInspectorDrawer = () => import('./components/ImageInspectorDrawer.tsx');
 const ImageInspectorDrawer = lazyNamed(loadImageInspectorDrawer, 'ImageInspectorDrawer');
@@ -397,8 +398,8 @@ export default function App() {
       setAuthLoadError(null);
       const status = await api.getAuthStatus();
       setAuthStatus(status);
-    } catch (err: any) {
-      setAuthLoadError(err?.message || 'Unable to reach Couchy server.');
+    } catch (err: unknown) {
+      setAuthLoadError(getErrorMessage(err, 'Unable to reach Couchy server.'));
     }
   }, []);
 

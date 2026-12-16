@@ -6,6 +6,7 @@ import type {
   CivitaiModelPerformanceHistoryResponse,
   CivitaiPerformancePeriod,
 } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiModelPerformanceChartProps {
   civitaiModelId: string;
@@ -98,9 +99,9 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
           setError(null);
         }
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (!cancelled && !isSilentUpdate) {
-          setError(err?.message || 'Failed to load history.');
+          setError(getErrorMessage(err, 'Failed to load history.'));
         }
       })
       .finally(() => {

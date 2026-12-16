@@ -27,6 +27,7 @@ import { CivitaiCalendarSidePanel } from './CivitaiCalendarSidePanel.tsx';
 import { formatDateTimeLabel } from './civitaiUploadHelpers.ts';
 import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
 import { CivitaiEditPostModal } from '../inspector/CivitaiEditPostModal.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 type ScheduleFilterMode = 'all' | 'model' | 'image';
 
@@ -200,8 +201,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
       await onRefreshDrafts();
       const when = formatDateTimeLabel(nextIso) ?? nextIso;
       onPushToast?.(`Rescheduled "${entry.label}" to ${when}`, 'success');
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to reschedule item on Civitai.';
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to reschedule item on Civitai.');
       setActionError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -233,8 +234,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
       setSelectedKey(null);
       await onRefreshDrafts();
       onPushToast?.(`Published "${entry.label}" on Civitai`, 'success');
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to publish item on Civitai.';
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to publish item on Civitai.');
       setActionError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -257,8 +258,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
           : `Deleted "${entry.label}" from Civitai`,
         'success'
       );
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to delete post on Civitai.';
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to delete post on Civitai.');
       setActionError(msg);
       onPushToast?.(msg, 'error');
     } finally {

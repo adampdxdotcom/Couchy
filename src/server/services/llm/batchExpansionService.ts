@@ -24,6 +24,7 @@ import {
   composeBatchShotPrompt,
   composeShotFromContext,
 } from './batchShotComposer.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 export { buildOfflineFallbackShots, composeBatchShotPrompt };
 
@@ -238,18 +239,18 @@ async function runProgressiveAgentBatchShots(params: {
       });
 
       if (cancelled) break;
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error(
         'ComfyUI',
         `Progressive Agent Batch #${batchId} shot #${slot.itemIndex} failed`,
-        err?.message || err
+        getErrorMessage(err)
       );
       if (db.open) {
         db.prepare(
           `UPDATE generation_items
            SET status = 'failed', error_message = ?, completed_at = datetime('now')
            WHERE id = ? AND status = 'pending'`
-        ).run(err?.message || 'Failed during progressive batch shot generation', slot.itemId);
+        ).run(getErrorMessage(err, 'Failed during progressive batch shot generation'), slot.itemId);
       }
     }
   }

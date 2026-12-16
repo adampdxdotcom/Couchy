@@ -40,6 +40,7 @@ import {
   selectRolledTags,
 } from './randomRollSelectors.ts';
 import { getWorkflowDefaults } from './workflowCompilerService.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export {
   computeSublinearPopularityWeight,
@@ -145,18 +146,18 @@ async function runProgressiveRandomRollShots(params: {
       });
 
       if (cancelled) break;
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error(
         'ComfyUI',
         `Progressive Random Roll batch #${params.batchId} shot #${slot.itemIndex} failed`,
-        err?.message || err
+        getErrorMessage(err)
       );
       if (db.open) {
         db.prepare(
           `UPDATE generation_items
            SET status = 'failed', error_message = ?, completed_at = datetime('now')
            WHERE id = ? AND status = 'pending'`
-        ).run(err?.message || 'Failed during progressive Random Roll generation', slot.itemId);
+        ).run(getErrorMessage(err, 'Failed during progressive Random Roll generation'), slot.itemId);
       }
     }
   }

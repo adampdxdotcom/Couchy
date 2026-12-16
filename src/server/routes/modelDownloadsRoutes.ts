@@ -24,6 +24,7 @@ import {
 } from '../services/modelRedownloadService.ts';
 import { VALID_LORA_CATEGORIES } from '../../shared/pillSettings.ts';
 import type { LoraCategory } from '../../shared/types.ts';
+import { getErrorMessage, getErrorStatus } from '../../shared/errorUtils.ts';
 
 export const modelDownloadsRouter = Router();
 
@@ -37,9 +38,9 @@ modelDownloadsRouter.get('/models/search', async (req, res) => {
     const type = String(req.query.type || '');
     const result = await smartSearchModelsWithNotice(q, type);
     res.json({ items: result.items, notice: result.notice ?? null });
-  } catch (err: any) {
-    const status = Number(err?.statusCode) || 502;
-    res.status(status).json({ error: err?.message || 'Model search failed' });
+  } catch (err: unknown) {
+    const status = getErrorStatus(err) || 502;
+    res.status(status).json({ error: getErrorMessage(err, 'Model search failed') });
   }
 });
 
@@ -52,8 +53,8 @@ modelDownloadsRouter.get('/models/search/civitai', async (req, res) => {
     const type = String(req.query.type || '');
     const items = await searchCivitaiModels(q, type);
     res.json({ items });
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || 'Civitai search failed' });
+  } catch (err: unknown) {
+    res.status(502).json({ error: getErrorMessage(err, 'Civitai search failed') });
   }
 });
 
@@ -65,8 +66,8 @@ modelDownloadsRouter.get('/models/search/huggingface', async (req, res) => {
     const q = String(req.query.q || '');
     const items = await searchHuggingFaceModels(q);
     res.json({ items });
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || 'Hugging Face search failed' });
+  } catch (err: unknown) {
+    res.status(502).json({ error: getErrorMessage(err, 'Hugging Face search failed') });
   }
 });
 
@@ -86,8 +87,8 @@ modelDownloadsRouter.get('/models/huggingface/files', async (req, res) => {
       ...data,
       files: annotateInstalledFileOptions(data.files),
     });
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || 'Failed to list Hugging Face repository files' });
+  } catch (err: unknown) {
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to list Hugging Face repository files') });
   }
 });
 
@@ -100,8 +101,8 @@ modelDownloadsRouter.post('/models/resolve-url', async (req, res) => {
     const url = String(req.body?.url || '').trim();
     const item = await resolveDirectModelUrl(url);
     res.json({ item });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to resolve model URL' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to resolve model URL') });
   }
 });
 
@@ -172,8 +173,8 @@ modelDownloadsRouter.post('/downloads/start', async (req, res) => {
       scheduledFor: scheduledFor || null,
     });
     res.json({ job });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to start download' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to start download') });
   }
 });
 
@@ -190,8 +191,8 @@ modelDownloadsRouter.post('/downloads/:id/run-now', (req, res) => {
     }
     const job = runScheduledDownloadNow(jobId);
     res.json({ job });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to trigger scheduled download' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to trigger scheduled download') });
   }
 });
 
@@ -209,8 +210,8 @@ modelDownloadsRouter.post('/downloads/:id/reschedule', async (req, res) => {
     const scheduledFor = req.body?.scheduledFor ? String(req.body.scheduledFor) : null;
     const job = await rescheduleFailedDownload(jobId, scheduledFor);
     res.json({ job });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to reschedule download' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to reschedule download') });
   }
 });
 
@@ -222,8 +223,8 @@ modelDownloadsRouter.post('/downloads/cancel-all', (_req, res) => {
   try {
     const result = cancelAllActiveAndQueuedDownloads();
     res.json(result);
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to cancel active downloads' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to cancel active downloads') });
   }
 });
 
@@ -240,8 +241,8 @@ modelDownloadsRouter.delete('/downloads/:id', (req, res) => {
     }
     const result = cancelDownloadJob(jobId);
     res.json(result);
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to cancel download' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to cancel download') });
   }
 });
 
@@ -267,8 +268,8 @@ modelDownloadsRouter.post('/downloads/redownload-missing', (req, res) => {
       jobs: result.jobs,
       missingCount: remainingMissingCount,
     });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to redownload missing models' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to redownload missing models') });
   }
 });
 

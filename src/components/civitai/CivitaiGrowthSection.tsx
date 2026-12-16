@@ -17,6 +17,7 @@ import type {
 import { CivitaiGrowthChart, GROWTH_METRIC_META } from './CivitaiGrowthChart.tsx';
 import { CivitaiGrowthModelOverlayBar } from './CivitaiGrowthModelOverlayBar.tsx';
 import { CivitaiTelemetryCollectorCard } from './CivitaiTelemetryCollectorCard.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiGrowthSectionProps {
   refreshToken: number;
@@ -76,9 +77,9 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
         if (!leaderboardKey && res.selectedLeaderboardKey) {
           setLeaderboardKey(res.selectedLeaderboardKey);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!silent) {
-          setError(err?.message || 'Failed to load Civitai growth analytics.');
+          setError(getErrorMessage(err, 'Failed to load Civitai growth analytics.'));
         }
       } finally {
         if (!silent) {

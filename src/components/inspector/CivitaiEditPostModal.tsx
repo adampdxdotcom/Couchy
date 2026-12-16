@@ -23,6 +23,7 @@ import type {
   CivitaiPostEditOrderEntry,
   CivitaiPostEditTag,
 } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiEditPostModalProps {
   postId: number;
@@ -89,9 +90,9 @@ export const CivitaiEditPostModal: React.FC<CivitaiEditPostModalProps> = ({
         if (!active) return;
         hydrateFromPost(res);
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (!active) return;
-        setLoadError(err?.message || `Failed to load Civitai post #${postId}.`);
+        setLoadError(getErrorMessage(err, `Failed to load Civitai post #${postId}.`));
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -269,8 +270,8 @@ export const CivitaiEditPostModal: React.FC<CivitaiEditPostModalProps> = ({
         onPushToast?.(`Saved changes to Civitai Post #${post.postId}`, 'success');
       }
       onClose();
-    } catch (err: any) {
-      setSaveError(err?.message || 'Failed to save changes to Civitai post.');
+    } catch (err: unknown) {
+      setSaveError(getErrorMessage(err, 'Failed to save changes to Civitai post.'));
     } finally {
       setIsSaving(false);
     }

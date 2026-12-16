@@ -11,6 +11,7 @@ import { purgeCorruptZeroDimensionImages } from './corruptRecordCleanup.ts';
 import { backfillMissingImagePrompts } from './derivedMetadataService.ts';
 import { indexSingleImageFile } from './imageIndexer.ts';
 import { SUPPORTED_EXTENSIONS, resolveImageDiskPath } from './scannerMediaUtils.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 let activeScanJobId: number | null = null;
 let fsWatcher: FSWatcher | null = null;
@@ -128,9 +129,9 @@ export async function runDirectoryScan(
         invalidateStorageUsageStatsCache();
         notifyImageIndexed();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error('Scanner', `Directory scan (${scanType}) failed`, err);
-      errors.push(err?.message || 'Unexpected scanner error');
+      errors.push(getErrorMessage(err, 'Unexpected scanner error'));
       db.prepare(
         `UPDATE scan_jobs
          SET status = 'failed', error_log = ?, completed_at = datetime('now')

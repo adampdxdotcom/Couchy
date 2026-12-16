@@ -11,6 +11,7 @@ import { MAX_SYSTEM_LORAS, normalizeLoraKey } from '../quickgen/quickGenUtils.ts
 import { isBaseModelType } from './BaseModelExplorerGrid.tsx';
 import { PresetEditorPanel, type PresetEditorDraft } from './PresetEditorPanel.tsx';
 import { PresetSelectableGrid } from './PresetSelectableGrid.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface PresetsManagerTabProps {
   presets: LoraPreset[];
@@ -224,8 +225,8 @@ export const PresetsManagerTab: React.FC<PresetsManagerTabProps> = ({
       }
       setDraft(null);
       await onRefresh();
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to save preset.', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to save preset.'), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -239,8 +240,8 @@ export const PresetsManagerTab: React.FC<PresetsManagerTabProps> = ({
       onPushToast?.(`Deleted preset "${draft.name}"`, 'info');
       setDraft(null);
       await onRefresh();
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to delete preset.', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to delete preset.'), 'error');
     } finally {
       setIsSaving(false);
     }

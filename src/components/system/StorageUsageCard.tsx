@@ -12,6 +12,7 @@ import {
 import { api } from '../../api/client.ts';
 import { formatBytes } from '../../shared/utils.ts';
 import type { StorageCategoryStat, StorageUsageStatsResponse } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface StorageRowProps {
   icon: React.ReactNode;
@@ -99,8 +100,8 @@ export const StorageUsageCard: React.FC = () => {
     try {
       const res = await api.getStorageStats();
       setData(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load storage usage stats.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to load storage usage stats.'));
     } finally {
       setIsLoading(false);
     }

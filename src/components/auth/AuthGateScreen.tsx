@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Eye, EyeOff, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { AuthUser } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface AuthGateScreenProps {
   needsSetup: boolean;
@@ -53,8 +54,8 @@ export const AuthGateScreen: React.FC<AuthGateScreenProps> = ({
         ? await api.setupInitialAdmin({ username: trimmedUser, password })
         : await api.login({ username: trimmedUser, password });
       onAuthenticated(res.user);
-    } catch (err: any) {
-      setError(err?.message || (needsSetup ? 'Failed to create admin account.' : 'Sign in failed.'));
+    } catch (err: unknown) {
+      setError(getErrorMessage(err) || (needsSetup ? 'Failed to create admin account.' : 'Sign in failed.'));
     } finally {
       setIsSubmitting(false);
     }

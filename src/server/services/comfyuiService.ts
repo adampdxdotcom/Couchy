@@ -32,6 +32,7 @@ import {
   convertVisualWorkflowToApi,
   validateWorkflowReproduction,
 } from './comfyuiReproductionValidator.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export {
   convertVisualWorkflowToApi,
@@ -219,12 +220,12 @@ export async function submitWorkflowReproduction(params: {
     });
 
     return db.prepare('SELECT * FROM reproduction_jobs WHERE id = ?').get(jobId);
-  } catch (err: any) {
+  } catch (err: unknown) {
     db.prepare(
       `UPDATE reproduction_jobs
        SET status = 'failed', execution_error = ?, completed_at = datetime('now')
        WHERE id = ?`
-    ).run(err?.message || 'Submission failed', jobId);
+    ).run(getErrorMessage(err, 'Submission failed'), jobId);
     throw err;
   }
 }

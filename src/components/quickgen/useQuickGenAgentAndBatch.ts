@@ -18,6 +18,7 @@ import {
   type QuickGenInspirationImage,
 } from './quickGenUtils.ts';
 import { patchLastAssistantExclusions } from './quickGenStackHelpers.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface UseQuickGenAgentAndBatchParams {
   prompt: string;
@@ -247,8 +248,8 @@ export function useQuickGenAgentAndBatch({
       };
       setChatMessages((prev) => [...prev, assistantMsg]);
       focusInputAtEnd(30, false);
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to converse with Local LLM.', 'error');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to converse with Local LLM.'), 'error');
     } finally {
       setIsChatting(false);
     }
@@ -392,8 +393,8 @@ export function useQuickGenAgentAndBatch({
       setExpandingMessageId(null);
       resetQuickGenState({ minimizeIfNeeded: true, onAfterReset });
       await onRefreshAll();
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to submit quick generation.', 'error');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to submit quick generation.'), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -431,8 +432,8 @@ export function useQuickGenAgentAndBatch({
           'warning'
         );
       }
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to expand concept into shots.', 'error');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to expand concept into shots.'), 'error');
     } finally {
       setExpandingMessageId(null);
     }
@@ -534,8 +535,8 @@ export function useQuickGenAgentAndBatch({
         onResetAfterRandomRoll?.();
       }
       await onRefreshAll();
-    } catch (err: any) {
-      onPushToast(err?.message || 'Failed to execute Random Roll.', 'error');
+    } catch (err: unknown) {
+      onPushToast(getErrorMessage(err, 'Failed to execute Random Roll.'), 'error');
     } finally {
       setIsRollingRandom(false);
     }

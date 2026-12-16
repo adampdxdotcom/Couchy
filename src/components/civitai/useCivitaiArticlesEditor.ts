@@ -7,6 +7,7 @@ import type {
   CivitaiArticleDetail,
   CivitaiArticleSummary,
 } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export type ArticleEditorMode = 'gallery' | 'new' | 'edit_existing';
 
@@ -85,8 +86,8 @@ export function useCivitaiArticlesEditor() {
     try {
       const res = await api.listCivitaiArticles();
       setArticles(res.items);
-    } catch (err: any) {
-      setListError(err?.message || 'Failed to load Civitai articles.');
+    } catch (err: unknown) {
+      setListError(getErrorMessage(err, 'Failed to load Civitai articles.'));
     } finally {
       setIsLoadingList(false);
     }
@@ -116,9 +117,9 @@ export function useCivitaiArticlesEditor() {
       setExistingPublishedAt(art.publishedAt || null);
       setLocalCoverImage(null);
       setExistingCoverImage(art.coverImage);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setLoadedArticle(null);
-      setDetailError(err?.message || 'Failed to load article details.');
+      setDetailError(getErrorMessage(err, 'Failed to load article details.'));
     } finally {
       setIsLoadingDetail(false);
     }
@@ -190,8 +191,8 @@ export function useCivitaiArticlesEditor() {
             alt: image.filename,
             nonce: Date.now(),
           });
-        } catch (err: any) {
-          setInlineUploadError(err?.message || 'Failed to upload gallery image to Civitai.');
+        } catch (err: unknown) {
+          setInlineUploadError(getErrorMessage(err, 'Failed to upload gallery image to Civitai.'));
         } finally {
           setIsUploadingInline(false);
         }
@@ -249,8 +250,8 @@ export function useCivitaiArticlesEditor() {
         }
         await loadArticleForEdit(res.id);
         setSaveResult(nextResult);
-      } catch (err: any) {
-        setSaveError(err?.message || 'Failed to save Civitai article.');
+      } catch (err: unknown) {
+        setSaveError(getErrorMessage(err, 'Failed to save Civitai article.'));
       } finally {
         setIsSaving(false);
       }

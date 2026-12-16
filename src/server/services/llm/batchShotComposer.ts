@@ -11,6 +11,7 @@ import {
   buildShotDirectorUserPrompt,
   type PreparedBatchContext,
 } from './batchShotPromptBuilder.ts';
+import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 export interface ComposeBatchShotParams {
   shotNumber: number;
@@ -206,11 +207,11 @@ export async function composeBatchShotPrompt(
 
       return { prompt: shotPrompt, loraCheck };
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     logger.warn(
       'LocalLLM',
       `Batch Shot ${shotNumber}/${totalShots} LLM call failed, using fallback`,
-      err?.message || err
+      getErrorMessage(err)
     );
   }
 

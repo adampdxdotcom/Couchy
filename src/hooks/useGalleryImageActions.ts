@@ -328,7 +328,7 @@ export function useGalleryImageActions({
             : 'Image restored from rejected',
           'info'
         );
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (settleRejectMutation && mutationToken) {
           settleRejectMutation(id, mutationToken, false);
         }

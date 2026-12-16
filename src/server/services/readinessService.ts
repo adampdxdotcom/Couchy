@@ -12,6 +12,7 @@ import {
   saveBuiltInWorkflowPreferences,
 } from '../workflows/builtInWorkflowRegistry.ts';
 import type { GenerationReadinessResponse, ReadinessCheckItem } from '../../shared/apiTypes.ts';
+import { getErrorMessage, isAbortError } from '../../shared/errorUtils.ts';
 
 const REQUIRED_KREA2_NODES = [
   'Power Lora Loader (rgthree)',
@@ -108,8 +109,8 @@ export async function getGenerationReadiness(): Promise<GenerationReadinessRespo
         return;
       }
       objectInfo = (await res.json()) as Record<string, any>;
-    } catch (err: any) {
-      comfyError = err?.name === 'AbortError' ? 'Timed out' : err?.message || 'Unreachable';
+    } catch (err: unknown) {
+      comfyError = isAbortError(err) ? 'Timed out' : getErrorMessage(err, 'Unreachable');
     } finally {
       clearTimeout(timer);
     }

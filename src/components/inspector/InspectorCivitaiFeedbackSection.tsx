@@ -23,6 +23,7 @@ import type {
   CivitaiPostStatus,
   CivitaiReactionBreakdown,
 } from '../../shared/apiTypes.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface InspectorCivitaiFeedbackSectionProps {
   activeImageId: number;
@@ -121,8 +122,8 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
       }
       invalidateCivitaiScheduleCache();
       onPostStatusUpdated?.();
-    } catch (err: any) {
-      setPublishError(err?.message || 'Failed to update Civitai post publish state.');
+    } catch (err: unknown) {
+      setPublishError(getErrorMessage(err, 'Failed to update Civitai post publish state.'));
     } finally {
       setIsUpdatingPublish(false);
     }
@@ -142,8 +143,8 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
       );
       invalidateCivitaiScheduleCache();
       onPostStatusUpdated?.();
-    } catch (err: any) {
-      setPublishError(err?.message || 'Failed to delete Civitai post.');
+    } catch (err: unknown) {
+      setPublishError(getErrorMessage(err, 'Failed to delete Civitai post.'));
     } finally {
       setIsUpdatingPublish(false);
     }

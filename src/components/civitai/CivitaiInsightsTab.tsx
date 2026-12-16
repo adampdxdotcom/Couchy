@@ -21,6 +21,7 @@ import type {
 import { CivitaiInsightsModelsTable } from './CivitaiInsightsModelsTable.tsx';
 import { CivitaiInsightsPostsPanel } from './CivitaiInsightsPostsPanel.tsx';
 import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiInsightsTabProps {
   refreshToken: number;
@@ -77,8 +78,8 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
         if (!modelIdFilter) {
           setAllModelOptions(res.models.map((m) => ({ id: m.civitaiModelId, name: m.name })));
         }
-      } catch (err: any) {
-        if (!silent) setError(err?.message || 'Failed to compute analytics digest.');
+      } catch (err: unknown) {
+        if (!silent) setError(getErrorMessage(err, 'Failed to compute analytics digest.'));
       } finally {
         if (!silent) setIsLoading(false);
       }

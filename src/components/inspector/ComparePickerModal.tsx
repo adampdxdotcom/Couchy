@@ -6,6 +6,7 @@ import type {
   ImageRecord,
   LoraExplorerItem,
 } from '../../shared/types.ts';
+import { isAbortError } from '../../shared/errorUtils.ts';
 
 interface ComparePickerModalProps {
   targetSlot: 'A' | 'B';
@@ -78,8 +79,8 @@ export const ComparePickerModal: React.FC<ComparePickerModalProps> = ({
         if (!cancelled) {
           setItems(res.items || []);
         }
-      } catch (err: any) {
-        if (cancelled || err?.name === 'AbortError') return;
+      } catch (err: unknown) {
+        if (cancelled || isAbortError(err)) return;
         // Graceful client-side fallback if query request fails
         const q = query.trim().toLowerCase();
         setItems(

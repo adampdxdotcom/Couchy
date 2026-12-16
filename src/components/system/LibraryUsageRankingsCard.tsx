@@ -16,6 +16,7 @@ import type {
   UsageRankGroup,
   UsageRankSortMode,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 type LibraryTab = 'characters' | 'baseModels' | 'loras';
 type LoraSubFilter = 'all' | 'roll_pool' | LoraCategory;
@@ -113,8 +114,8 @@ export const LibraryUsageRankingsCard: React.FC = () => {
     try {
       const res = await api.getLibraryUsageStats();
       setData(res);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load library usage rankings.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to load library usage rankings.'));
     } finally {
       setIsLoading(false);
     }

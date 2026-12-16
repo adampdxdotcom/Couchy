@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowUpRight, Clock, Download, FileWarning, Loader2, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import { formatUnlockCountdown, formatUnlockLocalTime } from './earlyAccessUtils.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface DownloadHistoryListProps {
   downloads: any[];
@@ -42,8 +43,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
         `Cancelled ${res.cancelledCount} active/queued download${res.cancelledCount === 1 ? '' : 's'}`,
         'info'
       );
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to cancel active downloads', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to cancel active downloads'), 'error');
     } finally {
       setIsCancellingAll(false);
     }
@@ -55,8 +56,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
       await api.cancelDownload(job.id);
       await onRefreshDownloads();
       onPushToast?.(`Cancelled download for ${job.model_name}`, 'info');
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Could not cancel download', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Could not cancel download'), 'error');
     } finally {
       setBusyJobId(null);
     }
@@ -78,8 +79,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
       } else {
         onPushToast?.('No missing Civitai or Hugging Face downloads found to recover.', 'info');
       }
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to redownload missing models', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to redownload missing models'), 'error');
     } finally {
       setIsRedownloadingAll(false);
     }
@@ -95,8 +96,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
       } else {
         onPushToast?.(`${job.model_name} is already on disk or downloading.`, 'info');
       }
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Could not redownload model', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Could not redownload model'), 'error');
     } finally {
       setBusyJobId(null);
     }
@@ -108,8 +109,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
       await api.runScheduledDownloadNow(job.id);
       await onRefreshDownloads();
       onPushToast?.(`Started downloading ${job.model_name}`, 'info');
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Could not start scheduled download', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Could not start scheduled download'), 'error');
     } finally {
       setBusyJobId(null);
     }
@@ -121,8 +122,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
       await api.cancelScheduledDownload(job.id);
       await onRefreshDownloads();
       onPushToast?.(`Cancelled scheduled download for ${job.model_name}`, 'info');
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Could not cancel scheduled download', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Could not cancel scheduled download'), 'error');
     } finally {
       setBusyJobId(null);
     }
@@ -137,8 +138,8 @@ export const DownloadHistoryList: React.FC<DownloadHistoryListProps> = ({
         `Scheduled ${job.model_name} for ${formatUnlockLocalTime(res.job?.scheduled_for)}`,
         'success'
       );
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Could not schedule download', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Could not schedule download'), 'error');
     } finally {
       setBusyJobId(null);
     }

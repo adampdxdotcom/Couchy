@@ -12,6 +12,7 @@ import { copyTextToClipboard } from '../../shared/utils.ts';
 import { HelpDocsChatPanel } from './HelpDocsChatPanel.tsx';
 import { HelpManualSearchBar } from './HelpManualSearchBar.tsx';
 import { parseManualSectionsWithBody } from './helpManualSearch.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface SystemHelpSectionProps {
   lmStatus: LmStudioStatus | null;
@@ -268,8 +269,8 @@ export const SystemHelpSection: React.FC<SystemHelpSectionProps> = ({ lmStatus }
       setChapters(payload.chapters || []);
       setDocSource(payload.source || (payload.chapters?.length ? 'docs' : 'readme'));
       setUpdatedAt(payload.updatedAt || null);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to load documentation.');
+    } catch (err: unknown) {
+      setErrorMsg(getErrorMessage(err, 'Failed to load documentation.'));
     } finally {
       setIsLoading(false);
     }

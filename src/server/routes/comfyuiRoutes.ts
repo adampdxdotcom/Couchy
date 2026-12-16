@@ -7,6 +7,7 @@ import {
 } from '../services/comfyuiService.ts';
 import { cancelComfyUiJob, getComfyUiLiveStatus } from '../services/comfyuiLiveMonitor.ts';
 import { getCachedLmStudioStatusSummary } from '../services/llm/llmClientService.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export const comfyuiRouter = Router();
 
@@ -21,8 +22,8 @@ comfyuiRouter.get('/comfyui/live-status', async (_req, res) => {
       ...status,
       lmStudioStatus: getCachedLmStudioStatusSummary(),
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to read ComfyUI live status' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to read ComfyUI live status') });
   }
 });
 
@@ -39,8 +40,8 @@ comfyuiRouter.post('/comfyui/cancel', async (req, res) => {
       comfyuiPromptId: typeof comfyuiPromptId === 'string' ? comfyuiPromptId : null,
     });
     res.json(result);
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to cancel generation job' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to cancel generation job') });
   }
 });
 
@@ -63,8 +64,8 @@ comfyuiRouter.post('/reproduce/validate', async (req, res) => {
       workflowId: workflowId ? Number(workflowId) : undefined,
     });
     res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Validation failed' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Validation failed') });
   }
 });
 
@@ -83,8 +84,8 @@ comfyuiRouter.post('/reproduce/submit', async (req, res) => {
         generationParams && typeof generationParams === 'object' ? generationParams : undefined,
     });
     res.json({ job });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Workflow execution failed' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Workflow execution failed') });
   }
 });
 

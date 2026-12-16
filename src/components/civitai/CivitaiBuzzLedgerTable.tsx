@@ -8,6 +8,7 @@ import type {
   CivitaiBuzzTransactionItem,
 } from '../../shared/civitaiBuzzTypes.ts';
 import { BUZZ_CATEGORY_COLORS, formatBuzzAccountLabel } from './civitaiBuzzVisuals.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiBuzzLedgerTableProps {
   period: CivitaiBuzzPeriod;
@@ -87,9 +88,9 @@ export const CivitaiBuzzLedgerTable: React.FC<CivitaiBuzzLedgerTableProps> = ({
         setItems(res.items);
         setTotal(res.total);
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err?.message || 'Failed to load Buzz ledger.');
+        setError(getErrorMessage(err, 'Failed to load Buzz ledger.'));
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);

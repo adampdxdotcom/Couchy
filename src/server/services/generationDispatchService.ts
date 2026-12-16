@@ -34,6 +34,7 @@ import {
   type GenerationLoraSelection,
   type QuickGenChatMessage,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export interface DispatchGenerationBatchInput {
   characterId?: number | null;
@@ -367,8 +368,8 @@ async function submitItemToComfyUi(params: {
       'ComfyUI',
       `Submitted batch #${batchId} item #${itemId} (${promptId}) [${width}x${height}]`
     );
-  } catch (err: any) {
-    const errMsg = err?.message || 'Failed to submit to ComfyUI';
+  } catch (err: unknown) {
+    const errMsg = getErrorMessage(err, 'Failed to submit to ComfyUI');
     logger.error('ComfyUI', `Failed to submit batch #${batchId} item #${itemId}`, errMsg);
     if (db.open) {
       db.prepare(

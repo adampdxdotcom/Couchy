@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { api } from '../../api/client.ts';
 import type { LmStudioStatus } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 /**
  * Manages Local LLM / Unified Agent connection config, model auto-follow state,
@@ -57,8 +58,8 @@ export function useLmStudioSettings() {
           : `Model pinned to ${updated.selectedModel || 'manual selection'}.`,
         4000
       );
-    } catch (err: any) {
-      setGuidingFeedback(`Failed to update model follow mode: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Failed to update model follow mode: ${getErrorMessage(err)}`);
     }
   };
 
@@ -82,8 +83,8 @@ export function useLmStudioSettings() {
           : `Local LLM offline: ${updated.error || 'Connection refused at ' + updated.baseUrl}`,
         4000
       );
-    } catch (err: any) {
-      setGuidingFeedback(`Local LLM test failed: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Local LLM test failed: ${getErrorMessage(err)}`);
     } finally {
       setIsTestingLm(false);
     }
@@ -97,8 +98,8 @@ export function useLmStudioSettings() {
       setLmStatus(updated);
       setConversationSystemPrompt(updated.conversationSystemPrompt);
       flashFeedback('Agent System Prompt saved.');
-    } catch (err: any) {
-      setGuidingFeedback(`Error saving Agent prompt: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Error saving Agent prompt: ${getErrorMessage(err)}`);
     }
   };
 
@@ -110,8 +111,8 @@ export function useLmStudioSettings() {
       setLmStatus(updated);
       setConversationSystemPrompt(updated.conversationSystemPrompt);
       flashFeedback('Agent System Prompt reset to default.');
-    } catch (err: any) {
-      setGuidingFeedback(`Error resetting Agent prompt: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Error resetting Agent prompt: ${getErrorMessage(err)}`);
     }
   };
 
@@ -123,8 +124,8 @@ export function useLmStudioSettings() {
       setLmStatus(updated);
       setBatchExpansionPrompt(updated.batchExpansionPrompt);
       flashFeedback('Batch Expansion Instructions saved.');
-    } catch (err: any) {
-      setGuidingFeedback(`Error saving batch expansion instructions: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Error saving batch expansion instructions: ${getErrorMessage(err)}`);
     }
   };
 
@@ -136,8 +137,8 @@ export function useLmStudioSettings() {
       setLmStatus(updated);
       setBatchExpansionPrompt(updated.batchExpansionPrompt);
       flashFeedback('Batch Expansion Instructions reset to default.');
-    } catch (err: any) {
-      setGuidingFeedback(`Error resetting batch expansion instructions: ${err.message}`);
+    } catch (err: unknown) {
+      setGuidingFeedback(`Error resetting batch expansion instructions: ${getErrorMessage(err)}`);
     }
   };
 

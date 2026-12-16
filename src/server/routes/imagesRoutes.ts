@@ -56,6 +56,7 @@ import type {
   CivitaiShareDraftRequest,
 } from '../../shared/apiTypes.ts';
 import type { GalleryFilterState } from '../../shared/types.ts';
+import { getErrorCode, getErrorMessage } from '../../shared/errorUtils.ts';
 
 export const imagesRouter = Router();
 
@@ -68,8 +69,8 @@ imagesRouter.post('/query', (req, res) => {
     const filters = (req.body || {}) as GalleryQueryPageParams;
     const result = queryGalleryImagesPage(filters);
     res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to query images' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to query images') });
   }
 });
 
@@ -81,8 +82,8 @@ imagesRouter.get('/civitai-share/unseen', (_req, res) => {
   try {
     const items = listUnseenCivitaiActivity();
     res.json({ items });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to load unseen Civitai activity' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load unseen Civitai activity') });
   }
 });
 
@@ -118,8 +119,8 @@ imagesRouter.post('/civitai-share/check-batch', async (req, res) => {
     const rawIds = Array.isArray(req.body?.imageIds) ? req.body.imageIds : [];
     const items = await evaluateCivitaiShareBatch(rawIds);
     res.json({ items });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to check Civitai share eligibility batch' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to check Civitai share eligibility batch') });
   }
 });
 
@@ -177,8 +178,8 @@ imagesRouter.get('/:id', (req, res) => {
       visualWorkflowJson: wf?.visual_workflow_json || null,
       apiWorkflowJson: wf?.api_workflow_json || null,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to load image details' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load image details') });
   }
 });
 
@@ -341,8 +342,8 @@ imagesRouter.patch('/:id/annotations', (req, res) => {
     }
 
     res.json({ ok: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to update annotations' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to update annotations') });
   }
 });
 
@@ -458,8 +459,8 @@ imagesRouter.post('/bulk', (req, res) => {
 
     tx();
     res.json({ ok: true, count: imageIds.length });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Bulk operation failed' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Bulk operation failed') });
   }
 });
 
@@ -539,9 +540,9 @@ imagesRouter.post('/export-zip', async (req, res) => {
     }
 
     await archive.finalize();
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!res.headersSent) {
-      res.status(500).json({ error: err?.message || 'Failed to export ZIP' });
+      res.status(500).json({ error: getErrorMessage(err, 'Failed to export ZIP') });
     }
   }
 });
@@ -555,8 +556,8 @@ imagesRouter.post('/:id/visual-tags/rescan', async (req, res) => {
     const { tagSingleImageById } = await import('../services/visualTaggerService.ts');
     const visualTags = await tagSingleImageById(Number(req.params.id), true);
     res.json({ ok: true, visualTags });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to run visual tagger on image' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to run visual tagger on image') });
   }
 });
 
@@ -572,8 +573,8 @@ imagesRouter.delete('/:id/visual-tags/:tag', async (req, res) => {
       decodeURIComponent(req.params.tag)
     );
     res.json({ ok: true, visualTags });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to remove visual keyword' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to remove visual keyword') });
   }
 });
 
@@ -587,8 +588,8 @@ imagesRouter.post('/:id/upscale', async (req, res) => {
     const targetMegapixels = Number(req.body?.targetMegapixels) || 6.0;
     const result = await submitImageUpscale({ imageId, targetMegapixels });
     res.json({ ok: true, ...result });
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Failed to queue image upscale' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to queue image upscale') });
   }
 });
 
@@ -608,8 +609,8 @@ imagesRouter.get('/:id/civitai-share', async (req, res) => {
     ).catch(() => {});
     const status = await evaluateCivitaiShareEligibility(imageId, { seriesId });
     res.json(status);
-  } catch (err: any) {
-    const message = err?.message || 'Failed to evaluate Civitai sharing eligibility';
+  } catch (err: unknown) {
+    const message = getErrorMessage(err, 'Failed to evaluate Civitai sharing eligibility');
     res.status(message === 'Image not found' ? 404 : 500).json({ error: message });
   }
 });
@@ -634,16 +635,16 @@ imagesRouter.post('/:id/civitai-share', async (req, res) => {
       (req.body || {}) as CivitaiShareDraftRequest
     );
     res.json(result);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof CivitaiPayloadTooLargeError) {
-      res.status(413).json({ error: err.message, code: err.code });
+      res.status(413).json({ error: getErrorMessage(err), code: getErrorCode(err) });
       return;
     }
     if (err instanceof CivitaiShareValidationError) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: getErrorMessage(err) });
       return;
     }
-    res.status(502).json({ error: err?.message || 'Failed to create Civitai draft post' });
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to create Civitai draft post') });
   }
 });
 
@@ -670,12 +671,12 @@ imagesRouter.post('/civitai-posts/:postId/publish', async (req, res) => {
       scheduledAt: body.scheduledAt ?? null,
     });
     res.json(result);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof CivitaiPostPublishValidationError) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: getErrorMessage(err) });
       return;
     }
-    res.status(502).json({ error: err?.message || 'Failed to update Civitai post publish schedule' });
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to update Civitai post publish schedule') });
   }
 });
 
@@ -692,12 +693,12 @@ imagesRouter.get('/civitai-posts/:postId/edit', async (req, res) => {
     }
     const details = await getCivitaiPostEditDetails(postId);
     res.json(details);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof CivitaiPostEditValidationError) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: getErrorMessage(err) });
       return;
     }
-    res.status(502).json({ error: err?.message || 'Failed to load Civitai post details' });
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to load Civitai post details') });
   }
 });
 
@@ -715,12 +716,12 @@ imagesRouter.post('/civitai-posts/:postId/edit', async (req, res) => {
     const body = (req.body || {}) as CivitaiPostEditSaveRequest;
     const result = await updateCivitaiPostEdit(postId, body);
     res.json(result);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof CivitaiPostEditValidationError) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: getErrorMessage(err) });
       return;
     }
-    res.status(502).json({ error: err?.message || 'Failed to save Civitai post edits' });
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to save Civitai post edits') });
   }
 });
 
@@ -737,12 +738,12 @@ imagesRouter.delete('/civitai-posts/:postId', async (req, res) => {
     }
     const result = await deleteCivitaiPost(postId);
     res.json(result);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof CivitaiPostDeleteValidationError) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: getErrorMessage(err) });
       return;
     }
-    res.status(502).json({ error: err?.message || 'Failed to delete Civitai post' });
+    res.status(502).json({ error: getErrorMessage(err, 'Failed to delete Civitai post') });
   }
 });
 

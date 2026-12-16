@@ -20,6 +20,7 @@ import type {
   LoraMentionAutomation,
   ModelType,
 } from '../../shared/types.ts';
+import { getErrorMessage, getErrorStatus, isAbortError } from '../../shared/errorUtils.ts';
 
 export interface ScheduledDownloadPayload {
   subfolder: ComfyModelSubfolder;
@@ -325,7 +326,7 @@ export async function executeDownloadJob(
 
     fs.renameSync(partPath, params.destinationPath);
     await finalizeCompletedModelDownload(jobId, params, bytesDownloaded, actualHash, hashVerified);
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (fileStream) {
       try {
         fileStream.destroy();
@@ -343,21 +344,21 @@ export async function executeDownloadJob(
     const wasCancelled =
       cancelledDownloadJobIds.has(jobId) ||
       abortController.signal.aborted ||
-      err?.name === 'AbortError';
+      isAbortError(err);
     if (wasCancelled) {
       db.prepare(`DELETE FROM download_jobs WHERE id = ? AND status IN ('downloading', 'queued')`).run(
         jobId
       );
       return;
     }
-    if (params.deferAuthErrorToCaller && (err?.httpStatus === 401 || err?.httpStatus === 403)) {
+    if (params.deferAuthErrorToCaller && (getErrorStatus(err) === 401 || getErrorStatus(err) === 403)) {
       throw err;
     }
     db.prepare(
       `UPDATE download_jobs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`
-    ).run(err?.message || 'Download error', jobId);
+    ).run(getErrorMessage(err, 'Download error'), jobId);
   } finally {
     activeDownloadControllers.delete(jobId);
     executingDownloadJobIds.delete(jobId);

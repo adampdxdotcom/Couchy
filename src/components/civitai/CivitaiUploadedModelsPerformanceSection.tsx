@@ -24,6 +24,7 @@ import type { CivitaiUploadedModelPerformanceItem } from '../../shared/apiTypes.
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiUploadedModelsPerformanceSectionProps {
   characters: CharacterProfile[];
@@ -80,9 +81,9 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
           return res.items[0]?.civitaiId ?? null;
         });
         setChartRefreshToken((t) => t + 1);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!silent) {
-          setError(err?.message || 'Failed to load uploaded Civitai models.');
+          setError(getErrorMessage(err, 'Failed to load uploaded Civitai models.'));
         }
       } finally {
         if (!silent) {

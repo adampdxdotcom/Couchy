@@ -20,6 +20,7 @@ import type {
   LoraMentionAutomation,
   ModelType,
 } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface UseModelDownloaderActionsParams {
   setExtQuery: (q: string) => void;
@@ -217,8 +218,8 @@ export function useModelDownloaderActions({
       } else {
         onPushToast?.(`Started downloading ${targetFilename} to /downloads/loras`, 'info');
       }
-    } catch (err: any) {
-      const msg = err?.message || 'Download could not start';
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Download could not start');
       // Only open the confirmation modal when overwrite permission is needed
       if (/already exists/i.test(msg)) {
         await modal.openDownloadModal(item, Boolean(scheduledForIso), msg, true);
@@ -293,8 +294,8 @@ export function useModelDownloaderActions({
             );
             startedCount += 1;
           }
-        } catch (err: any) {
-          errors.push(`${item.name}: ${err?.message || 'Download could not start'}`);
+        } catch (err: unknown) {
+          errors.push(`${item.name}: ${getErrorMessage(err, 'Download could not start')}`);
         }
       }
 
@@ -343,8 +344,8 @@ export function useModelDownloaderActions({
         })
       );
       onPushToast?.(`Saved category "${nextCategory}" for ${installedName}`, 'success');
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to update LoRA category', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to update LoRA category'), 'error');
     } finally {
       setSavingCategoryKey(null);
     }

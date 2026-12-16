@@ -3,6 +3,7 @@ import { Camera } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { LoraExplorerItem } from '../../shared/types.ts';
 import { CharacterLoraSearchSelect } from './CharacterLoraSearchSelect.tsx';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 type TriggerWordHintSource = 'stored' | 'header' | 'filename' | 'checking' | 'manual' | 'none';
 
@@ -153,8 +154,8 @@ export const CreateCharacterModal: React.FC<CreateCharacterModalProps> = ({
       });
       resetForm();
       onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create character profile.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to create character profile.'));
     } finally {
       setIsSubmitting(false);
     }

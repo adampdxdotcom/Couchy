@@ -16,6 +16,7 @@ import type {
   ModelInventoryItem,
   PillTypeSettings,
 } from '../shared/types.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 interface LoraAndModelManagerViewProps {
   loras: LoraExplorerItem[];
@@ -111,9 +112,9 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
         `Fetched details from ${sourceLabel}${notes.length > 0 ? ` (${notes.join(', ')})` : ''}`,
         'success'
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       onPushToast?.(
-        err?.message || 'Could not fetch details from Civitai or Hugging Face',
+        getErrorMessage(err, 'Could not fetch details from Civitai or Hugging Face'),
         'error'
       );
     } finally {
@@ -131,8 +132,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
       } else {
         onPushToast?.('Could not reach Civitai stats for this model right now', 'warning');
       }
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to refresh Civitai stats', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to refresh Civitai stats'), 'error');
     } finally {
       setRefreshingStatsModelId(null);
     }
@@ -173,8 +174,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
         `Checked ${res.checked} model(s) · Healed ${res.healed} link(s) (${res.redCount} on civitai.red)`,
         'success'
       );
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to heal Civitai links', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to heal Civitai links'), 'error');
     } finally {
       setIsHealingLinks(false);
     }
@@ -186,8 +187,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
       await api.syncModelInventory();
       await onRefresh();
       onPushToast?.('Synced ComfyUI & local model availability', 'success');
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to sync ComfyUI model inventory', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to sync ComfyUI model inventory'), 'error');
     } finally {
       setIsSyncingModels(false);
     }
@@ -243,8 +244,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
           onPushToast('Updated LoRA @mention settings', 'success');
         }
       }
-    } catch (err: any) {
-      onPushToast?.(err.message || 'Failed to update @mention settings', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to update @mention settings'), 'error');
     }
   };
 
@@ -256,8 +257,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
         nextHidden ? `Hidden ${loraName} from Couchy` : `Restored ${loraName} to Couchy`,
         nextHidden ? 'info' : 'success'
       );
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to update LoRA visibility', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to update LoRA visibility'), 'error');
     }
   };
 
@@ -304,8 +305,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
           onPushToast(`Saved personal notes for ${label}`, 'success');
         }
       }
-    } catch (err: any) {
-      onPushToast?.(err.message || 'Failed to update model settings', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to update model settings'), 'error');
     }
   };
 
@@ -319,8 +320,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
         nextHidden ? `Hidden ${label}` : `Restored ${label}`,
         nextHidden ? 'info' : 'success'
       );
-    } catch (err: any) {
-      onPushToast?.(err?.message || 'Failed to update model visibility', 'error');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to update model visibility'), 'error');
     }
   };
 

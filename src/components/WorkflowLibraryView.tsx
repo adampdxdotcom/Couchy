@@ -30,6 +30,7 @@ import {
   type PowerLoraEntry,
 } from './workflows/PowerLoraLoaderEditor.tsx';
 import { useScopedGalleryImages } from '../hooks/useScopedGalleryImages.ts';
+import { getErrorMessage } from '../shared/errorUtils.ts';
 
 // Raw JSON editor is intentionally disabled while disk JSON is the structural source of truth.
 const RAW_JSON_EDITOR_ENABLED = false;
@@ -153,8 +154,8 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
         desc: wfRow.description || '',
         jsonStr: formattedJson,
       });
-    } catch (err: any) {
-      setStatusMsg(`Failed to load workflow: ${err.message}`);
+    } catch (err: unknown) {
+      setStatusMsg(`Failed to load workflow: ${getErrorMessage(err)}`);
     }
   }, []);
 
@@ -251,8 +252,8 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
         setDraftGraph(parsed);
       }
       setRawJsonError(null);
-    } catch (err: any) {
-      setRawJsonError(err?.message || 'Invalid JSON syntax');
+    } catch (err: unknown) {
+      setRawJsonError(getErrorMessage(err, 'Invalid JSON syntax'));
     }
   };
 
@@ -291,9 +292,9 @@ export const WorkflowLibraryView: React.FC<WorkflowLibraryViewProps> = ({
       await onRefresh();
       await loadWorkflowDetail(selectedWfDetail.id);
       return true;
-    } catch (err: any) {
-      setStatusMsg(`Failed to save workflow: ${err.message}`);
-      onPushToast?.(`Save failed: ${err.message}`, 'error');
+    } catch (err: unknown) {
+      setStatusMsg(`Failed to save workflow: ${getErrorMessage(err)}`);
+      onPushToast?.(`Save failed: ${getErrorMessage(err)}`, 'error');
       return false;
     } finally {
       setIsSaving(false);

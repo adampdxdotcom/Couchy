@@ -11,6 +11,7 @@ import {
 import { api } from '../../api/client.ts';
 import type { AuthUser } from '../../shared/apiTypes.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface AccountSecuritySectionProps {
   authUser: AuthUser;
@@ -67,8 +68,8 @@ export const AccountSecuritySection: React.FC<AccountSecuritySectionProps> = ({
           : 'Password updated successfully.';
       setSuccessMsg(msg);
       onPushToast?.('Account password updated', 'success');
-    } catch (err: any) {
-      setError(err?.message || 'Failed to update password.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to update password.'));
     } finally {
       setIsUpdating(false);
     }
@@ -86,8 +87,8 @@ export const AccountSecuritySection: React.FC<AccountSecuritySectionProps> = ({
           : 'No other active sessions found.';
       setSuccessMsg(msg);
       onPushToast?.(msg, 'info');
-    } catch (err: any) {
-      setError(err?.message || 'Failed to sign out other sessions.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to sign out other sessions.'));
     } finally {
       setIsRevokingOthers(false);
     }

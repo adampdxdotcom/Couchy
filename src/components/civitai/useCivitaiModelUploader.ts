@@ -26,6 +26,7 @@ import {
 } from './civitaiUploaderFormMapper.ts';
 
 import type { AppToastMessage } from '../../shared/types.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 export type UploaderSubTab = 'upload' | 'drafts';
 
@@ -139,8 +140,8 @@ export function useCivitaiModelUploader({
     try {
       const data = await api.getCivitaiModelUploadContext();
       setContext(data);
-    } catch (err: any) {
-      setContextError(err?.message || 'Failed to load Civitai upload context.');
+    } catch (err: unknown) {
+      setContextError(getErrorMessage(err, 'Failed to load Civitai upload context.'));
     } finally {
       setIsLoadingContext(false);
     }
@@ -157,8 +158,8 @@ export function useCivitaiModelUploader({
       const data = await api.listCivitaiDraftAndScheduledModels();
       setLocalDrafts(data.items);
       setLocalScheduledImages(data.scheduledImages ?? []);
-    } catch (err: any) {
-      setLocalDraftsError(err?.message || 'Failed to load Civitai drafts and scheduled releases.');
+    } catch (err: unknown) {
+      setLocalDraftsError(getErrorMessage(err, 'Failed to load Civitai drafts and scheduled releases.'));
     } finally {
       setLocalIsLoadingDrafts(false);
     }
@@ -251,9 +252,9 @@ export function useCivitaiModelUploader({
         setForm(buildFormFromEditDetails(details, context?.baseModels[0] ?? 'Krea 2'));
         setSampleImageIds([]);
         setDescriptionPreservedBlocks(details.descriptionPreservedBlocks ?? {});
-      } catch (err: any) {
+      } catch (err: unknown) {
         setEditDetails(null);
-        setEditLoadError(err?.message || 'Failed to load Civitai model details.');
+        setEditLoadError(getErrorMessage(err, 'Failed to load Civitai model details.'));
       } finally {
         setIsLoadingEditDetails(false);
       }
@@ -328,8 +329,8 @@ export function useCivitaiModelUploader({
           warnings: res.warnings,
         });
         handleUploadCompleted();
-      } catch (err: any) {
-        setValidationError(err?.message || 'Failed to save changes on Civitai.');
+      } catch (err: unknown) {
+        setValidationError(getErrorMessage(err, 'Failed to save changes on Civitai.'));
       } finally {
         setIsSubmitting(false);
       }
@@ -355,8 +356,8 @@ export function useCivitaiModelUploader({
     try {
       const res = await api.startCivitaiModelUploadJob(check.payload);
       notifyStartedJob(res.job, false);
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to start Civitai upload.';
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to start Civitai upload.');
       setValidationError(msg);
       onPushToast?.(`Civitai upload failed: ${msg}`, 'error');
     } finally {

@@ -15,6 +15,7 @@ import { api } from '../../api/client.ts';
 import type { CivitaiMyUploadModelItem } from '../../shared/apiTypes.ts';
 import type { LoraExplorerItem } from '../../shared/types.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface LinkCivitaiModelModalProps {
   lora: LoraExplorerItem;
@@ -70,8 +71,8 @@ export const LinkCivitaiModelModal: React.FC<LinkCivitaiModelModalProps> = ({
       setHasCivitaiKey(res.hasCivitaiKey);
       setUploads(res.items || []);
       setUploadsLoaded(true);
-    } catch (err: any) {
-      setUploadsError(err?.message || 'Failed to load your Civitai uploads');
+    } catch (err: unknown) {
+      setUploadsError(getErrorMessage(err, 'Failed to load your Civitai uploads'));
     } finally {
       setUploadsLoading(false);
     }
@@ -94,8 +95,8 @@ export const LinkCivitaiModelModal: React.FC<LinkCivitaiModelModalProps> = ({
     try {
       await onLink({ input: trimmed });
       onClose();
-    } catch (err: any) {
-      setFormError(err?.message || 'Could not link that Civitai URL or Version ID.');
+    } catch (err: unknown) {
+      setFormError(getErrorMessage(err, 'Could not link that Civitai URL or Version ID.'));
     }
   };
 
@@ -111,8 +112,8 @@ export const LinkCivitaiModelModal: React.FC<LinkCivitaiModelModalProps> = ({
         domain: model.domain,
       });
       onClose();
-    } catch (err: any) {
-      setFormError(err?.message || 'Failed to link selected Civitai upload.');
+    } catch (err: unknown) {
+      setFormError(getErrorMessage(err, 'Failed to link selected Civitai upload.'));
     }
   };
 

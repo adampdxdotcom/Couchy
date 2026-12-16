@@ -14,6 +14,7 @@ import type {
   CivitaiBuzzSyncMeta,
   CivitaiBuzzSyncResponse,
 } from '../../../shared/civitaiBuzzTypes.ts';
+import { getErrorMessage, getErrorStatus } from '../../../shared/errorUtils.ts';
 
 const SYNC_STALE_MS = 10 * 60 * 1000;
 const INITIAL_BACKFILL_DAYS = 90;
@@ -401,9 +402,9 @@ export async function syncCivitaiBuzzLedger(options?: {
         if (page === maxPages - 1) {
           hitPageCap = true;
         }
-      } catch (err: any) {
-        const status = err instanceof CivitaiTrpcError ? err.status : Number(err?.status ?? 0);
-        const msg = err?.message || 'Failed to fetch Buzz transactions.';
+      } catch (err: unknown) {
+        const status = err instanceof CivitaiTrpcError ? getErrorStatus(err) : Number(getErrorStatus(err) ?? 0);
+        const msg = getErrorMessage(err, 'Failed to fetch Buzz transactions.');
         const resolvedMsg =
           status === 429 || /rate limit|too many requests/i.test(msg)
             ? 'Civitai rate-limited transaction sync; showing cached Buzz history.'

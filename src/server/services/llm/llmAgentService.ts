@@ -13,6 +13,7 @@ import {
   sanitizeAgentPrompt,
   verifyPromptReflectsLoraCheck,
 } from './llmPromptUtils.ts';
+import { getErrorMessage, getErrorStatus } from '../../../shared/errorUtils.ts';
 export { parseShotPromptsFromLlm } from './batchPromptVerification.ts';
 export { generatePhotoSetPromptsWithAgent } from './batchExpansionService.ts';
 
@@ -564,9 +565,14 @@ export async function converseQuickGenPrompt(params: {
       selectedPreset: parsed.selectedPreset,
       modelUsed: res.modelUsed,
     };
-  } catch (err: any) {
-    if (err?.httpStatus) {
-      logger.error('LocalLLM', `Conversation HTTP ${err.httpStatus}`, err.errBody || err.message);
+  } catch (err: unknown) {
+    const httpStatus = getErrorStatus(err);
+    if (httpStatus) {
+      const errBody =
+        typeof err === 'object' && err !== null && 'errBody' in err && typeof err.errBody === 'string'
+          ? err.errBody
+          : undefined;
+      logger.error('LocalLLM', `Conversation HTTP ${httpStatus}`, errBody || getErrorMessage(err));
     }
     throw err;
   }
