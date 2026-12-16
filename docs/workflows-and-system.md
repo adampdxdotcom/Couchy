@@ -20,7 +20,7 @@ The **System** workspace includes six top workspace preference switches—**Save
 6. **Database**: Create integrity-verified SQLite backups and export/import portable JSON annotation backups.
 7. **Metadata**: Run **Incremental Scan** or **Rebuild Machine Metadata** (re-parses embedded PNG metadata while preserving all user annotations) and review **Scan History**.
 8. **Help**: Live searchable User Manual stitched from `docs/*.md` with chapter-grouped section jumps, reload, code-block copy buttons, and a conditional **Ask the Docs** sidebar when the Local LLM is online.
-9. **Account** *(visible when `AUTH_ENABLED=true`)*: Displays your signed-in username and role, lets you update your password, revoke sessions on other devices, or sign out (also reachable from the top-right status dropdown).
+9. **Account** *(visible when `AUTH_ENABLED=true`)*: Displays your signed-in username and role, lets you change your password (minimum 8 characters—automatically signs out all other active browser sessions), revoke other devices via **Sign Out Other Devices**, or **Sign Out** of the current browser (also reachable from the top-right status dropdown). *Note: If `AUTH_ADMIN_PASSWORD` is left set in `.env`, restarting Couchy re-syncs your password to that `.env` value—remove it from `.env` after a one-time bootstrap or password reset so changes made here persist across restarts. See [Authentication, User Accounts & Security](./technical-reference.md#authentication-user-accounts--security).*
 
 ## Export Metadata Switches (Downloads & ZIP)
 

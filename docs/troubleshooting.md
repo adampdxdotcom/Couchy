@@ -14,3 +14,10 @@ docker compose restart couchy
 ```
 
 Run a new render from Couchy to confirm that live percentages have returned.
+
+## Login, Password Reset & Reverse Proxy Issues
+
+- **Forgot Admin Password**: Set `AUTH_ADMIN_USERNAME` (your admin username, or `admin`) and a temporary `AUTH_ADMIN_PASSWORD` (at least 8 characters) in `.env`, then restart Couchy (`docker compose up -d`). Once signed back in, remove `AUTH_ADMIN_PASSWORD` from `.env` and restart again so future password updates under **System &rarr; Account** persist across restarts.
+- **"Too many failed login attempts" (`429`)**: Sign-in and initial setup are rate-limited to 15 failed attempts per 15 minutes per client IP. Wait for the window to reset or restart the Couchy container to clear the in-memory counter.
+- **Sign-In Fails or "Cross-origin request blocked" (`403`) Behind a Reverse Proxy**: Couchy verifies that cookie-authenticated mutations come from the same host and marks session cookies `Secure` when served over HTTPS. Ensure your reverse proxy forwards `Host` / `X-Forwarded-Host` and `X-Forwarded-Proto: https` to the Couchy container.
+- **Temporarily Disabling Login**: Setting `AUTH_ENABLED=false` in `.env` and restarting restores open local access immediately without deleting your account or any library data.

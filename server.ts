@@ -15,6 +15,10 @@ async function startServer() {
   outerApp.disable('x-powered-by');
   apiApp.disable('x-powered-by');
   frontendApp.disable('x-powered-by');
+  // Only trust X-Forwarded-For when explicitly configured via TRUST_PROXY
+  outerApp.set('trust proxy', appConfig.trustProxy);
+  apiApp.set('trust proxy', appConfig.trustProxy);
+  frontendApp.set('trust proxy', appConfig.trustProxy);
 
   outerApp.use(securityHeadersMiddleware);
   // Compress JSON/text API responses >= 1 KB (already-compressed WebP/PNG/ZIP streams are auto-skipped)

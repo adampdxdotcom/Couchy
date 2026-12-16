@@ -111,6 +111,7 @@ couchy_downloads:
 | `AUTH_ENABLED` | `false` | Set to `true` to require built-in login across all API routes and media endpoints |
 | `AUTH_ADMIN_USERNAME` | *(Optional)* | Admin username used with `AUTH_ADMIN_PASSWORD` bootstrap (defaults to `admin` when password is set) |
 | `AUTH_ADMIN_PASSWORD` | *(Optional)* | Optional startup bootstrap/reset password (min 8 chars); leave blank for one-time browser setup |
+| `TRUST_PROXY` | `false` | Optional Express `trust proxy` setting for reverse proxies (e.g., `1` for one proxy hop, or `loopback, 172.16.0.0/12`) |
 
 ## Authentication, User Accounts & Security
 
@@ -118,10 +119,10 @@ Couchy includes an optional single-admin login system built on SQLite `users` (w
 
 - **Off by Default (`AUTH_ENABLED=false`)**: Existing local and trusted-LAN installs continue working without a login screen.
 - **Enabling Login (`AUTH_ENABLED=true`)**:
-  - **First-Visit Setup (Default)**: Leave `AUTH_ADMIN_PASSWORD` blank in `.env` and restart Couchy. Your first visit opens a one-time **Create Admin Account** screen that locks immediately once claimed.
-  - **`.env` Bootstrap / Password Reset**: Set `AUTH_ADMIN_USERNAME` (defaults to `admin`) and `AUTH_ADMIN_PASSWORD` (at least 8 characters) in `.env` and restart to pre-seed the admin account or reset a forgotten password.
-- **Sessions & Browser Cookies**: Passwords are stored as salted `scrypt` hashes, and signed-in browsers receive a **30-day `HttpOnly` `couchy_session` cookie** whose SHA-256 hash is verified on every request. Over HTTPS (reverse proxy or tunnel) the cookie is marked `Secure`, and cross-site mutation requests are blocked.
-- **User Account Controls**: When signed in, your username replaces the idle status label in the top-right status dropdown with **Account** and **Sign Out** shortcuts. Open **System &rarr; Account** to change your password, sign out other devices, or sign out of the current browser.
+  - **First-Visit Setup (Default)**: Leave `AUTH_ADMIN_PASSWORD` blank in `.env` and restart Couchy. Your first visit opens a one-time **Create Admin Account** screen (username 2–32 characters; password at least 8 characters) that locks immediately once claimed.
+  - **`.env` Bootstrap / Password Reset**: Set `AUTH_ADMIN_USERNAME` (defaults to `admin`) and `AUTH_ADMIN_PASSWORD` (at least 8 characters) in `.env` and restart to pre-seed the admin account or reset a forgotten password. Remove `AUTH_ADMIN_PASSWORD` from `.env` afterward if you want future password changes made in **System &rarr; Account** to persist across container restarts.
+- **Sessions, Rate Limiting & Reverse Proxies**: Passwords are stored as salted `scrypt` hashes with constant-time verification, and failed login/setup attempts are rate-limited to **15 attempts per 15 minutes per client IP** (using the direct socket address unless `TRUST_PROXY` is explicitly configured). Signed-in browsers receive a **30-day `HttpOnly` `couchy_session` cookie** whose SHA-256 hash is verified on every request. Over HTTPS the cookie is automatically marked `Secure; SameSite=None; Partitioned` (falling back to `SameSite=Lax` over plain LAN HTTP), and cross-site mutation requests (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked—when running behind a reverse proxy, set `TRUST_PROXY=1` (or your proxy subnet/CIDR) and forward `Host`/`X-Forwarded-Host` and `X-Forwarded-Proto: https`.
+- **User Account Controls**: When signed in, your username appears in the top-right status dropdown with **Account** and **Sign Out** shortcuts. Open **System &rarr; Account** to change your password (which immediately revokes all other sessions), sign out other devices, or sign out of the current browser.
 - **Docker Healthcheck**: While signed out with `AUTH_ENABLED=true`, `GET /api/health` returns only `{ "status": "ok", "authEnabled": true }` so Docker healthchecks keep passing without exposing library counts or paths.
 - **Non-Destructive Toggle**: Setting `AUTH_ENABLED=false` restores open access without deleting any user accounts or library data; re-enabling `AUTH_ENABLED=true` later restores login with your existing account intact.
 

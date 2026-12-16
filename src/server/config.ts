@@ -32,6 +32,8 @@ function resolveDbFilePath(envValue: string | undefined): string {
   }
 }
 
+export type TrustProxySetting = boolean | number | string;
+
 export interface AppConfig {
   port: number;
   comfyuiUrl: string;
@@ -51,12 +53,34 @@ export interface AppConfig {
   authEnabled: boolean;
   authAdminUsername: string;
   authAdminPassword: string;
+  trustProxy: TrustProxySetting;
   scheduledBackupHours: number;
 }
 
 function parseBoolEnv(raw: string | undefined): boolean {
   const normalized = String(raw || '').trim().toLowerCase();
   return normalized === 'true' || normalized === '1' || normalized === 'yes';
+}
+
+/**
+ * Parses TRUST_PROXY into an Express `trust proxy` setting (false by default).
+ * Accepts false/0, positive hop counts (e.g. "1"), "true", or Express subnet/CIDR lists.
+ */
+export function parseTrustProxyEnv(raw: string | undefined): TrustProxySetting {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'off' || lower === 'no') {
+    return false;
+  }
+  if (lower === 'true' || lower === 'yes') {
+    return true;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    return Number.isSafeInteger(hops) && hops > 0 ? hops : false;
+  }
+  return trimmed;
 }
 
 function resolveListenPort(): number {
@@ -113,5 +137,6 @@ export const appConfig: AppConfig = {
   authEnabled: parseBoolEnv(process.env.AUTH_ENABLED),
   authAdminUsername: (process.env.AUTH_ADMIN_USERNAME || '').trim(),
   authAdminPassword: process.env.AUTH_ADMIN_PASSWORD || '',
+  trustProxy: parseTrustProxyEnv(process.env.TRUST_PROXY),
   scheduledBackupHours: 0,
 };

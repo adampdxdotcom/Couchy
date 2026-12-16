@@ -19,6 +19,7 @@ Couchy bridges raw ComfyUI output folders and an organized creative studio—let
 - **Read-Only & Non-Destructive**: Primary ComfyUI output and model folders are mounted read-only (`:ro`). Original files are never renamed, relocated, or modified.
 - **Content-Addressed Tracking**: Images are tracked by file hash, so ratings, favorites, tags, collections, notes, **Series Stacks**, and character links stay intact even if files move.
 - **Embedded Metadata & Local AI**: Extracts embedded PNG workflows and prompts automatically, with built-in local ONNX visual tagging + Face Scan and optional OpenAI-compatible Local LLM support.
+- **Optional Built-In Login**: Runs open by default on trusted local networks (`AUTH_ENABLED=false`), or enable built-in admin login (`AUTH_ENABLED=true`) with first-visit browser setup, 30-day `HttpOnly` session cookies, and password/session controls under **System &rarr; Account**.
 - **Built-In User Manual & Ask the Docs**: Every guide below is rendered live inside **System &rarr; Help** and searchable via your Local LLM.
 
 ---
@@ -35,10 +36,10 @@ Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read 
 | [Characters & Generation Studio](./docs/characters-and-studio.md) | Character roster, portrait framing, portrait analysis, Assisted Identification & batch studio |
 | [LoRAs, Models, Presets & Downloader](./docs/loras-models-and-downloader.md) | LoRA & Base Model explorers, LoRA Presets, metadata enrichment, Civitai/HF downloader & Early Access |
 | [Civitai Integration](./docs/civitai-integration.md) | Civitai workspace tab (LoRA uploader, **Edit Existing**, **Schedule**, **Model Stats**, **Growth**, **Insights** analytics digest & on-demand Local LLM performance briefs, and **Articles**), draft/direct/scheduled image post sharing, auto-share eligibility, activity sync & manual linking |
-| [Workflows & System Administration](./docs/workflows-and-system.md) | Structured Krea 2 Node Editor, validation tests, System & export metadata switches & all 8 System tabs |
+| [Workflows & System Administration](./docs/workflows-and-system.md) | Structured Krea 2 Node Editor, validation tests, System & export metadata switches, all 8 System tabs, plus **Account** when login is enabled |
 | [Keyboard Shortcuts & Hotkeys](./docs/keyboard-shortcuts.md) | Inspector, Gallery, and Quick Gen Box hotkeys |
-| [Troubleshooting](./docs/troubleshooting.md) | Common runtime issues such as missing live render progress percentages after restarting ComfyUI & Couchy |
-| [Configuration & Technical Reference](./docs/technical-reference.md) | Full `docker-compose.yml`, `extra_model_paths.yaml`, Agent prompt contracts, architecture & backups |
+| [Troubleshooting](./docs/troubleshooting.md) | Common runtime issues including missing live render progress percentages and login/password reset or reverse-proxy troubleshooting |
+| [Configuration & Technical Reference](./docs/technical-reference.md) | Full `docker-compose.yml`, `extra_model_paths.yaml`, **Authentication & Login (`AUTH_ENABLED`)**, Agent prompt contracts, architecture & backups |
 
 ---
 
@@ -72,7 +73,7 @@ cp docker-compose.yml.example docker-compose.yml
 
 Edit `.env` to match your ComfyUI/LLM URLs and optional API keys, and update the left-hand host paths in `docker-compose.yml` for your ComfyUI `output` and `models` directories. *(See [Configuration & Technical Reference](./docs/technical-reference.md) for the complete `docker-compose.yml` and ComfyUI `extra_model_paths.yaml` snippets.)*
 
-> **Security & Network Exposure**: Couchy is designed for local or trusted-network use and runs with login disabled by default (`AUTH_ENABLED=false`). To require a password, set `AUTH_ENABLED=true` in `.env`—on first visit you will create an admin account (or pre-seed one via `AUTH_ADMIN_USERNAME` / `AUTH_ADMIN_PASSWORD`), and sessions stay signed in for 30 days using an `HttpOnly` cookie. Toggling `AUTH_ENABLED` back to `false` restores open access without deleting any data or accounts. If exposing beyond a trusted LAN, always pair login with HTTPS (reverse proxy or Tailscale/VPN).
+> **Security & Optional Login**: Couchy includes a built-in admin login system that is off by default (`AUTH_ENABLED=false`) for frictionless local and trusted-LAN use. To require sign-in, set `AUTH_ENABLED=true` in `.env` and restart—on first visit you will create your admin account in the browser (or pre-seed/reset it via `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`, then clear `AUTH_ADMIN_PASSWORD` if you want password changes made in **System &rarr; Account** to persist across restarts). Sessions stay signed in for 30 days using an `HttpOnly` cookie, and toggling `AUTH_ENABLED` back to `false` restores open access without deleting any accounts or library data. If exposing Couchy beyond a trusted LAN, always pair login with HTTPS via a reverse proxy or Tailscale/VPN.
 
 ### 3. Build & Start
 
