@@ -24,6 +24,12 @@ Couchy bridges raw ComfyUI output folders and an organized creative studio—let
 
 ---
 
+## AI Development Note
+
+The concept, UI workflows, and all features in Couchy were designed and directed by the author, and the codebase was 100% vibe-coded using **Gemini 3.8 Flash**, **Gemini 3.1 Pro**, and primarily **Gemini Neon**. Everything is actively used and tested on real local hardware, and bug reports, audits, and pull requests are welcome.
+
+---
+
 ## User Manual
 
 Browse by topic on GitHub, or open **System &rarr; Help** inside Couchy to read the full stitched manual:
@@ -105,6 +111,28 @@ Open `http://localhost:9980` in your browser (or inspect logs with `docker compo
 | `AUTH_ENABLED` | `false` | Set to `true` to enable built-in admin login with 30-day `HttpOnly` session cookies |
 | `AUTH_ADMIN_USERNAME` | *(Optional)* | Pre-seed or override the admin username when `AUTH_ENABLED=true` (defaults to `admin` if `AUTH_ADMIN_PASSWORD` is set) |
 | `AUTH_ADMIN_PASSWORD` | *(Optional)* | Pre-seed or reset the admin password on startup (min 8 chars; leave blank to create the account in the browser on first visit) |
+
+---
+
+## Tested & Developed On
+
+Couchy is actively developed and tested on a two-machine home setup:
+
+- **Primary Host (Couchy + ComfyUI):** Intel Core i9-12900K, 128 GB RAM, NVIDIA RTX 3080 (12 GB VRAM)
+- **Local LLM Server (LAN):** Apple M1 Max (32 GB unified memory) running **Qwen 3.5 32B MoE** via **LM Studio** for Agent chat, multi-shot prompt expansion, and Vision interrogation
+
+> **LLM Backend Note**: Couchy targets standard OpenAI-compatible `/v1` endpoints, but **LM Studio is the only LLM backend that has been directly tested**. Other compatible servers (Ollama, llama.cpp, vLLM, KoboldCpp, etc.) are supported via the OpenAI-compatible API, though minor quirks may exist.
+
+### Base Requirements (Couchy Only)
+
+*These are the requirements for running the Couchy container itself, separate from ComfyUI and your Local LLM (which can run on the same machine or another host on your LAN):*
+
+- **Runtime:** Docker & Docker Compose (Linux `x86_64` / `arm64`, macOS, or Windows via WSL2) — or Node.js 22+ if running natively
+- **CPU:** 2+ cores for gallery browsing, metadata indexing, and thumbnails; **4+ cores recommended** if using the optional built-in Visual Tagger (`wd-vit-tagger-v3`) or Face Scan (InsightFace) on CPU
+- **RAM:** **1 GB** baseline for gallery, SQLite, and WebP thumbnail generation; **2–4 GB** recommended if enabling the optional local ONNX Visual Tagger and Face Scan pipelines
+- **GPU:** **Not required** for Couchy itself (ONNX tagging and face scanning run on CPU by default, with optional NVIDIA GPU passthrough)
+- **Disk Space:** ~1–2 GB for the container image and optional ONNX models (~550 MB combined), plus ~150–400 MB per 10,000 images for the WebP thumbnail cache, SQLite backups, and any models downloaded via the Model Manager
+- **ComfyUI & LLM:** Sized to your own workflow — Couchy only needs HTTP/WebSocket access to ComfyUI, read-only mounts of ComfyUI's `output` and `models` folders, and an optional OpenAI-compatible `/v1` LLM endpoint
 
 ---
 
