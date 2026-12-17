@@ -286,7 +286,7 @@ export function lookupLocalModelScheduleMeta(
     const modelRow = targetDb
       .prepare(
         `SELECT COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(name), ''), filename) AS display_name,
-                type,
+                model_type,
                 base_model
          FROM models
          WHERE civitai_id = ?
@@ -294,13 +294,13 @@ export function lookupLocalModelScheduleMeta(
          LIMIT 1`
       )
       .get(String(modelId), versionId ? String(versionId) : '') as
-      | { display_name: string | null; type: string | null; base_model: string | null }
+      | { display_name: string | null; model_type: string | null; base_model: string | null }
       | undefined;
 
     if (modelRow?.display_name) {
       return {
         label: modelRow.display_name,
-        modelType: modelRow.type,
+        modelType: modelRow.model_type,
         baseModel: modelRow.base_model,
       };
     }

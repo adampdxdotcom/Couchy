@@ -329,6 +329,7 @@ export interface CivitaiMyUploadVersionItem {
   versionId: string;
   versionName: string;
   baseModel: string | null;
+  publishedAt?: string | null;
   civitaiUrl: string | null;
   downloadCount: number;
   thumbsUpCount: number;

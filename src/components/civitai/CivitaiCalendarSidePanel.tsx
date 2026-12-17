@@ -471,7 +471,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
       {/* Reschedule calendar picker (active scheduled items only) */}
       {isPastEntry ? (
         <div className="pt-2.5 border-t border-zinc-800/80 text-[11px] text-zinc-400 leading-relaxed">
-          Published on Civitai. Originally scheduled through Couchy.
+          Published on Civitai via Couchy.
         </div>
       ) : (
         <div className="pt-2.5 border-t border-zinc-800/80 space-y-2.5">

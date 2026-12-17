@@ -10,6 +10,10 @@ import {
   syncActiveScheduledEventsToHistory,
 } from '../services/civitai/civitaiScheduleHistoryService.ts';
 import {
+  backfillPublishedCouchyPostsToHistory,
+  ensureCivitaiScheduleHistoryBackfilled,
+} from '../services/civitai/civitaiScheduleBackfillService.ts';
+import {
   CivitaiModelUploadValidationError,
   getCivitaiModelUploadJob,
   listCivitaiModelUploadJobs,
@@ -251,6 +255,7 @@ civitaiModelsRouter.get('/drafts', async (_req, res) => {
     let pastScheduledEvents: ReturnType<typeof listPastScheduledCivitaiEvents> = [];
     try {
       scheduledImages = listLocalScheduledCivitaiImagePosts();
+      await ensureCivitaiScheduleHistoryBackfilled();
       syncActiveScheduledEventsToHistory({ drafts: data.items, scheduledImages });
       pastScheduledEvents = listPastScheduledCivitaiEvents();
     } catch (localErr) {
@@ -273,6 +278,7 @@ civitaiModelsRouter.get('/drafts', async (_req, res) => {
  */
 civitaiModelsRouter.get('/scheduled-images', (_req, res) => {
   try {
+    backfillPublishedCouchyPostsToHistory();
     const items = listLocalScheduledCivitaiImagePosts();
     const pastScheduledEvents = listPastScheduledCivitaiEvents();
     res.json({ items, pastScheduledEvents });

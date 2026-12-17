@@ -14,6 +14,8 @@ let markCivitaiScheduledEventPublished: typeof import('../src/server/services/ci
 let deleteCivitaiScheduledEvent: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').deleteCivitaiScheduledEvent;
 let syncActiveScheduledEventsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').syncActiveScheduledEventsToHistory;
 let listPastScheduledCivitaiEvents: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').listPastScheduledCivitaiEvents;
+let backfillPublishedCouchyPostsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleBackfillService.ts').backfillPublishedCouchyPostsToHistory;
+let backfillPublishedCouchyModelsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleBackfillService.ts').backfillPublishedCouchyModelsToHistory;
 
 before(async () => {
   ctx = await initTempDb('couchy-civitai-schedule-history-test');
@@ -25,6 +27,8 @@ before(async () => {
     syncActiveScheduledEventsToHistory,
     listPastScheduledCivitaiEvents,
   } = await import('../src/server/services/civitai/civitaiScheduleHistoryService.ts'));
+  ({ backfillPublishedCouchyPostsToHistory, backfillPublishedCouchyModelsToHistory } =
+    await import('../src/server/services/civitai/civitaiScheduleBackfillService.ts'));
 });
 
 after(() => {
@@ -278,5 +282,138 @@ describe('Civitai schedule history & past calendar events', () => {
     assert.ok(pastEntry);
     assert.equal(pastEntry.isPast, true);
     assert.equal(pastEntry.publishedUrl, 'https://civitai.com/models/8001');
+  });
+
+  it('backfills past published Couchy posts and Couchy-tracked models once without overwriting existing history', async () => {
+    const imgId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO images (relative_path, filename, content_hash, file_size, file_mtime, width, height, format, is_missing)
+           VALUES ('bf_shot.png', 'bf_shot.png', 'hash-bf-1', 1024, datetime('now'), 512, 512, 'png', 0)`
+        )
+        .run().lastInsertRowid
+    );
+
+    ctx.db
+      .prepare(
+        `INSERT INTO image_civitai_drafts
+           (image_id, image_content_hash, civitai_post_id, draft_url, published_url, title, upload_mode, status, scheduled_at)
+         VALUES (?, 'hash-bf-1', 9101, 'https://civitai.com/posts/9101/edit', 'https://civitai.com/posts/9101', 'Backfilled Post', 'original_png', 'published', NULL)`
+      )
+      .run(imgId);
+    ctx.db
+      .prepare(
+        `INSERT INTO civitai_account_posts
+           (civitai_post_id, username, domain, published_url, post_created_at)
+         VALUES (9101, 'creator', 'civitai.com', 'https://civitai.com/posts/9101', '2026-10-05T14:00:00.000Z')`
+      )
+      .run();
+
+    // Seed an own-uploaded model in local SQLite
+    ctx.db
+      .prepare(
+        `INSERT INTO models (name, filename, model_type, civitai_id, civitai_version_id, is_own_civitai_upload)
+         VALUES ('Couchy Backfill LoRA', 'bf_lora.safetensors', 'lora', '9201', '92010', 1)`
+      )
+      .run();
+
+    const postsFirst = backfillPublishedCouchyPostsToHistory(ctx.db);
+    assert.equal(postsFirst.ran, true);
+    assert.equal(postsFirst.inserted >= 1, true);
+
+    // Second run is a one-time no-op
+    const postsSecond = backfillPublishedCouchyPostsToHistory(ctx.db);
+    assert.equal(postsSecond.ran, false);
+    assert.equal(postsSecond.inserted, 0);
+
+    const nowMs = Date.parse('2026-12-17T00:00:00.000Z');
+    const modelsFirst = await backfillPublishedCouchyModelsToHistory({
+      targetDb: ctx.db,
+      nowMs,
+      listUploadsFn: async () => ({
+        username: 'creator',
+        hasCivitaiKey: true,
+        items: [
+          {
+            civitaiId: '9201',
+            name: 'Couchy Backfill LoRA',
+            type: 'LORA',
+            creatorUsername: 'creator',
+            domain: 'civitai.com',
+            civitaiUrl: 'https://civitai.com/models/9201',
+            previewUrl: null,
+            publishedAt: '2026-10-08T16:30:00.000Z',
+            stats: {
+              downloadCount: 10,
+              thumbsUpCount: 5,
+              thumbsDownCount: 0,
+              commentCount: 0,
+              tippedAmountCount: 0,
+            },
+            versions: [
+              {
+                versionId: '92010',
+                versionName: 'v1.0',
+                baseModel: 'Flux.1 D',
+                publishedAt: '2026-10-08T16:30:00.000Z',
+                civitaiUrl: 'https://civitai.com/models/9201?modelVersionId=92010',
+                downloadCount: 10,
+                thumbsUpCount: 5,
+                thumbsDownCount: 0,
+                hashes: [],
+                alreadyLinkedModelId: 1,
+                alreadyLinkedFilename: 'bf_lora.safetensors',
+              },
+            ],
+          },
+          {
+            civitaiId: '9202',
+            name: 'Untracked External Model',
+            type: 'LORA',
+            creatorUsername: 'creator',
+            domain: 'civitai.com',
+            civitaiUrl: 'https://civitai.com/models/9202',
+            previewUrl: null,
+            publishedAt: '2026-10-09T12:00:00.000Z',
+            stats: {
+              downloadCount: 1,
+              thumbsUpCount: 0,
+              thumbsDownCount: 0,
+              commentCount: 0,
+              tippedAmountCount: 0,
+            },
+            versions: [
+              {
+                versionId: '92020',
+                versionName: 'v1.0',
+                baseModel: 'Flux.1 D',
+                publishedAt: '2026-10-09T12:00:00.000Z',
+                civitaiUrl: 'https://civitai.com/models/9202?modelVersionId=92020',
+                downloadCount: 1,
+                thumbsUpCount: 0,
+                thumbsDownCount: 0,
+                hashes: [],
+                alreadyLinkedModelId: null,
+                alreadyLinkedFilename: null,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    assert.equal(modelsFirst.ran, true);
+    assert.equal(modelsFirst.inserted, 1);
+
+    const past = listPastScheduledCivitaiEvents(ctx.db, nowMs);
+    const bfPost = past.find((e) => e.key === 'post-9101');
+    const bfModel = past.find((e) => e.key === 'model-9201');
+    const untracked = past.find((e) => e.key === 'model-9202');
+    assert.ok(bfPost);
+    assert.equal(bfPost.scheduledAt, '2026-10-05T14:00:00.000Z');
+    assert.equal(bfPost.label, 'Backfilled Post');
+    assert.ok(bfModel);
+    assert.equal(bfModel.scheduledAt, '2026-10-08T16:30:00.000Z');
+    assert.equal(untracked, undefined);
   });
 });

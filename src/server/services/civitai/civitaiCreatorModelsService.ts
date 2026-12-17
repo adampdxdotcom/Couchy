@@ -261,10 +261,13 @@ function mapRawUploadsWithLocalLinks(
       }
 
       const vStats = ver?.stats || {};
+      const rawVerPub = ver?.publishedAt ?? ver?.createdAt;
+      const verPubMs = typeof rawVerPub === 'string' && rawVerPub.trim() ? Date.parse(rawVerPub) : NaN;
       return {
         versionId,
         versionName: String(ver.name || 'Version'),
         baseModel: typeof ver.baseModel === 'string' ? ver.baseModel : null,
+        publishedAt: Number.isFinite(verPubMs) && verPubMs > 0 ? new Date(verPubMs).toISOString() : null,
         civitaiUrl: buildCivitaiUrl(modelId, versionId, verDomain),
         downloadCount: Math.max(0, Number(vStats.downloadCount || 0)),
         thumbsUpCount: Math.max(0, Number(vStats.thumbsUpCount || 0)),
