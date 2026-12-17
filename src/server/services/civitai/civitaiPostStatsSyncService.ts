@@ -12,6 +12,10 @@ import {
 } from './civitaiDraftStatsMapper.ts';
 import { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
 import {
+  markCivitaiScheduledEventPublished,
+  recordScheduledCivitaiPostByPostId,
+} from './civitaiScheduleHistoryService.ts';
+import {
   maxCivitaiNsfwLevel,
   normalizeCivitaiNsfwLevel,
 } from '../../../shared/civitaiNsfwRating.ts';
@@ -125,7 +129,7 @@ export async function syncPostIdStats(
   // Match Civitai post images to local Couchy draft rows in upload order (id ASC)
   const draftRowsForPost = db
     .prepare(
-      `SELECT d.id, d.image_id, d.status, d.civitai_image_id, d.civitai_nsfw_level,
+      `SELECT d.id, d.image_id, d.status, d.scheduled_at, d.civitai_image_id, d.civitai_nsfw_level,
               d.reaction_count, d.comment_count, d.heart_count, d.like_count,
               d.laugh_count, d.cry_count, d.comments_json, i.filename
        FROM image_civitai_drafts d
@@ -137,6 +141,7 @@ export async function syncPostIdStats(
     id: number;
     image_id: number;
     status: string;
+    scheduled_at: string | null;
     civitai_image_id: number | null;
     civitai_nsfw_level: number | null;
     reaction_count: number;
@@ -340,6 +345,11 @@ export async function syncPostIdStats(
      WHERE id = ?`
   );
 
+  const previouslyScheduledAt =
+    draftRowsForPost.find(
+      (r) => String(r.status || '').toLowerCase() === 'scheduled' && Boolean(r.scheduled_at)
+    )?.scheduled_at ?? null;
+
   const tx = db.transaction(() => {
     for (let i = 0; i < draftRowsForPost.length; i++) {
       const row = draftRowsForPost[i];
@@ -369,6 +379,19 @@ export async function syncPostIdStats(
     }
   });
   tx();
+
+  // Preserve original schedule time in history before/after image_civitai_drafts clears scheduled_at
+  if (previouslyScheduledAt) {
+    recordScheduledCivitaiPostByPostId(postId, {
+      scheduledAt: String(previouslyScheduledAt),
+      status: 'published',
+      publishedUrl: live.publishedUrl,
+    });
+  } else {
+    markCivitaiScheduledEventPublished(`post-${postId}`, {
+      publishedUrl: live.publishedUrl,
+    });
+  }
 
   return changed;
 }

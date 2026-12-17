@@ -15,6 +15,7 @@ import type { CivitaiUserProfileResponse } from '../shared/apiTypes.ts';
 import type {
   CivitaiDraftModelItem,
   CivitaiModelUploadJob,
+  CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../shared/civitaiUploadTypes.ts';
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
@@ -155,6 +156,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [silentStatsRefreshToken, setSilentStatsRefreshToken] = useState<number>(0);
   const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
   const [scheduledImages, setScheduledImages] = useState<CivitaiScheduledImagePostItem[]>([]);
+  const [pastScheduledEvents, setPastScheduledEvents] = useState<CivitaiPastScheduledEventItem[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
   const [draftsError, setDraftsError] = useState<string | null>(null);
   const [pendingEditTarget, setPendingEditTarget] = useState<{
@@ -206,12 +208,14 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
       const data = await api.listCivitaiDraftAndScheduledModels();
       setScheduledDrafts(data.items);
       setScheduledImages(data.scheduledImages ?? []);
+      setPastScheduledEvents(data.pastScheduledEvents ?? []);
     } catch (err: unknown) {
       setDraftsError(getErrorMessage(err, 'Failed to load Civitai drafts and scheduled releases.'));
       // Still load locally scheduled Civitai image posts even if remote drafts fail
       try {
         const localRes = await api.listCivitaiScheduledImagePosts();
         setScheduledImages(localRes.items);
+        setPastScheduledEvents(localRes.pastScheduledEvents ?? []);
       } catch {
         // Ignore secondary local fallback failure
       }
@@ -358,6 +362,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                 <CivitaiFullScheduleTab
                   drafts={scheduledDrafts}
                   scheduledImages={scheduledImages}
+                  pastScheduledEvents={pastScheduledEvents}
                   isLoading={isLoadingDrafts}
                   focusTarget={scheduleFocusTarget}
                   onRefreshDrafts={loadDrafts}

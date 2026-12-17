@@ -144,6 +144,30 @@ export interface CivitaiScheduledImagePostItem {
   draftUrl?: string | null;
 }
 
+/** Past model/version or image post originally scheduled through Couchy. */
+export interface CivitaiPastScheduledEventItem {
+  key: string;
+  kind: 'model' | 'image';
+  label: string;
+  scheduledAt: string;
+  status: 'scheduled' | 'published';
+  targetType?: 'model' | 'version' | null;
+  modelId?: number | null;
+  versionId?: number | null;
+  modelType?: string | null;
+  baseModel?: string | null;
+  url?: string | null;
+  wizardUrl?: string | null;
+  civitaiPostId?: number | null;
+  imageId?: number | null;
+  imageCount?: number;
+  thumbnailUrl?: string | null;
+  characterName?: string | null;
+  filename?: string | null;
+  draftUrl?: string | null;
+  publishedUrl?: string | null;
+}
+
 export interface CivitaiModelUploadContextResponse {
   hasCivitaiKey: boolean;
   localLoras: CivitaiLocalLoraUploadCandidate[];

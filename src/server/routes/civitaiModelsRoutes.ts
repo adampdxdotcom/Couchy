@@ -6,6 +6,10 @@ import {
 } from '../services/civitai/civitaiModelDraftsService.ts';
 import { listLocalScheduledCivitaiImagePosts } from '../services/civitai/civitaiScheduledImagesService.ts';
 import {
+  listPastScheduledCivitaiEvents,
+  syncActiveScheduledEventsToHistory,
+} from '../services/civitai/civitaiScheduleHistoryService.ts';
+import {
   CivitaiModelUploadValidationError,
   getCivitaiModelUploadJob,
   listCivitaiModelUploadJobs,
@@ -244,8 +248,11 @@ civitaiModelsRouter.get('/drafts', async (_req, res) => {
   try {
     const data = await listCivitaiDraftAndScheduledModels();
     let scheduledImages: ReturnType<typeof listLocalScheduledCivitaiImagePosts> = [];
+    let pastScheduledEvents: ReturnType<typeof listPastScheduledCivitaiEvents> = [];
     try {
       scheduledImages = listLocalScheduledCivitaiImagePosts();
+      syncActiveScheduledEventsToHistory({ drafts: data.items, scheduledImages });
+      pastScheduledEvents = listPastScheduledCivitaiEvents();
     } catch (localErr) {
       logger.warn(
         'CivitaiScheduledImages',
@@ -253,7 +260,7 @@ civitaiModelsRouter.get('/drafts', async (_req, res) => {
         getErrorMessage(localErr, 'Unknown SQLite error')
       );
     }
-    res.json({ ...data, scheduledImages });
+    res.json({ ...data, scheduledImages, pastScheduledEvents });
   } catch (err) {
     const status = err instanceof CivitaiTrpcError ? Math.min(502, Math.max(400, err.status)) : 500;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to load Civitai drafts') });
@@ -266,7 +273,9 @@ civitaiModelsRouter.get('/drafts', async (_req, res) => {
  */
 civitaiModelsRouter.get('/scheduled-images', (_req, res) => {
   try {
-    res.json({ items: listLocalScheduledCivitaiImagePosts() });
+    const items = listLocalScheduledCivitaiImagePosts();
+    const pastScheduledEvents = listPastScheduledCivitaiEvents();
+    res.json({ items, pastScheduledEvents });
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to load scheduled image posts') });
   }

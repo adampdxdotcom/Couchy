@@ -6,6 +6,7 @@ import {
   CivitaiTrpcError,
   type CivitaiTrpcClientDeps,
 } from './civitaiTrpcClient.ts';
+import { deleteCivitaiScheduledEvent } from './civitaiScheduleHistoryService.ts';
 import type { CivitaiDomain, CivitaiPostDeleteResponse } from '../../../shared/apiTypes.ts';
 
 export class CivitaiPostDeleteValidationError extends Error {
@@ -93,6 +94,8 @@ export async function deleteCivitaiPost(
     } catch {
       // Table may not exist in older/minimal test DBs
     }
+
+    deleteCivitaiScheduledEvent(`post-${numericPostId}`);
   });
   cleanupTx();
 

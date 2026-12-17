@@ -3,6 +3,10 @@ import { appConfig } from '../../config.ts';
 import { logger } from '../../logger.ts';
 import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { mapDraftRowToRecord } from './civitaiDraftStatsMapper.ts';
+import {
+  markCivitaiScheduledEventPublished,
+  recordScheduledCivitaiPostByPostId,
+} from './civitaiScheduleHistoryService.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -174,6 +178,27 @@ export async function publishOrScheduleCivitaiPost(params: {
            stats_synced_at = datetime('now')
        WHERE civitai_post_id = ?`
     ).run(nextStatus, scheduledAt, nextStatus, publishedUrl, postId);
+  }
+
+  // Record Couchy-scheduled posts (and keep previously scheduled posts visible after Publish Now)
+  const wasScheduled = existingRows.some(
+    (r) => String(r.status || '').toLowerCase() === 'scheduled'
+  );
+  if (nextStatus === 'scheduled' && scheduledAt) {
+    recordScheduledCivitaiPostByPostId(postId, { scheduledAt, status: 'scheduled' });
+  } else if (nextStatus === 'published') {
+    if (wasScheduled) {
+      recordScheduledCivitaiPostByPostId(postId, {
+        scheduledAt: targetIso,
+        status: 'published',
+        publishedUrl,
+      });
+    } else {
+      markCivitaiScheduledEventPublished(`post-${postId}`, {
+        publishedUrl,
+        publishedAt: targetIso,
+      });
+    }
   }
 
   const refreshedRow = db

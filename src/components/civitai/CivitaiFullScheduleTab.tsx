@@ -11,6 +11,7 @@ import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
 import type {
   CivitaiDraftModelItem,
+  CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 import {
@@ -37,6 +38,7 @@ const IMAGE_MIN_LEAD_MS = 10 * 60 * 1000;
 interface CivitaiFullScheduleTabProps {
   drafts: CivitaiDraftModelItem[];
   scheduledImages: CivitaiScheduledImagePostItem[];
+  pastScheduledEvents?: CivitaiPastScheduledEventItem[];
   isLoading: boolean;
   focusTarget?: CivitaiScheduleFocusTarget | null;
   onRefreshDrafts: () => Promise<void> | void;
@@ -51,6 +53,7 @@ interface CivitaiFullScheduleTabProps {
 export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   drafts,
   scheduledImages,
+  pastScheduledEvents = [],
   isLoading,
   focusTarget = null,
   onRefreshDrafts,
@@ -90,39 +93,44 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   }, [focusTarget?.token]);
 
   const allScheduledByDay = useMemo(
-    () => extractScheduledReleasesByDay(drafts, null, scheduledImages),
-    [drafts, scheduledImages]
+    () => extractScheduledReleasesByDay(drafts, null, scheduledImages, pastScheduledEvents),
+    [drafts, scheduledImages, pastScheduledEvents]
   );
 
-  const { filteredByDay, entryByKey, upcomingEntries, counts } = useMemo(() => {
+  const { filteredByDay, entryByKey, upcomingEntries, hasPastEvents, counts } = useMemo(() => {
     const filtered = new Map<string, ScheduledReleaseEntry[]>();
     const index = new Map<string, ScheduledReleaseEntry>();
-    const allList: ScheduledReleaseEntry[] = [];
+    const activeList: ScheduledReleaseEntry[] = [];
     let modelCount = 0;
     let imageCount = 0;
+    let anyPast = false;
 
     for (const [dayKey, entries] of allScheduledByDay.entries()) {
       const kept: ScheduledReleaseEntry[] = [];
       for (const entry of entries) {
         index.set(entry.key, entry);
+        if (entry.isPast) anyPast = true;
         if (entry.kind === 'image') imageCount += 1;
         else modelCount += 1;
         if (filterMode === 'all' || entry.kind === filterMode) {
           kept.push(entry);
-          allList.push(entry);
+          if (!entry.isPast) {
+            activeList.push(entry);
+          }
         }
       }
       if (kept.length > 0) filtered.set(dayKey, kept);
     }
 
-    allList.sort((a, b) => new Date(a.iso).getTime() - new Date(b.iso).getTime());
+    activeList.sort((a, b) => new Date(a.iso).getTime() - new Date(b.iso).getTime());
     const nowMs = Date.now();
-    const upcoming = allList.filter((e) => new Date(e.iso).getTime() >= nowMs);
+    const upcoming = activeList.filter((e) => new Date(e.iso).getTime() >= nowMs);
 
     return {
       filteredByDay: filtered,
       entryByKey: index,
-      upcomingEntries: upcoming.length > 0 ? upcoming : allList,
+      upcomingEntries: upcoming.length > 0 ? upcoming : activeList,
+      hasPastEvents: anyPast,
       counts: { total: modelCount + imageCount, models: modelCount, images: imageCount },
     };
   }, [allScheduledByDay, filterMode]);
@@ -272,7 +280,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
     setDropTargetDayKey(null);
     if (!droppedKey || busyKey) return;
     const entry = entryByKey.get(droppedKey);
-    if (!entry || entry.dayKey === targetDayKey) return;
+    if (!entry || entry.isPast || entry.dayKey === targetDayKey) return;
 
     const nextIso = buildRescheduledIsoForDay(entry.iso, targetDayKey);
     const minLeadMs = entry.kind === 'image' ? IMAGE_MIN_LEAD_MS - 30_000 : 0;
@@ -448,7 +456,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             ))}
           </div>
 
-          <CivitaiScheduleLegend />
+          <CivitaiScheduleLegend showPast={hasPastEvents} />
         </div>
 
         {isInspectorOpen && (

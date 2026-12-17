@@ -3,6 +3,7 @@ import type { CivitaiTrpcClient, MultipartUploadResult } from './civitaiTrpcClie
 import { buildCivitaiTagsOnModels } from './civitaiModelOptions.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { autoEnableCivitaiShareForModel } from './civitaiAutoShareService.ts';
+import { recordCivitaiScheduledEvent } from './civitaiScheduleHistoryService.ts';
 import type { CivitaiModelUploadJob } from '../../../shared/civitaiUploadTypes.ts';
 import type {
   NormalizedUploadRequest,
@@ -245,7 +246,29 @@ export async function finalizeAndLinkUploadedModelStep(params: {
     request.localModelId
   );
 
-  if (finalStatus === 'Published') {
+  if (finalStatus === 'Scheduled' && request.scheduledAt && job.createdModelId) {
+    const isNewVersion = request.mode === 'new_version' && Boolean(job.createdVersionId);
+    const label = isNewVersion
+      ? request.versionName
+        ? `${job.localModelName} (${request.versionName})`
+        : job.localModelName
+      : request.modelName?.trim() || job.localModelName;
+    recordCivitaiScheduledEvent({
+      key: isNewVersion ? `version-${job.createdVersionId}` : `model-${job.createdModelId}`,
+      kind: 'model',
+      label,
+      scheduledAt: request.scheduledAt,
+      status: 'scheduled',
+      targetType: isNewVersion ? 'version' : 'model',
+      modelId: job.createdModelId,
+      versionId: job.createdVersionId,
+      modelType: request.modelType ?? null,
+      baseModel: request.baseModel ?? null,
+      url: modelUrl,
+      wizardUrl,
+      publishedUrl: modelUrl,
+    });
+  } else if (finalStatus === 'Published') {
     autoEnableCivitaiShareForModel({
       modelId: request.localModelId,
       civitaiModelId: job.createdModelId,

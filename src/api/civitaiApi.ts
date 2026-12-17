@@ -19,6 +19,7 @@ import type {
   CivitaiUploadedModelsPerformanceResponse,
   CivitaiUserProfileResponse,
 } from '../shared/apiTypes.ts';
+import type { CivitaiPastScheduledEventItem } from '../shared/civitaiUploadTypes.ts';
 import type { CivitaiTelemetryStatusResponse } from '../shared/civitaiPerformanceTypes.ts';
 import type {
   CivitaiAnalyticsDigestResponse,
@@ -57,10 +58,14 @@ export const civitaiApi = {
       hasCivitaiKey: boolean;
       items: CivitaiDraftModelItem[];
       scheduledImages?: CivitaiScheduledImagePostItem[];
+      pastScheduledEvents?: CivitaiPastScheduledEventItem[];
     }>('/api/civitai/models/drafts'),
 
   listCivitaiScheduledImagePosts: () =>
-    requestJson<{ items: CivitaiScheduledImagePostItem[] }>('/api/civitai/models/scheduled-images'),
+    requestJson<{
+      items: CivitaiScheduledImagePostItem[];
+      pastScheduledEvents?: CivitaiPastScheduledEventItem[];
+    }>('/api/civitai/models/scheduled-images'),
 
   listCivitaiModelUploadJobs: () =>
     requestJson<{ items: CivitaiModelUploadJob[] }>('/api/civitai/models/upload-jobs'),

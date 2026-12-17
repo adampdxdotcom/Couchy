@@ -52,6 +52,7 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
   const [overflowOpen, setOverflowOpen] = useState(false);
 
   const category = classifyScheduledDay(entries);
+  const allPast = entries.length > 0 && entries.every((e) => Boolean(e.isPast));
   const visibleEntries = entries.slice(0, MAX_VISIBLE_ROWS);
   const overflowCount = Math.max(0, entries.length - MAX_VISIBLE_ROWS);
   const canDropHere = !cell.isPast;
@@ -65,11 +66,17 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
   const focusedHighlightClass =
     isFocusedDay && !isDropTarget
       ? category === 'both'
-        ? 'ring-2 ring-emerald-400/85 border-emerald-400 bg-emerald-500/10'
+        ? allPast
+          ? 'ring-2 ring-emerald-400/45 border-emerald-400/50 bg-emerald-500/[0.06]'
+          : 'ring-2 ring-emerald-400/85 border-emerald-400 bg-emerald-500/10'
         : category === 'image'
-        ? 'ring-2 ring-sky-400/85 border-sky-400 bg-sky-500/10'
+        ? allPast
+          ? 'ring-2 ring-sky-400/45 border-sky-400/50 bg-sky-500/[0.06]'
+          : 'ring-2 ring-sky-400/85 border-sky-400 bg-sky-500/10'
         : category === 'model'
-        ? 'ring-2 ring-amber-400/85 border-amber-400 bg-amber-500/10'
+        ? allPast
+          ? 'ring-2 ring-amber-400/45 border-amber-400/50 bg-amber-500/[0.06]'
+          : 'ring-2 ring-amber-400/85 border-amber-400 bg-amber-500/10'
         : 'ring-2 ring-indigo-400/75 border-indigo-400/60'
       : '';
 
@@ -78,11 +85,17 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
     : focusedHighlightClass
     ? focusedHighlightClass
     : category === 'both'
-    ? 'border-emerald-500/40 bg-zinc-950/90'
+    ? allPast
+      ? 'border-emerald-500/20 bg-zinc-950/60'
+      : 'border-emerald-500/40 bg-zinc-950/90'
     : category === 'image'
-    ? 'border-sky-500/35 bg-zinc-950/90'
+    ? allPast
+      ? 'border-sky-500/20 bg-zinc-950/60'
+      : 'border-sky-500/35 bg-zinc-950/90'
     : category === 'model'
-    ? 'border-amber-500/35 bg-zinc-950/90'
+    ? allPast
+      ? 'border-amber-500/20 bg-zinc-950/60'
+      : 'border-amber-500/35 bg-zinc-950/90'
     : cell.inCurrentMonth
     ? 'border-zinc-800/80 bg-zinc-950/55'
     : 'border-zinc-900 bg-zinc-950/25';
@@ -92,8 +105,17 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
     const isBusy = busyKey === entry.key;
     const isDragging = draggingKey === entry.key;
     const isImage = entry.kind === 'image';
+    const isPastEntry = Boolean(entry.isPast);
 
-    const rowColorClass = isSelected
+    const rowColorClass = isPastEntry
+      ? isSelected
+        ? isImage
+          ? 'bg-sky-500/15 border-sky-400/55 text-sky-100/85 ring-1 ring-sky-400/35 saturate-50'
+          : 'bg-amber-500/15 border-amber-400/55 text-amber-100/85 ring-1 ring-amber-400/35 saturate-50'
+        : isImage
+        ? 'bg-sky-500/[0.06] border-sky-500/20 text-sky-200/55 hover:bg-sky-500/12 hover:border-sky-400/35 hover:text-sky-100/80 saturate-50'
+        : 'bg-amber-500/[0.06] border-amber-500/20 text-amber-200/55 hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-100/80 saturate-50'
+      : isSelected
       ? isImage
         ? 'bg-sky-500/25 border-sky-400 text-sky-50 ring-1 ring-sky-400/50'
         : 'bg-amber-500/25 border-amber-400 text-amber-50 ring-1 ring-amber-400/50'
@@ -105,9 +127,10 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
       <button
         key={entry.key}
         type="button"
-        draggable={!isBusy}
+        draggable={!isBusy && !isPastEntry}
         disabled={isBusy}
         onDragStart={(e) => {
+          if (isPastEntry) return;
           e.dataTransfer.setData('text/plain', entry.key);
           e.dataTransfer.effectAllowed = 'move';
           onDragStartEntry(entry);
@@ -118,7 +141,11 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
           onSelectEntry(entry);
           setOverflowOpen(false);
         }}
-        title={`${entry.timeLabel} · ${entry.label} (click to edit or drag to another day)`}
+        title={
+          isPastEntry
+            ? `${entry.timeLabel} · ${entry.label} (Published — click to view)`
+            : `${entry.timeLabel} · ${entry.label} (click to edit or drag to another day)`
+        }
         className={`group w-full flex items-center gap-1.5 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-60 ${
           compact ? 'px-1.5 py-1' : 'px-2 py-1.5'
         } ${rowColorClass} ${isDragging ? 'opacity-40' : ''}`}
@@ -128,10 +155,14 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
         ) : isImage ? (
           <ScheduledImageThumb
             src={entry.thumbnailUrl}
-            className={`rounded border border-sky-400/40 bg-zinc-950 ${
-              compact ? 'w-4 h-4' : 'w-7 h-7'
-            }`}
-            iconClassName={compact ? 'w-2.5 h-2.5 text-sky-400/80' : 'w-3.5 h-3.5 text-sky-400/80'}
+            className={`rounded border bg-zinc-950 ${
+              isPastEntry ? 'border-sky-400/25 opacity-65 saturate-50' : 'border-sky-400/40'
+            } ${compact ? 'w-4 h-4' : 'w-7 h-7'}`}
+            iconClassName={
+              compact
+                ? `w-2.5 h-2.5 ${isPastEntry ? 'text-sky-400/45' : 'text-sky-400/80'}`
+                : `w-3.5 h-3.5 ${isPastEntry ? 'text-sky-400/45' : 'text-sky-400/80'}`
+            }
             badgeText={
               !compact && entry.imageCount && entry.imageCount > 1
                 ? `+${entry.imageCount - 1}`
@@ -140,7 +171,9 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
           />
         ) : (
           <span
-            className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isPastEntry ? 'bg-amber-400/45' : 'bg-amber-400'
+            }`}
             aria-hidden="true"
           />
         )}
@@ -153,13 +186,19 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
             <span className="text-[11px] font-medium truncate">{entry.label}</span>
           </div>
           {!compact && isImage && entry.imageCount && entry.imageCount > 1 && (
-            <div className="text-[10px] text-sky-300/80 font-mono tabular-nums">
+            <div
+              className={`text-[10px] font-mono tabular-nums ${
+                isPastEntry ? 'text-sky-300/50' : 'text-sky-300/80'
+              }`}
+            >
               Stack · {entry.imageCount} images
             </div>
           )}
         </div>
 
-        <GripVertical className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+        {!isPastEntry && (
+          <GripVertical className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+        )}
       </button>
     );
   };
@@ -253,7 +292,9 @@ export const CivitaiCalendarDayCell: React.FC<CivitaiCalendarDayCellProps> = ({
                       day: 'numeric',
                     })}
                   </span>
-                  <span className="font-mono tabular-nums">{entries.length} scheduled</span>
+                  <span className="font-mono tabular-nums">
+                    {entries.length} {allPast ? 'published' : 'scheduled'}
+                  </span>
                 </div>
                 <div className="space-y-1 max-h-60 overflow-y-auto pr-0.5">
                   {entries.map((entry) => renderItemRow(entry, false))}

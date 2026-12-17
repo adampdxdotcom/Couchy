@@ -6,6 +6,11 @@ import { CivitaiTrpcClient, type CivitaiTrpcClientDeps } from './civitaiTrpcClie
 import { listMyCivitaiUploads } from './civitaiCreatorModelsService.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { recordCivitaiModelStatusChange } from './civitaiAutoShareService.ts';
+import {
+  lookupLocalModelScheduleMeta,
+  markCivitaiScheduledEventPublished,
+  recordCivitaiScheduledEvent,
+} from './civitaiScheduleHistoryService.ts';
 import type {
   CivitaiCommercialUseOption,
   CivitaiDraftModelItem,
@@ -388,6 +393,31 @@ export async function publishOrRescheduleCivitaiModel(
       superjsonMeta
     );
     const nextVersionStatus = scheduledDateIso ? 'Scheduled' : 'Published';
+    const versionUrl = `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`;
+    const publishedAt = scheduledDateIso ?? new Date().toISOString();
+    if (scheduledDateIso) {
+      const meta = lookupLocalModelScheduleMeta(modelId, versionId);
+      recordCivitaiScheduledEvent({
+        key: `version-${versionId}`,
+        kind: 'model',
+        label: meta.label,
+        scheduledAt: scheduledDateIso,
+        status: 'scheduled',
+        targetType: 'version',
+        modelId,
+        versionId,
+        modelType: meta.modelType,
+        baseModel: meta.baseModel,
+        url: versionUrl,
+        wizardUrl: `https://civitai.com/models/${modelId}/wizard`,
+        publishedUrl: versionUrl,
+      });
+    } else {
+      markCivitaiScheduledEventPublished(`version-${versionId}`, {
+        publishedUrl: versionUrl,
+        publishedAt,
+      });
+    }
     recordCivitaiModelStatusChange({
       civitaiModelId: modelId,
       civitaiVersionId: versionId,
@@ -397,8 +427,8 @@ export async function publishOrRescheduleCivitaiModel(
     clearCivitaiUserProfileCache();
     return {
       status: nextVersionStatus,
-      publishedAt: scheduledDateIso ?? new Date().toISOString(),
-      url: `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`,
+      publishedAt,
+      url: versionUrl,
     };
   }
 
@@ -416,6 +446,31 @@ export async function publishOrRescheduleCivitaiModel(
     superjsonMeta
   );
   const nextModelStatus = scheduledDateIso ? 'Scheduled' : 'Published';
+  const modelUrl = `https://civitai.com/models/${modelId}`;
+  const publishedAt = scheduledDateIso ?? new Date().toISOString();
+  if (scheduledDateIso) {
+    const meta = lookupLocalModelScheduleMeta(modelId, versionIds?.[0] ?? null);
+    recordCivitaiScheduledEvent({
+      key: `model-${modelId}`,
+      kind: 'model',
+      label: meta.label,
+      scheduledAt: scheduledDateIso,
+      status: 'scheduled',
+      targetType: 'model',
+      modelId,
+      versionId: versionIds?.[0] ?? null,
+      modelType: meta.modelType,
+      baseModel: meta.baseModel,
+      url: modelUrl,
+      wizardUrl: `https://civitai.com/models/${modelId}/wizard`,
+      publishedUrl: modelUrl,
+    });
+  } else {
+    markCivitaiScheduledEventPublished(`model-${modelId}`, {
+      publishedUrl: modelUrl,
+      publishedAt,
+    });
+  }
   recordCivitaiModelStatusChange({
     civitaiModelId: modelId,
     nextStatus: nextModelStatus,
@@ -425,7 +480,7 @@ export async function publishOrRescheduleCivitaiModel(
 
   return {
     status: nextModelStatus,
-    publishedAt: scheduledDateIso ?? new Date().toISOString(),
-    url: `https://civitai.com/models/${modelId}`,
+    publishedAt,
+    url: modelUrl,
   };
 }

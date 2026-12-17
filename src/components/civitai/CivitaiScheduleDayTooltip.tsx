@@ -225,8 +225,8 @@ export const CivitaiScheduleDayTooltip: React.FC<CivitaiScheduleDayTooltipProps>
 };
 
 /** Compact 1-line color legend shared by the schedule picker and sidebar release calendar. */
-export const CivitaiScheduleLegend: React.FC = () => (
-  <div className="flex items-center justify-center gap-3 pt-1 text-[10px] text-zinc-400 select-none">
+export const CivitaiScheduleLegend: React.FC<{ showPast?: boolean }> = ({ showPast = false }) => (
+  <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[10px] text-zinc-400 select-none">
     <span className="inline-flex items-center gap-1">
       <span className="w-2 h-2 rounded-full bg-amber-400" aria-hidden="true" />
       <span>Model</span>
@@ -239,5 +239,11 @@ export const CivitaiScheduleLegend: React.FC = () => (
       <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
       <span>Both</span>
     </span>
+    {showPast && (
+      <span className="inline-flex items-center gap-1 text-zinc-500">
+        <span className="w-2 h-2 rounded-full bg-zinc-500/60" aria-hidden="true" />
+        <span>Muted = Past / Published</span>
+      </span>
+    )}
   </div>
 );

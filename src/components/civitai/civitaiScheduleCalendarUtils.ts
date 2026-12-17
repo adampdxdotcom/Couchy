@@ -1,5 +1,6 @@
 import type {
   CivitaiDraftModelItem,
+  CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 
@@ -36,6 +37,9 @@ export interface ScheduledReleaseEntry {
   characterName?: string | null;
   filename?: string;
   draftUrl?: string | null;
+  publishedUrl?: string | null;
+  /** True for past/published items originally scheduled via Couchy (rendered muted, read-only). */
+  isPast?: boolean;
 }
 
 export interface CalendarCell {
@@ -113,9 +117,11 @@ export function classifyScheduledDay(entries: ScheduledReleaseEntry[]): Schedule
 export function extractScheduledReleasesByDay(
   drafts: CivitaiDraftModelItem[],
   excludeKey?: string | null,
-  scheduledImages: CivitaiScheduledImagePostItem[] = []
+  scheduledImages: CivitaiScheduledImagePostItem[] = [],
+  pastEvents: CivitaiPastScheduledEventItem[] = []
 ): Map<string, ScheduledReleaseEntry[]> {
   const byDay = new Map<string, ScheduledReleaseEntry[]>();
+  const seenKeys = new Set<string>();
 
   const pushEntry = (
     key: string,
@@ -124,9 +130,10 @@ export function extractScheduledReleasesByDay(
     iso: string | null,
     extra?: Partial<Omit<ScheduledReleaseEntry, 'key' | 'kind' | 'label' | 'iso' | 'dayKey' | 'timeLabel'>>
   ) => {
-    if (!iso || (excludeKey && key === excludeKey)) return;
+    if (!iso || (excludeKey && key === excludeKey) || seenKeys.has(key)) return;
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return;
+    seenKeys.add(key);
     const dayKey = toLocalDayKey(parsed);
     const list = byDay.get(dayKey) ?? [];
     list.push({
@@ -230,6 +237,27 @@ export function extractScheduledReleasesByDay(
       characterName: imgPost.characterName,
       filename: imgPost.filename,
       draftUrl: imgPost.draftUrl ?? null,
+    });
+  }
+
+  for (const past of pastEvents) {
+    pushEntry(past.key, past.kind, past.label, past.scheduledAt, {
+      isPast: true,
+      targetType: past.targetType ?? undefined,
+      modelId: past.modelId ?? undefined,
+      versionId: past.versionId ?? null,
+      modelType: past.modelType ?? undefined,
+      baseModel: past.baseModel ?? null,
+      url: past.url ?? undefined,
+      wizardUrl: past.wizardUrl ?? undefined,
+      civitaiPostId: past.civitaiPostId ?? undefined,
+      imageId: past.imageId ?? undefined,
+      imageCount: past.imageCount,
+      thumbnailUrl: past.thumbnailUrl ?? null,
+      characterName: past.characterName ?? null,
+      filename: past.filename ?? undefined,
+      draftUrl: past.draftUrl ?? null,
+      publishedUrl: past.publishedUrl ?? null,
     });
   }
 

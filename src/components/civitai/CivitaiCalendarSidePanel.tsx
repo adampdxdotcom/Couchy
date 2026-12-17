@@ -103,33 +103,53 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
 
   const renderQueueButton = (entry: ScheduledReleaseEntry, showDate: boolean) => {
     const isImage = entry.kind === 'image';
+    const isPastEntry = Boolean(entry.isPast);
     return (
       <button
         key={entry.key}
         type="button"
         onClick={() => onSelectEntry(entry)}
-        className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 text-left cursor-pointer transition-colors"
+        className={`w-full flex items-center gap-2.5 p-2 rounded-lg bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 text-left cursor-pointer transition-colors ${
+          isPastEntry ? 'opacity-70 saturate-50' : ''
+        }`}
       >
         {isImage ? (
           <ScheduledImageThumb
             src={entry.thumbnailUrl}
-            className="w-8 h-8 rounded border border-sky-500/40 bg-zinc-950"
-            iconClassName="w-3.5 h-3.5 text-sky-400/80"
+            className={`w-8 h-8 rounded border bg-zinc-950 ${
+              isPastEntry ? 'border-sky-500/25' : 'border-sky-500/40'
+            }`}
+            iconClassName={`w-3.5 h-3.5 ${isPastEntry ? 'text-sky-400/50' : 'text-sky-400/80'}`}
             badgeText={entry.imageCount && entry.imageCount > 1 ? `+${entry.imageCount - 1}` : null}
           />
         ) : (
-          <div className="w-8 h-8 rounded bg-amber-500/10 border border-amber-500/35 flex items-center justify-center shrink-0">
-            <Box className="w-3.5 h-3.5 text-amber-300" />
+          <div
+            className={`w-8 h-8 rounded border flex items-center justify-center shrink-0 ${
+              isPastEntry
+                ? 'bg-amber-500/[0.06] border-amber-500/20'
+                : 'bg-amber-500/10 border-amber-500/35'
+            }`}
+          >
+            <Box className={`w-3.5 h-3.5 ${isPastEntry ? 'text-amber-300/60' : 'text-amber-300'}`} />
           </div>
         )}
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-medium text-zinc-100 truncate">{entry.label}</div>
-          <div
-            className={`text-[10px] font-mono tabular-nums ${
-              isImage ? 'text-sky-300/90' : 'text-amber-300/90'
-            }`}
-          >
-            {showDate ? formatDateTimeLabel(entry.iso) ?? entry.timeLabel : entry.timeLabel}
+          <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums">
+            <span
+              className={
+                isImage
+                  ? isPastEntry
+                    ? 'text-sky-300/65'
+                    : 'text-sky-300/90'
+                  : isPastEntry
+                  ? 'text-amber-300/65'
+                  : 'text-amber-300/90'
+              }
+            >
+              {showDate ? formatDateTimeLabel(entry.iso) ?? entry.timeLabel : entry.timeLabel}
+            </span>
+            {isPastEntry && <span className="text-zinc-500">· Published</span>}
           </div>
         </div>
       </button>
@@ -224,17 +244,24 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   }
 
   const isImage = selectedEntry.kind === 'image';
+  const isPastEntry = Boolean(selectedEntry.isPast);
   const canSubmitModel = isImage || selectedEntry.hasFiles !== false;
   const openUrl = isImage
-    ? selectedEntry.draftUrl
+    ? isPastEntry
+      ? selectedEntry.publishedUrl
+        ? resolveUrl(selectedEntry.publishedUrl)
+        : selectedEntry.civitaiPostId
+        ? resolveUrl(`https://civitai.com/posts/${selectedEntry.civitaiPostId}`)
+        : null
+      : selectedEntry.draftUrl
       ? resolveUrl(selectedEntry.draftUrl)
       : selectedEntry.civitaiPostId
       ? resolveUrl(`https://civitai.com/posts/${selectedEntry.civitaiPostId}/edit`)
       : null
-    : selectedEntry.url
-    ? resolveUrl(selectedEntry.url)
+    : selectedEntry.publishedUrl || selectedEntry.url
+    ? resolveUrl((selectedEntry.publishedUrl || selectedEntry.url)!)
     : null;
-  const wizardUrl = !isImage && selectedEntry.wizardUrl ? resolveUrl(selectedEntry.wizardUrl) : null;
+  const wizardUrl = !isImage && !isPastEntry && selectedEntry.wizardUrl ? resolveUrl(selectedEntry.wizardUrl) : null;
 
   const handleSaveSchedule = () => {
     const iso = localDateTimeToIso(scheduleValue);
@@ -261,16 +288,20 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
           <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider">
             {isImage ? (
               <>
-                <ImageIcon className="w-3 h-3 text-sky-400" />
-                <span className="text-sky-300">
-                  Scheduled Image{selectedEntry.imageCount && selectedEntry.imageCount > 1 ? ` Stack (${selectedEntry.imageCount})` : ' Post'}
+                <ImageIcon className={`w-3 h-3 ${isPastEntry ? 'text-sky-400/60' : 'text-sky-400'}`} />
+                <span className={isPastEntry ? 'text-sky-300/70' : 'text-sky-300'}>
+                  {isPastEntry ? 'Published' : 'Scheduled'} Image
+                  {selectedEntry.imageCount && selectedEntry.imageCount > 1
+                    ? ` Stack (${selectedEntry.imageCount})`
+                    : ' Post'}
                 </span>
               </>
             ) : (
               <>
-                <Box className="w-3 h-3 text-amber-400" />
-                <span className="text-amber-300">
-                  Scheduled {selectedEntry.targetType === 'version' ? 'Version' : selectedEntry.modelType || 'Model'}
+                <Box className={`w-3 h-3 ${isPastEntry ? 'text-amber-400/60' : 'text-amber-400'}`} />
+                <span className={isPastEntry ? 'text-amber-300/70' : 'text-amber-300'}>
+                  {isPastEntry ? 'Published' : 'Scheduled'}{' '}
+                  {selectedEntry.targetType === 'version' ? 'Version' : selectedEntry.modelType || 'Model'}
                 </span>
               </>
             )}
@@ -389,7 +420,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-zinc-100 text-[11px]"
             >
-              <span>{isImage ? 'Post Editor' : 'Open'}</span>
+              <span>{isPastEntry ? 'View on Civitai' : isImage ? 'Post Editor' : 'Open'}</span>
               <ExternalLink className="w-3 h-3" />
             </a>
           )}
@@ -437,50 +468,56 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
         )}
       </div>
 
-      {/* Reschedule calendar picker */}
-      <div className="pt-2.5 border-t border-zinc-800/80 space-y-2.5">
-        <div className="text-[11px] font-medium text-zinc-300">Reschedule Date &amp; Time</div>
-        <CivitaiScheduleCalendarPicker
-          value={scheduleValue}
-          onChange={(nextVal) => {
-            setLocalError(null);
-            setScheduleValue(nextVal);
-          }}
-          drafts={drafts}
-          scheduledImages={scheduledImages}
-          excludeKey={selectedEntry.key}
-          disabled={isBusy || !canSubmitModel}
-        />
-
-        {displayError && (
-          <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200">
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
-            <span>{displayError}</span>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={isBusy || !canSubmitModel}
-            onClick={handleSaveSchedule}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-          >
-            {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>Save Schedule</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isBusy || !canSubmitModel}
-            onClick={() => void onPublishNow(selectedEntry)}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-          >
-            <Send className="w-3 h-3" />
-            <span>Publish Now</span>
-          </button>
+      {/* Reschedule calendar picker (active scheduled items only) */}
+      {isPastEntry ? (
+        <div className="pt-2.5 border-t border-zinc-800/80 text-[11px] text-zinc-400 leading-relaxed">
+          Published on Civitai. Originally scheduled through Couchy.
         </div>
-      </div>
+      ) : (
+        <div className="pt-2.5 border-t border-zinc-800/80 space-y-2.5">
+          <div className="text-[11px] font-medium text-zinc-300">Reschedule Date &amp; Time</div>
+          <CivitaiScheduleCalendarPicker
+            value={scheduleValue}
+            onChange={(nextVal) => {
+              setLocalError(null);
+              setScheduleValue(nextVal);
+            }}
+            drafts={drafts}
+            scheduledImages={scheduledImages}
+            excludeKey={selectedEntry.key}
+            disabled={isBusy || !canSubmitModel}
+          />
+
+          {displayError && (
+            <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+              <span>{displayError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isBusy || !canSubmitModel}
+              onClick={handleSaveSchedule}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Save Schedule</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy || !canSubmitModel}
+              onClick={() => void onPublishNow(selectedEntry)}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <Send className="w-3 h-3" />
+              <span>Publish Now</span>
+            </button>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
