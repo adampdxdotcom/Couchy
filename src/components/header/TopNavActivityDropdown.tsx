@@ -11,7 +11,7 @@ type DropdownPanelTab = 'queue' | 'messages';
 
 interface TopNavActivityDropdownProps {
   comfyStatus: ComfyUiLiveStatus;
-  ghostItems: QueuedGhostCardItem[];
+  queueItems: QueuedGhostCardItem[];
   onCancelJob?: (ghost: CancelJobPayload) => Promise<void> | void;
   onCancelAllJobs?: () => Promise<void> | void;
   messages: AppToastMessage[];
@@ -40,7 +40,7 @@ interface TopNavActivityDropdownProps {
  */
 export const TopNavActivityDropdown: React.FC<TopNavActivityDropdownProps> = ({
   comfyStatus,
-  ghostItems,
+  queueItems,
   onCancelJob,
   onCancelAllJobs,
   messages,
@@ -63,10 +63,10 @@ export const TopNavActivityDropdown: React.FC<TopNavActivityDropdownProps> = ({
   const isCivitaiUploading = Boolean(uploadProgress?.isActive && activeCivitaiUpload);
   const hasCivitaiAlert = Boolean(civitaiAlert && civitaiAlert.imageCount > 0);
 
-  const nonIndexingJobCount = ghostItems.filter((g) => g.state !== 'indexing').length;
+  const nonIndexingJobCount = queueItems.filter((g) => g.state !== 'indexing').length;
   const queueBadgeCount =
     Math.max(totalComfyJobs, nonIndexingJobCount) + (isCivitaiUploading ? 1 : 0);
-  const hasActiveQueueWork = queueBadgeCount > 0 || ghostItems.length > 0;
+  const hasActiveQueueWork = queueBadgeCount > 0 || queueItems.length > 0;
 
   // Auto-open on Queue when jobs/uploads are active, otherwise Messages; manual tab clicks persist while open
   const [panelTab, setPanelTab] = useState<DropdownPanelTab>(() =>
@@ -234,7 +234,7 @@ export const TopNavActivityDropdown: React.FC<TopNavActivityDropdownProps> = ({
       {panelTab === 'queue' ? (
         <TopNavQueueTab
           comfyStatus={comfyStatus}
-          ghostItems={ghostItems}
+          queueItems={queueItems}
           onCancelJob={onCancelJob}
           onCancelAllJobs={onCancelAllJobs}
           activeCivitaiUpload={activeCivitaiUpload}

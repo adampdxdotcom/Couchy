@@ -2,7 +2,7 @@ import { appConfig } from '../../config.ts';
 import { db } from '../../db.ts';
 import { preserveFailedGenerationConversation } from '../seriesService.ts';
 import type { ComfyUiExecutionErrorNotice, ComfyUiLiveStatus } from '../../../shared/types.ts';
-import { getActiveGhostItems } from './ghostCardAggregator.ts';
+import { getActiveGhostAndQueueItems } from './ghostCardAggregator.ts';
 import {
   COUCHY_COMFY_CLIENT_ID,
   liveMonitorState,
@@ -355,7 +355,7 @@ export async function getComfyUiLiveStatus(): Promise<ComfyUiLiveStatus> {
       ? Math.min(totalRunJobs, Math.max(1, totalRunJobs - totalRemaining + 1))
       : null;
 
-  const ghostItems = getActiveGhostItems();
+  const { ghostItems, queueItems } = getActiveGhostAndQueueItems();
 
   return {
     online: liveMonitorState.online,
@@ -370,6 +370,7 @@ export async function getComfyUiLiveStatus(): Promise<ComfyUiLiveStatus> {
     lastIndexedAt: liveMonitorState.lastIndexedAt,
     workspaceVersion: liveMonitorState.workspaceVersion,
     ghostItems,
+    queueItems,
     lastError:
       liveMonitorState.lastError && now - liveMonitorState.lastError.timestamp < 30_000
         ? liveMonitorState.lastError

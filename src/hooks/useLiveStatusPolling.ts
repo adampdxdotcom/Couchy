@@ -116,35 +116,65 @@ export function useLiveStatusPolling({
       .catch(() => {});
   }, [syncLmStudioSummary]);
 
-  /** Immediately cancels an active ghost job or multi-shot batch and removes it optimistically. */
+  /** Immediately cancels an active ghost job (single shot or whole batch) and removes it optimistically. */
   const cancelGhostJob = useCallback(
     async (
       ghost: Pick<
         QueuedGhostCardItem,
         'itemId' | 'batchId' | 'comfyuiPromptId' | 'batchTotalCount'
-      >
+      > & { scope?: 'item' | 'batch'; itemIndex?: number }
     ) => {
+      const scope = ghost.scope === 'item' ? 'item' : 'batch';
       try {
         await api.cancelComfyUiJob({
           itemId: ghost.itemId,
           batchId: ghost.batchId,
           comfyuiPromptId: ghost.comfyuiPromptId,
+          scope,
         });
-        setComfyStatus((prev) => ({
-          ...prev,
-          ghostItems: (prev.ghostItems || []).filter((g) => {
-            if (g.itemId === ghost.itemId) return false;
-            if (ghost.batchId > 0 && ghost.batchId < 1_000_000 && g.batchId === ghost.batchId) {
-              return false;
+        setComfyStatus((prev) => {
+          const matchesTarget = (g: QueuedGhostCardItem) => {
+            if (g.itemId === ghost.itemId) return true;
+            if (
+              scope === 'batch' &&
+              ghost.batchId > 0 &&
+              ghost.batchId < 1_000_000 &&
+              g.batchId === ghost.batchId
+            ) {
+              return true;
             }
             if (ghost.comfyuiPromptId && g.comfyuiPromptId === ghost.comfyuiPromptId) {
-              return false;
+              return true;
             }
-            return true;
-          }),
-        }));
+            return false;
+          };
+
+          const nextQueueItems = (prev.queueItems || []).filter((g) => !matchesTarget(g));
+          const remainingInBatch =
+            scope === 'item' && ghost.batchId > 0 && ghost.batchId < 1_000_000
+              ? nextQueueItems.some((g) => g.batchId === ghost.batchId)
+              : false;
+          const nextGhostItems = (prev.ghostItems || []).filter((g) => {
+            if (scope === 'item' && remainingInBatch && g.batchId === ghost.batchId) {
+              return true;
+            }
+            return !matchesTarget(g);
+          });
+
+          return {
+            ...prev,
+            ghostItems: nextGhostItems,
+            queueItems: nextQueueItems,
+          };
+        });
         const isSeries = Number(ghost.batchTotalCount || 1) > 1;
-        pushToast(isSeries ? 'Cancelled active series batch' : 'Cancelled generation', 'info');
+        if (scope === 'item' && isSeries && ghost.itemIndex) {
+          pushToast(`Cancelled shot ${ghost.itemIndex}/${ghost.batchTotalCount}`, 'info');
+        } else if (scope === 'batch' && isSeries) {
+          pushToast('Cancelled active series batch', 'info');
+        } else {
+          pushToast('Cancelled generation', 'info');
+        }
         refreshComfyStatus();
         await onRefreshWorkspace();
       } catch (err: unknown) {
@@ -167,6 +197,7 @@ export function useLiveStatusPolling({
         maxSteps: null,
         currentNode: null,
         ghostItems: (prev.ghostItems || []).filter((g) => g.state === 'indexing'),
+        queueItems: (prev.queueItems || []).filter((g) => g.state === 'indexing'),
       }));
       const totalCancelled = Math.max(result.cancelledItems, result.cancelledPrompts.length);
       pushToast(
@@ -352,10 +383,13 @@ export function useLiveStatusPolling({
 
   // Note: Local LLM status is piggybacked from /api/comfyui/live-status using a 60s shared backend cache.
 
-  // Filter out ghost cards once their indexed image (or stacked iteration) exists in visibleImages
-  const activeGhostItems = useMemo(() => {
-    const raw = comfyStatus.ghostItems || [];
-    if (raw.length === 0) return [];
+  // Filter out ghost and queue items once their indexed image (or stacked iteration) exists in visibleImages
+  const { activeGhostItems, activeQueueItems } = useMemo(() => {
+    const rawGhosts = comfyStatus.ghostItems || [];
+    const rawQueue = comfyStatus.queueItems ?? rawGhosts;
+    if (rawGhosts.length === 0 && rawQueue.length === 0) {
+      return { activeGhostItems: [] as QueuedGhostCardItem[], activeQueueItems: [] as QueuedGhostCardItem[] };
+    }
     const knownIds = new Set<number>();
     for (const img of visibleImages) {
       knownIds.add(img.id);
@@ -365,13 +399,19 @@ export function useLiveStatusPolling({
         }
       }
     }
-    return raw.filter((g) => !g.outputImageId || !knownIds.has(g.outputImageId));
-  }, [comfyStatus.ghostItems, visibleImages]);
+    const filterIndexed = (items: QueuedGhostCardItem[]) =>
+      items.filter((g) => !g.outputImageId || !knownIds.has(g.outputImageId));
+    return {
+      activeGhostItems: filterIndexed(rawGhosts),
+      activeQueueItems: filterIndexed(rawQueue),
+    };
+  }, [comfyStatus.ghostItems, comfyStatus.queueItems, visibleImages]);
 
   return {
     comfyStatus,
     lmStudioStatus,
     activeGhostItems,
+    activeQueueItems,
     refreshComfyStatus,
     cancelGhostJob,
     cancelAllGhostJobs,

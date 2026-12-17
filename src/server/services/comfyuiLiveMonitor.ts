@@ -22,7 +22,7 @@ export { cancelAllComfyUiJobs, cancelComfyUiJob } from './liveMonitor/jobCancelS
 
 export { extractMetadataFromPromptGraph } from './liveMonitor/promptGraphUtils.ts';
 
-export { getActiveGhostItems } from './liveMonitor/ghostCardAggregator.ts';
+export { getActiveGhostAndQueueItems, getActiveGhostItems } from './liveMonitor/ghostCardAggregator.ts';
 
 export {
   ensureComfyUiWsMonitor,

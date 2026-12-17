@@ -43,9 +43,13 @@ function isStaleOrphanedGhostRow(
 }
 
 /**
- * 1. Collects one representative ghost card per active Quick Gen / Generation Studio batch.
+ * 1. Collects generation batch items both collapsed (1 representative ghost card per batch
+ *    for the Gallery grid) and expanded (every active/queued shot individually for the Queue tab).
  */
-function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCardItem[] {
+function collectGenerationBatchItems(seenPromptIds: Set<string>): {
+  ghostItems: QueuedGhostCardItem[];
+  queueItems: QueuedGhostCardItem[];
+} {
   const rows = db
     .prepare(
       `
@@ -180,7 +184,62 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
     }
   }
 
-  const items: QueuedGhostCardItem[] = [];
+  const buildBatchItem = (
+    row: any,
+    bid: number,
+    batchTotalCount: number,
+    batchCurrentNumber: number
+  ): QueuedGhostCardItem => {
+    const pid: string | null = row.comfyui_prompt_id || null;
+    const { cardState, progressPercent } = resolvePromptProgressState(
+      pid,
+      row.status,
+      Boolean(row.output_image_id),
+      row.item_id === oldestSubmittedItemId
+    );
+    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : undefined;
+    const outputImgId = row.output_image_id ? Number(row.output_image_id) : null;
+    const seriesTarget = resolveSeriesTargetForJob(
+      row.series_id ? Number(row.series_id) : null,
+      row.branch_from_image_id ? Number(row.branch_from_image_id) : null,
+      outputImgId
+    );
+    const batchLoraNames = parseLoraNamesJson(row.lora_names_json);
+    const resolvedCharIds = parseBatchCharacterIds(row.character_ids_json, row.character_id);
+    const resolvedCharNames = resolvedCharIds
+      .map((id) => ghostCharNameById.get(id))
+      .filter((n): n is string => Boolean(n));
+
+    return {
+      itemId: Number(row.item_id),
+      batchId: bid,
+      itemIndex: Number(row.item_index),
+      comfyuiPromptId: pid,
+      prompt: row.prompt || '',
+      state: cardState,
+      progressPercent,
+      width: Number(row.width || 1024),
+      height: Number(row.height || 1536),
+      checkpointName: row.checkpoint_name || queueMeta?.checkpointName || null,
+      workflowName: row.workflow_name || null,
+      loraCount: Number(row.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
+      loraNames: batchLoraNames || queueMeta?.loraNames || undefined,
+      characterId: resolvedCharIds[0] ?? (row.character_id ? Number(row.character_id) : null),
+      ...(resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {}),
+      characterName:
+        resolvedCharNames.length > 0 ? resolvedCharNames.join(' · ') : row.character_name || null,
+      outputImageId: outputImgId,
+      targetSeriesId: seriesTarget.targetSeriesId,
+      targetImageId: seriesTarget.targetImageId,
+      isBranchSplit: seriesTarget.isBranchSplit,
+      batchTotalCount,
+      batchCurrentNumber,
+      createdAt: toIsoUtc(row.created_at),
+    };
+  };
+
+  const ghostItems: QueuedGhostCardItem[] = [];
+  const queueItems: QueuedGhostCardItem[] = [];
   for (const [bid, batchRows] of validRowsByBatch.entries()) {
     const activeRows = batchRows.filter((r) => r.status !== 'completed' && !r.output_image_id);
     if (activeRows.length === 0 && (isBatchCancelled(bid) || cancelledBatchSet.has(bid))) {
@@ -199,63 +258,23 @@ function collectGenerationBatchGhosts(seenPromptIds: Set<string>): QueuedGhostCa
           }) || activeRows[0]
         : batchRows[batchRows.length - 1];
 
-    const pid: string | null = chosen.comfyui_prompt_id || null;
-    const { cardState, progressPercent } = resolvePromptProgressState(
-      pid,
-      chosen.status,
-      Boolean(chosen.output_image_id),
-      chosen.item_id === oldestSubmittedItemId
-    );
-    const queueMeta = pid ? liveMonitorState.queuePromptMetaMap.get(pid) : undefined;
-    const outputImgId = chosen.output_image_id ? Number(chosen.output_image_id) : null;
-    const seriesTarget = resolveSeriesTargetForJob(
-      chosen.series_id ? Number(chosen.series_id) : null,
-      chosen.branch_from_image_id ? Number(chosen.branch_from_image_id) : null,
-      outputImgId
-    );
-
     const batchTotalCount = Math.max(1, Number(chosen.total_count || 1));
     const finishedInBatch = finishedCountByBatch.get(bid) ?? 0;
-    const batchCurrentNumber =
+    const collapsedCurrentNumber =
       batchTotalCount > 1
         ? Math.min(batchTotalCount, activeRows.length > 0 ? finishedInBatch + 1 : batchTotalCount)
         : 1;
 
-    const batchLoraNames = parseLoraNamesJson(chosen.lora_names_json);
-    const resolvedCharIds = parseBatchCharacterIds(chosen.character_ids_json, chosen.character_id);
-    const resolvedCharNames = resolvedCharIds
-      .map((id) => ghostCharNameById.get(id))
-      .filter((n): n is string => Boolean(n));
+    ghostItems.push(buildBatchItem(chosen, bid, batchTotalCount, collapsedCurrentNumber));
 
-    items.push({
-      itemId: Number(chosen.item_id),
-      batchId: bid,
-      itemIndex: Number(chosen.item_index),
-      comfyuiPromptId: pid,
-      prompt: chosen.prompt || '',
-      state: cardState,
-      progressPercent,
-      width: Number(chosen.width || 1024),
-      height: Number(chosen.height || 1536),
-      checkpointName: chosen.checkpoint_name || queueMeta?.checkpointName || null,
-      workflowName: chosen.workflow_name || null,
-      loraCount: Number(chosen.lora_count || batchLoraNames?.length || queueMeta?.loraCount || 0),
-      loraNames: batchLoraNames || queueMeta?.loraNames || undefined,
-      characterId: resolvedCharIds[0] ?? (chosen.character_id ? Number(chosen.character_id) : null),
-      ...(resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {}),
-      characterName:
-        resolvedCharNames.length > 0 ? resolvedCharNames.join(' · ') : chosen.character_name || null,
-      outputImageId: outputImgId,
-      targetSeriesId: seriesTarget.targetSeriesId,
-      targetImageId: seriesTarget.targetImageId,
-      isBranchSplit: seriesTarget.isBranchSplit,
-      batchTotalCount,
-      batchCurrentNumber,
-      createdAt: toIsoUtc(chosen.created_at),
-    });
+    // Queue list expands every active shot individually (or the finishing shot while indexing)
+    const rowsForQueue = activeRows.length > 0 ? activeRows : [chosen];
+    for (const row of rowsForQueue) {
+      queueItems.push(buildBatchItem(row, bid, batchTotalCount, Number(row.item_index || 1)));
+    }
   }
 
-  return items;
+  return { ghostItems, queueItems };
 }
 
 /**
@@ -462,26 +481,46 @@ function collectExternalQueueGhosts(
 }
 
 /**
- * Builds the sorted list of active/queued/indexing ghost preview cards from
- * `generation_items`, `reproduction_jobs`, and direct ComfyUI `/queue` jobs.
+ * Builds both the collapsed Gallery ghost cards (1 per batch) and the expanded Queue list
+ * (every active/queued shot individually) from `generation_items`, `reproduction_jobs`,
+ * and direct ComfyUI `/queue` jobs.
  */
-export function getActiveGhostItems(): QueuedGhostCardItem[] {
+export function getActiveGhostAndQueueItems(): {
+  ghostItems: QueuedGhostCardItem[];
+  queueItems: QueuedGhostCardItem[];
+} {
   try {
     const seenPromptIds = new Set<string>();
-    const ghostItems = collectGenerationBatchGhosts(seenPromptIds);
-    ghostItems.push(...collectReproductionJobGhosts(seenPromptIds, ghostItems.length));
-    ghostItems.push(...collectExternalQueueGhosts(seenPromptIds, ghostItems.length));
+    const { ghostItems, queueItems } = collectGenerationBatchItems(seenPromptIds);
+    const reproGhosts = collectReproductionJobGhosts(seenPromptIds, ghostItems.length);
+    const externalGhosts = collectExternalQueueGhosts(
+      seenPromptIds,
+      ghostItems.length + reproGhosts.length
+    );
 
-    ghostItems.sort((a, b) => {
+    ghostItems.push(...reproGhosts, ...externalGhosts);
+    queueItems.push(...reproGhosts, ...externalGhosts);
+
+    const sortNewestFirst = (a: QueuedGhostCardItem, b: QueuedGhostCardItem) => {
       const ta = Date.parse(a.createdAt) || 0;
       const tb = Date.parse(b.createdAt) || 0;
       if (tb !== ta) return tb - ta;
       if (b.batchId !== a.batchId) return b.batchId - a.batchId;
       return b.itemIndex - a.itemIndex;
-    });
+    };
 
-    return ghostItems;
+    ghostItems.sort(sortNewestFirst);
+    queueItems.sort(sortNewestFirst);
+
+    return { ghostItems, queueItems };
   } catch {
-    return [];
+    return { ghostItems: [], queueItems: [] };
   }
+}
+
+/**
+ * Builds the sorted list of active/queued/indexing ghost preview cards (1 representative card per batch).
+ */
+export function getActiveGhostItems(): QueuedGhostCardItem[] {
+  return getActiveGhostAndQueueItems().ghostItems;
 }

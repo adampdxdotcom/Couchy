@@ -610,6 +610,17 @@ export function touchBatchPendingItems(batchId: number): void {
 }
 
 /**
+ * Checks whether a pre-allocated progressive batch slot is still pending (not individually cancelled).
+ */
+export function isPendingGenerationItemActive(itemId: number): boolean {
+  if (!db.open || itemId <= 0) return false;
+  const row = db
+    .prepare(`SELECT status FROM generation_items WHERE id = ?`)
+    .get(itemId) as { status?: string } | undefined;
+  return row?.status === 'pending';
+}
+
+/**
  * Populates a pre-allocated pending generation item with its prompt and dispatches it to ComfyUI.
  */
 export async function dispatchPendingGenerationItem(params: {
@@ -627,7 +638,7 @@ export async function dispatchPendingGenerationItem(params: {
   negativePrompt?: string;
   characterId?: number | null;
   characterIds?: number[];
-}): Promise<{ cancelled: boolean }> {
+}): Promise<{ cancelled: boolean; skipped?: boolean }> {
   const { batchId, itemId } = params;
   if (!db.open || isBatchCancelled(batchId)) {
     return { cancelled: true };
@@ -646,8 +657,11 @@ export async function dispatchPendingGenerationItem(params: {
     )
     .run(cleanPrompt, itemId, batchId);
 
-  if (updateInfo.changes === 0 || isBatchCancelled(batchId)) {
+  if (isBatchCancelled(batchId)) {
     return { cancelled: true };
+  }
+  if (updateInfo.changes === 0) {
+    return { cancelled: false, skipped: true };
   }
 
   const batchRow = db

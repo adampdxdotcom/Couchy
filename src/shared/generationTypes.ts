@@ -178,6 +178,7 @@ export interface ComfyUiLiveStatus {
   lastIndexedAt?: number;
   workspaceVersion?: number;
   ghostItems?: QueuedGhostCardItem[];
+  queueItems?: QueuedGhostCardItem[];
   lastError?: ComfyUiExecutionErrorNotice | null;
   lmStudioStatus?: LmStudioLiveStatusSummary | null;
 }

@@ -12,11 +12,13 @@ export interface CancelComfyJobInput {
   itemId?: number | null;
   batchId?: number | null;
   comfyuiPromptId?: string | null;
+  /** 'item' cancels only the targeted shot; 'batch' (default) cancels the whole remaining batch. */
+  scope?: 'item' | 'batch';
 }
 
 export interface CancelComfyJobResult {
   ok: boolean;
-  kind: 'batch' | 'reproduction' | 'queue_item';
+  kind: 'item' | 'batch' | 'reproduction' | 'queue_item';
   cancelledItems: number;
   cancelledPrompts: string[];
   interrupted: boolean;
@@ -76,49 +78,103 @@ export async function cancelComfyUiJob(
   const targetPromptIds = new Set<string>();
   if (incomingPromptId) targetPromptIds.add(incomingPromptId);
 
+  const cancelScope: 'item' | 'batch' = input.scope === 'item' ? 'item' : 'batch';
   let kind: CancelComfyJobResult['kind'] = 'queue_item';
   let cancelledItems = 0;
   let resolvedBatchId: number | null =
     batchId !== null && batchId > 0 && batchId < 1_000_000 ? batchId : null;
+  let markWholeBatchCancelled = false;
 
-  // 1. Resolve generation_batches / generation_items scope (cancels whole remaining batch/series)
-  if (resolvedBatchId === null && itemId !== null && itemId > 0 && itemId < 1_000_000) {
-    const itemRow = db
-      .prepare('SELECT batch_id FROM generation_items WHERE id = ?')
-      .get(itemId) as { batch_id?: number } | undefined;
-    if (itemRow?.batch_id) resolvedBatchId = Number(itemRow.batch_id);
-  }
-  if (resolvedBatchId === null && incomingPromptId) {
-    const byPid = db
-      .prepare('SELECT batch_id FROM generation_items WHERE comfyui_prompt_id = ? LIMIT 1')
-      .get(incomingPromptId) as { batch_id?: number } | undefined;
-    if (byPid?.batch_id) resolvedBatchId = Number(byPid.batch_id);
-  }
+  // 1. Resolve generation_batches / generation_items scope
+  if (cancelScope === 'item') {
+    // Cancel only the single requested generation_items row so sibling shots continue running
+    const targetItemRow =
+      itemId !== null && itemId > 0 && itemId < 1_000_000
+        ? (db
+            .prepare(
+              `SELECT id, batch_id, comfyui_prompt_id FROM generation_items
+               WHERE id = ? AND status IN ('pending', 'submitted') LIMIT 1`
+            )
+            .get(itemId) as { id: number; batch_id: number; comfyui_prompt_id: string | null } | undefined)
+        : incomingPromptId
+        ? (db
+            .prepare(
+              `SELECT id, batch_id, comfyui_prompt_id FROM generation_items
+               WHERE comfyui_prompt_id = ? AND status IN ('pending', 'submitted') LIMIT 1`
+            )
+            .get(incomingPromptId) as
+            | { id: number; batch_id: number; comfyui_prompt_id: string | null }
+            | undefined)
+        : undefined;
 
-  if (resolvedBatchId !== null) {
-    const activeBatchRows = db
-      .prepare(
-        `SELECT id, comfyui_prompt_id FROM generation_items
-         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
-      )
-      .all(resolvedBatchId) as Array<{ id: number; comfyui_prompt_id: string | null }>;
+    if (targetItemRow) {
+      resolvedBatchId = Number(targetItemRow.batch_id);
+      if (targetItemRow.comfyui_prompt_id?.trim()) {
+        targetPromptIds.add(targetItemRow.comfyui_prompt_id.trim());
+      }
+      const upd = db
+        .prepare(
+          `UPDATE generation_items
+           SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
+           WHERE id = ? AND status IN ('pending', 'submitted')`
+        )
+        .run(targetItemRow.id);
+      if (upd.changes > 0) {
+        kind = 'item';
+        cancelledItems += upd.changes;
+      }
 
-    for (const row of activeBatchRows) {
-      if (row.comfyui_prompt_id?.trim()) {
-        targetPromptIds.add(row.comfyui_prompt_id.trim());
+      // Only mark the parent batch cancelled if no other active items remain in it
+      const remaining = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM generation_items
+           WHERE batch_id = ? AND status IN ('pending', 'submitted')`
+        )
+        .get(resolvedBatchId) as { cnt: number } | undefined;
+      if (Number(remaining?.cnt ?? 0) === 0) {
+        markWholeBatchCancelled = true;
       }
     }
+  } else {
+    if (resolvedBatchId === null && itemId !== null && itemId > 0 && itemId < 1_000_000) {
+      const itemRow = db
+        .prepare('SELECT batch_id FROM generation_items WHERE id = ?')
+        .get(itemId) as { batch_id?: number } | undefined;
+      if (itemRow?.batch_id) resolvedBatchId = Number(itemRow.batch_id);
+    }
+    if (resolvedBatchId === null && incomingPromptId) {
+      const byPid = db
+        .prepare('SELECT batch_id FROM generation_items WHERE comfyui_prompt_id = ? LIMIT 1')
+        .get(incomingPromptId) as { batch_id?: number } | undefined;
+      if (byPid?.batch_id) resolvedBatchId = Number(byPid.batch_id);
+    }
 
-    const upd = db
-      .prepare(
-        `UPDATE generation_items
-         SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
-         WHERE batch_id = ? AND status IN ('pending', 'submitted')`
-      )
-      .run(resolvedBatchId);
-    if (upd.changes > 0) {
-      kind = 'batch';
-      cancelledItems += upd.changes;
+    if (resolvedBatchId !== null) {
+      const activeBatchRows = db
+        .prepare(
+          `SELECT id, comfyui_prompt_id FROM generation_items
+           WHERE batch_id = ? AND status IN ('pending', 'submitted')`
+        )
+        .all(resolvedBatchId) as Array<{ id: number; comfyui_prompt_id: string | null }>;
+
+      for (const row of activeBatchRows) {
+        if (row.comfyui_prompt_id?.trim()) {
+          targetPromptIds.add(row.comfyui_prompt_id.trim());
+        }
+      }
+
+      const upd = db
+        .prepare(
+          `UPDATE generation_items
+           SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
+           WHERE batch_id = ? AND status IN ('pending', 'submitted')`
+        )
+        .run(resolvedBatchId);
+      if (upd.changes > 0) {
+        kind = 'batch';
+        cancelledItems += upd.changes;
+      }
+      markWholeBatchCancelled = true;
     }
   }
 
@@ -161,7 +217,7 @@ export async function cancelComfyUiJob(
   }
 
   // Track cancellation before hitting ComfyUI so WS execution_interrupted/error frames are ignored
-  markPromptsCancelled(promptList, resolvedBatchId);
+  markPromptsCancelled(promptList, markWholeBatchCancelled ? resolvedBatchId : null);
 
   // 3. Check live ComfyUI queue to separate pending removals from active execution interrupt
   const baseUrl = appConfig.comfyuiUrl.replace(/\/+$/, '');

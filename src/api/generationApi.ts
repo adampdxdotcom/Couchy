@@ -30,10 +30,11 @@ export const generationApi = {
     itemId?: number | null;
     batchId?: number | null;
     comfyuiPromptId?: string | null;
+    scope?: 'item' | 'batch';
   }) =>
     requestJson<{
       ok: boolean;
-      kind: 'batch' | 'reproduction' | 'queue_item';
+      kind: 'item' | 'batch' | 'reproduction' | 'queue_item';
       cancelledItems: number;
       cancelledPrompts: string[];
       interrupted: boolean;

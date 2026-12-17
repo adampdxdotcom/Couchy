@@ -4,7 +4,9 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
 let db: typeof import('../src/server/db.ts').db;
+let cancelComfyUiJob: typeof import('../src/server/services/liveMonitor/jobCancelService.ts').cancelComfyUiJob;
 let cancelAllComfyUiJobs: typeof import('../src/server/services/liveMonitor/jobCancelService.ts').cancelAllComfyUiJobs;
+let getActiveGhostAndQueueItems: typeof import('../src/server/services/liveMonitor/ghostCardAggregator.ts').getActiveGhostAndQueueItems;
 let liveMonitorState: typeof import('../src/server/services/liveMonitor/liveMonitorState.ts').liveMonitorState;
 let isBatchCancelled: typeof import('../src/server/services/liveMonitor/liveMonitorState.ts').isBatchCancelled;
 let isPromptCancelled: typeof import('../src/server/services/liveMonitor/liveMonitorState.ts').isPromptCancelled;
@@ -44,7 +46,12 @@ function clearJobTables() {
 before(async () => {
   ctx = await initTempDb('couchy-job-cancel-all-test');
   ({ db } = await import('../src/server/db.ts'));
-  ({ cancelAllComfyUiJobs } = await import('../src/server/services/liveMonitor/jobCancelService.ts'));
+  ({ cancelComfyUiJob, cancelAllComfyUiJobs } = await import(
+    '../src/server/services/liveMonitor/jobCancelService.ts'
+  ));
+  ({ getActiveGhostAndQueueItems } = await import(
+    '../src/server/services/liveMonitor/ghostCardAggregator.ts'
+  ));
   ({ liveMonitorState, isBatchCancelled, isPromptCancelled } = await import(
     '../src/server/services/liveMonitor/liveMonitorState.ts'
   ));
@@ -183,6 +190,121 @@ describe('cancelAllComfyUiJobs', () => {
     assert.equal(
       calls.some((c) => c.url.endsWith('/interrupt')),
       false
+    );
+  });
+
+  it('expands multi-image batch into individual queueItems while keeping 1 collapsed ghostItem and allows per-shot cancel', async () => {
+    resetLiveMonitorState();
+    clearJobTables();
+
+    const batchId = Number(
+      db
+        .prepare(`INSERT INTO generation_batches (workflow_id, total_count, width, height) VALUES (?, 3, 1024, 1536)`)
+        .run(wfId).lastInsertRowid
+    );
+    const shot1Id = Number(
+      db
+        .prepare(
+          `INSERT INTO generation_items (batch_id, item_index, prompt, seed, comfyui_prompt_id, status)
+           VALUES (?, 1, 'shot 1 prompt', '101', 'pid-shot-1', 'submitted')`
+        )
+        .run(batchId).lastInsertRowid
+    );
+    const shot2Id = Number(
+      db
+        .prepare(
+          `INSERT INTO generation_items (batch_id, item_index, prompt, seed, comfyui_prompt_id, status)
+           VALUES (?, 2, 'shot 2 prompt', '102', 'pid-shot-2', 'submitted')`
+        )
+        .run(batchId).lastInsertRowid
+    );
+    const shot3Id = Number(
+      db
+        .prepare(
+          `INSERT INTO generation_items (batch_id, item_index, prompt, seed, comfyui_prompt_id, status)
+           VALUES (?, 3, 'shot 3 prompt', '103', 'pid-shot-3', 'submitted')`
+        )
+        .run(batchId).lastInsertRowid
+    );
+
+    liveMonitorState.runningCount = 1;
+    liveMonitorState.queuedCount = 2;
+    liveMonitorState.activePromptId = 'pid-shot-1';
+    liveMonitorState.progressPercent = 35;
+    liveMonitorState.runningPromptIds.add('pid-shot-1');
+    liveMonitorState.pendingPromptIds.add('pid-shot-2');
+    liveMonitorState.pendingPromptIds.add('pid-shot-3');
+    liveMonitorState.promptProgressMap.set('pid-shot-1', 35);
+
+    const beforeCancel = getActiveGhostAndQueueItems();
+    assert.equal(beforeCancel.ghostItems.length, 1);
+    assert.equal(beforeCancel.queueItems.length, 3);
+    assert.deepEqual(
+      beforeCancel.queueItems.map((q) => q.itemId).sort((a, b) => a - b),
+      [shot1Id, shot2Id, shot3Id]
+    );
+
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method || 'GET';
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith('/queue') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            queue_running: [[0, 'pid-shot-1']],
+            queue_pending: [
+              [1, 'pid-shot-2'],
+              [2, 'pid-shot-3'],
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    // Cancel only Shot 2 (queued) — Shot 1 and Shot 3 must remain active and ComfyUI must NOT be interrupted
+    const res = await cancelComfyUiJob({
+      itemId: shot2Id,
+      batchId,
+      comfyuiPromptId: 'pid-shot-2',
+      scope: 'item',
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.kind, 'item');
+    assert.equal(res.cancelledItems, 1);
+    assert.deepEqual(res.cancelledPrompts, ['pid-shot-2']);
+    assert.equal(res.interrupted, false);
+    assert.equal(isBatchCancelled(batchId), false);
+    assert.equal(isPromptCancelled('pid-shot-2'), true);
+    assert.equal(isPromptCancelled('pid-shot-1'), false);
+    assert.equal(isPromptCancelled('pid-shot-3'), false);
+
+    const statuses = db
+      .prepare('SELECT id, status FROM generation_items ORDER BY item_index ASC')
+      .all() as Array<{ id: number; status: string }>;
+    assert.deepEqual(statuses, [
+      { id: shot1Id, status: 'submitted' },
+      { id: shot2Id, status: 'cancelled' },
+      { id: shot3Id, status: 'submitted' },
+    ]);
+
+    const deleteCall = calls.find((c) => c.url.endsWith('/queue') && c.method === 'POST');
+    assert.equal(deleteCall?.body, JSON.stringify({ delete: ['pid-shot-2'] }));
+    assert.equal(
+      calls.some((c) => c.url.endsWith('/interrupt')),
+      false
+    );
+
+    const afterCancel = getActiveGhostAndQueueItems();
+    assert.equal(afterCancel.ghostItems.length, 1);
+    assert.equal(afterCancel.queueItems.length, 2);
+    assert.deepEqual(
+      afterCancel.queueItems.map((q) => q.itemId).sort((a, b) => a - b),
+      [shot1Id, shot3Id]
     );
   });
 });

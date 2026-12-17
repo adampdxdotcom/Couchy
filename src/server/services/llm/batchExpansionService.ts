@@ -10,6 +10,7 @@ import { isBatchCancelled } from '../comfyuiLiveMonitor.ts';
 import {
   dispatchGenerationBatch,
   dispatchPendingGenerationItem,
+  isPendingGenerationItemActive,
   touchBatchPendingItems,
   type PendingBatchSlot,
 } from '../generationDispatchService.ts';
@@ -192,6 +193,9 @@ async function runProgressiveAgentBatchShots(params: {
     if (!db.open || isBatchCancelled(batchId)) {
       break;
     }
+    if (!isPendingGenerationItemActive(slot.itemId)) {
+      continue;
+    }
 
     try {
       touchBatchPendingItems(batchId);
@@ -220,8 +224,7 @@ async function runProgressiveAgentBatchShots(params: {
         break;
       }
 
-      previousPrompts.push(nextPrompt);
-      const { cancelled } = await dispatchPendingGenerationItem({
+      const { cancelled, skipped } = await dispatchPendingGenerationItem({
         batchId,
         itemId: slot.itemId,
         prompt: nextPrompt,
@@ -239,6 +242,8 @@ async function runProgressiveAgentBatchShots(params: {
       });
 
       if (cancelled) break;
+      if (skipped) continue;
+      previousPrompts.push(nextPrompt);
     } catch (err: unknown) {
       logger.error(
         'ComfyUI',

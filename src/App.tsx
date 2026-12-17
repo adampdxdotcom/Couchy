@@ -184,7 +184,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
             setIsMobileMenuOpen(false);
           }}
           comfyStatus={livePolling.comfyStatus}
-          ghostItems={livePolling.activeGhostItems}
+          queueItems={livePolling.activeQueueItems}
           onCancelJob={livePolling.cancelGhostJob}
           onCancelAllJobs={livePolling.cancelAllGhostJobs}
           activeToast={toasts.activeToast}

@@ -37,7 +37,7 @@ interface TopNavHeaderProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   comfyStatus: ComfyUiLiveStatus;
-  ghostItems?: QueuedGhostCardItem[];
+  queueItems?: QueuedGhostCardItem[];
   onCancelJob?: (ghost: CancelJobPayload) => Promise<void> | void;
   onCancelAllJobs?: () => Promise<void> | void;
   activeToast: AppToastMessage | null;
@@ -72,7 +72,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   activeTab,
   onSelectTab,
   comfyStatus,
-  ghostItems = [],
+  queueItems = [],
   onCancelJob,
   onCancelAllJobs,
   activeToast,
@@ -382,7 +382,7 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
         {dropdownOpen && (
           <TopNavActivityDropdown
             comfyStatus={comfyStatus}
-            ghostItems={ghostItems}
+            queueItems={queueItems}
             onCancelJob={onCancelJob}
             onCancelAllJobs={onCancelAllJobs}
             messages={messages}

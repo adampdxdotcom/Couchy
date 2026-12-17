@@ -37,11 +37,12 @@ comfyuiRouter.get('/comfyui/live-status', async (_req, res) => {
  */
 comfyuiRouter.post('/comfyui/cancel', async (req, res) => {
   try {
-    const { itemId, batchId, comfyuiPromptId } = req.body || {};
+    const { itemId, batchId, comfyuiPromptId, scope } = req.body || {};
     const result = await cancelComfyUiJob({
       itemId: itemId !== undefined && itemId !== null ? Number(itemId) : null,
       batchId: batchId !== undefined && batchId !== null ? Number(batchId) : null,
       comfyuiPromptId: typeof comfyuiPromptId === 'string' ? comfyuiPromptId : null,
+      scope: scope === 'item' ? 'item' : 'batch',
     });
     res.json(result);
   } catch (err: unknown) {
