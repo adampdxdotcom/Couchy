@@ -5,7 +5,11 @@ import {
   testComfyUiConnection,
   validateWorkflowReproduction,
 } from '../services/comfyuiService.ts';
-import { cancelComfyUiJob, getComfyUiLiveStatus } from '../services/comfyuiLiveMonitor.ts';
+import {
+  cancelAllComfyUiJobs,
+  cancelComfyUiJob,
+  getComfyUiLiveStatus,
+} from '../services/comfyuiLiveMonitor.ts';
 import { getCachedLmStudioStatusSummary } from '../services/llm/llmClientService.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
@@ -42,6 +46,19 @@ comfyuiRouter.post('/comfyui/cancel', async (req, res) => {
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: getErrorMessage(err, 'Failed to cancel generation job') });
+  }
+});
+
+/**
+ * POST /api/comfyui/cancel-all
+ * Cancels all active generation batches, reproduction jobs, and ComfyUI queue items.
+ */
+comfyuiRouter.post('/comfyui/cancel-all', async (_req, res) => {
+  try {
+    const result = await cancelAllComfyUiJobs();
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to cancel all generation jobs') });
   }
 });
 

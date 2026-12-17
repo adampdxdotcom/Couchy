@@ -42,6 +42,16 @@ export const generationApi = {
       body: JSON.stringify(payload),
     }),
 
+  cancelAllComfyUiJobs: () =>
+    requestJson<{
+      ok: boolean;
+      cancelledItems: number;
+      cancelledPrompts: string[];
+      interrupted: boolean;
+    }>('/api/comfyui/cancel-all', {
+      method: 'POST',
+    }),
+
   validateReproduction: (payload: { imageId?: number; workflowId?: number }) =>
     requestJson<ReproductionValidationResult>('/api/reproduce/validate', {
       method: 'POST',

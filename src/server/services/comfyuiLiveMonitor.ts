@@ -18,7 +18,7 @@ export {
   registerQueuedPromptSeriesTarget,
 } from './liveMonitor/liveMonitorState.ts';
 
-export { cancelComfyUiJob } from './liveMonitor/jobCancelService.ts';
+export { cancelAllComfyUiJobs, cancelComfyUiJob } from './liveMonitor/jobCancelService.ts';
 
 export { extractMetadataFromPromptGraph } from './liveMonitor/promptGraphUtils.ts';
 

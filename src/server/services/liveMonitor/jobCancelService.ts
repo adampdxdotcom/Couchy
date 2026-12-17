@@ -218,3 +218,150 @@ export async function cancelComfyUiJob(
     interrupted: runningTargets.size > 0,
   };
 }
+
+export interface CancelAllComfyJobsResult {
+  ok: boolean;
+  cancelledItems: number;
+  cancelledPrompts: string[];
+  interrupted: boolean;
+}
+
+/**
+ * Cancels all active generation batches, reproduction jobs, and live ComfyUI queue items.
+ * Marks DB records and in-memory monitor entries as cancelled before clearing ComfyUI `/queue`
+ * and calling `/interrupt` so WebSocket interrupt frames do not trigger error toasts.
+ */
+export async function cancelAllComfyUiJobs(): Promise<CancelAllComfyJobsResult> {
+  const targetPromptIds = new Set<string>();
+  const affectedBatchIds = new Set<number>();
+  let cancelledItems = 0;
+
+  // 1. Collect & cancel all active generation_items
+  const activeGenRows = db
+    .prepare(
+      `SELECT id, batch_id, comfyui_prompt_id FROM generation_items
+       WHERE status IN ('pending', 'submitted')`
+    )
+    .all() as Array<{ id: number; batch_id: number; comfyui_prompt_id: string | null }>;
+
+  for (const row of activeGenRows) {
+    affectedBatchIds.add(Number(row.batch_id));
+    if (row.comfyui_prompt_id?.trim()) {
+      targetPromptIds.add(row.comfyui_prompt_id.trim());
+    }
+  }
+
+  if (activeGenRows.length > 0) {
+    const updGen = db
+      .prepare(
+        `UPDATE generation_items
+         SET status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
+         WHERE status IN ('pending', 'submitted')`
+      )
+      .run();
+    cancelledItems += updGen.changes;
+  }
+
+  // 2. Collect & cancel all active reproduction_jobs
+  const activeReproRows = db
+    .prepare(
+      `SELECT id, comfyui_prompt_id FROM reproduction_jobs
+       WHERE status IN ('queued', 'running')`
+    )
+    .all() as Array<{ id: number; comfyui_prompt_id: string | null }>;
+
+  for (const row of activeReproRows) {
+    if (row.comfyui_prompt_id?.trim()) {
+      targetPromptIds.add(row.comfyui_prompt_id.trim());
+    }
+  }
+
+  if (activeReproRows.length > 0) {
+    const updRepro = db
+      .prepare(
+        `UPDATE reproduction_jobs
+         SET status = 'cancelled', execution_error = 'Cancelled by user', completed_at = datetime('now')
+         WHERE status IN ('queued', 'running')`
+      )
+      .run();
+    cancelledItems += updRepro.changes;
+  }
+
+  // 3. Include in-memory tracked prompts and any live ComfyUI /queue prompts (including external jobs)
+  let hasRunningPrompt =
+    liveMonitorState.runningPromptIds.size > 0 || Boolean(liveMonitorState.activePromptId);
+
+  for (const pid of liveMonitorState.runningPromptIds) targetPromptIds.add(pid);
+  for (const pid of liveMonitorState.pendingPromptIds) targetPromptIds.add(pid);
+  if (liveMonitorState.activePromptId) targetPromptIds.add(liveMonitorState.activePromptId);
+
+  const baseUrl = appConfig.comfyuiUrl.replace(/\/+$/, '');
+  const queueRes = await fetchComfyJsonWithTimeout(`${baseUrl}/queue`);
+  if (queueRes?.ok) {
+    try {
+      const queueData = await queueRes.json();
+      const liveQueue = collectComfyQueuePromptStates(queueData);
+      for (const pid of liveQueue.running) targetPromptIds.add(pid);
+      for (const pid of liveQueue.pending) targetPromptIds.add(pid);
+      if (liveQueue.running.size > 0) hasRunningPrompt = true;
+    } catch {
+      // Ignore malformed queue payload
+    }
+  }
+
+  const promptList = Array.from(targetPromptIds);
+
+  // Mark all prompts & batches cancelled before calling ComfyUI so interrupt frames stay silent
+  if (affectedBatchIds.size > 0) {
+    for (const batchId of affectedBatchIds) {
+      markPromptsCancelled([], batchId);
+    }
+  }
+  if (promptList.length > 0) {
+    markPromptsCancelled(promptList);
+  }
+
+  // 4. Clear pending ComfyUI queue and interrupt any currently executing job
+  let interrupted = false;
+  if (promptList.length > 0 || hasRunningPrompt) {
+    await fetchComfyJsonWithTimeout(`${baseUrl}/queue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true }),
+    });
+
+    if (hasRunningPrompt) {
+      await fetchComfyJsonWithTimeout(`${baseUrl}/interrupt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      interrupted = true;
+    }
+  }
+
+  liveMonitorState.runningCount = 0;
+  liveMonitorState.queuedCount = 0;
+  liveMonitorState.runTotalJobs = 0;
+  liveMonitorState.prevTotalRemaining = 0;
+  liveMonitorState.progressPercent = null;
+  liveMonitorState.step = null;
+  liveMonitorState.maxSteps = null;
+  liveMonitorState.currentNode = null;
+  liveMonitorState.activePromptId = null;
+
+  invalidateComfyQueueCache();
+  notifyWorkspaceDataChanged();
+
+  logger.info(
+    'ComfyUI',
+    `Cancelled all jobs (batches=${affectedBatchIds.size}, items=${cancelledItems}, prompts=${promptList.length}, interrupted=${interrupted})`
+  );
+
+  return {
+    ok: true,
+    cancelledItems,
+    cancelledPrompts: promptList,
+    interrupted,
+  };
+}

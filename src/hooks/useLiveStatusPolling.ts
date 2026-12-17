@@ -154,6 +154,34 @@ export function useLiveStatusPolling({
     [pushToast, refreshComfyStatus, onRefreshWorkspace]
   );
 
+  /** Cancels every active ComfyUI generation/reproduction/queue job and clears optimistic state. */
+  const cancelAllGhostJobs = useCallback(async () => {
+    try {
+      const result = await api.cancelAllComfyUiJobs();
+      setComfyStatus((prev) => ({
+        ...prev,
+        runningCount: 0,
+        queuedCount: 0,
+        progressPercent: null,
+        step: null,
+        maxSteps: null,
+        currentNode: null,
+        ghostItems: (prev.ghostItems || []).filter((g) => g.state === 'indexing'),
+      }));
+      const totalCancelled = Math.max(result.cancelledItems, result.cancelledPrompts.length);
+      pushToast(
+        totalCancelled > 1
+          ? `Cancelled ${totalCancelled} active jobs`
+          : 'Cancelled active generation queue',
+        'info'
+      );
+      refreshComfyStatus();
+      await onRefreshWorkspace();
+    } catch (err: unknown) {
+      pushToast(getErrorMessage(err, 'Failed to cancel active jobs.'), 'error');
+    }
+  }, [pushToast, refreshComfyStatus, onRefreshWorkspace]);
+
   // Poll ComfyUI live queue & job progress
   useEffect(() => {
     let cancelled = false;
@@ -346,5 +374,6 @@ export function useLiveStatusPolling({
     activeGhostItems,
     refreshComfyStatus,
     cancelGhostJob,
+    cancelAllGhostJobs,
   };
 }

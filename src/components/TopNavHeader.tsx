@@ -1,33 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  Bell,
-  CheckCircle2,
   ChevronDown,
-  ExternalLink,
   Heart,
   Images,
-  Info,
-  KeyRound,
   Layers,
   Loader2,
-  LogOut,
   Menu,
-  MessageSquare,
   Settings,
   Share2,
-  Trash2,
   Upload,
   User,
   Users,
   X,
-  XCircle,
 } from 'lucide-react';
 import type { AuthUser, CivitaiActivityAlertSummary } from '../shared/apiTypes.ts';
 import type { CivitaiModelUploadJob } from '../shared/civitaiUploadTypes.ts';
-import type { AppToastMessage, ComfyUiLiveStatus } from '../shared/types.ts';
+import type {
+  AppToastMessage,
+  ComfyUiLiveStatus,
+  QueuedGhostCardItem,
+} from '../shared/types.ts';
 import { getCivitaiUploadProgressSummary } from '../hooks/useCivitaiUploadMonitor.ts';
-import { useCivitaiRedDomain } from './civitai/civitaiDomainPref.ts';
+import { TopNavActivityDropdown } from './header/TopNavActivityDropdown.tsx';
+import { renderToastIcon } from './header/TopNavMessagesTab.tsx';
+import type { CancelJobPayload } from './header/TopNavQueueTab.tsx';
 
 export type WorkspaceTab =
   | 'gallery'
@@ -41,6 +37,9 @@ interface TopNavHeaderProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   comfyStatus: ComfyUiLiveStatus;
+  ghostItems?: QueuedGhostCardItem[];
+  onCancelJob?: (ghost: CancelJobPayload) => Promise<void> | void;
+  onCancelAllJobs?: () => Promise<void> | void;
   activeToast: AppToastMessage | null;
   messages: AppToastMessage[];
   onClearMessages: () => void;
@@ -73,6 +72,9 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   activeTab,
   onSelectTab,
   comfyStatus,
+  ghostItems = [],
+  onCancelJob,
+  onCancelAllJobs,
   activeToast,
   messages,
   onClearMessages,
@@ -90,7 +92,6 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   onLogout,
   onOpenAccountSettings,
 }) => {
-  const { resolveUrl: resolveCivitaiUrl } = useCivitaiRedDomain();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
   const mobileMenuOpen = isMobileMenuOpen !== undefined ? isMobileMenuOpen : internalMobileMenuOpen;
@@ -177,19 +178,6 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           .join(' · ') || 'New activity'}`
       : `Civitai: ${civitaiAlert.imageCount} posts updated`
     : '';
-
-  const renderToastIcon = (type: AppToastMessage['type']) => {
-    switch (type) {
-      case 'success':
-        return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
-      case 'warning':
-        return <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
-      case 'error':
-        return <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
-      default:
-        return <Info className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
-    }
-  };
 
   const getToastPillStyle = (type: AppToastMessage['type']) => {
     switch (type) {
@@ -390,330 +378,28 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
           </div>
         </button>
 
-        {/* Dropdown Panel: Live ComfyUI Summary + Last 10 Messages */}
+        {/* Tabbed Dropdown Panel: Active Queue Jobs + Recent Messages & Alerts */}
         {dropdownOpen && (
-          <div className="absolute right-0 mt-2 w-[calc(100vw-1.75rem)] sm:w-96 max-w-sm bg-zinc-950/98 backdrop-blur-2xl border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden z-50 text-xs">
-            {/* Signed-in Account Bar (shown only when AUTH_ENABLED=true) */}
-            {authUser && (
-              <div className="px-4 py-2.5 bg-zinc-900/95 border-b border-zinc-800/80 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-6 h-6 rounded-lg bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center shrink-0">
-                    <User className="w-3.5 h-3.5 text-indigo-300" />
-                  </div>
-                  <span className="font-semibold text-zinc-100 truncate">{authUser.username}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-zinc-800 border border-zinc-700/80 text-[10px] font-mono uppercase text-zinc-300 shrink-0">
-                    {authUser.role}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {onOpenAccountSettings && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        onOpenAccountSettings();
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-[11px] text-zinc-300 hover:text-zinc-100 cursor-pointer transition-colors"
-                      title="Manage password and active sessions"
-                    >
-                      <KeyRound className="w-3 h-3" />
-                      <span>Account</span>
-                    </button>
-                  )}
-                  {onLogout && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        onLogout();
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-[11px] text-rose-200 cursor-pointer transition-colors"
-                      title="Sign out of Couchy"
-                    >
-                      <LogOut className="w-3 h-3" />
-                      <span>Sign Out</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Live ComfyUI Queue Status Header */}
-            <div className="px-4 py-3 bg-zinc-900/70 border-b border-zinc-800/80 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      isComfyBusy
-                        ? 'bg-indigo-400 animate-pulse'
-                        : comfyStatus.online
-                        ? 'bg-emerald-400'
-                        : 'bg-zinc-500'
-                    }`}
-                  />
-                  <span className="font-semibold text-zinc-100">
-                    {isComfyBusy
-                      ? 'ComfyUI Generating'
-                      : comfyStatus.online
-                      ? 'ComfyUI Idle'
-                      : 'ComfyUI Offline'}
-                  </span>
-                </div>
-                <span className="font-mono tabular-nums text-zinc-400">
-                  {comfyStatus.runningCount} running · {comfyStatus.queuedCount} queued
-                </span>
-              </div>
-
-              {isComfyBusy && (
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-indigo-300">
-                    <span>
-                      Current Job Progress
-                      {comfyStatus.step !== null && comfyStatus.maxSteps !== null
-                        ? ` (Step ${comfyStatus.step}/${comfyStatus.maxSteps})`
-                        : ''}
-                    </span>
-                    <span>
-                      {comfyStatus.progressPercent !== null
-                        ? `${comfyStatus.progressPercent}%`
-                        : 'Executing...'}
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-500 transition-all duration-300"
-                      style={{ width: `${comfyStatus.progressPercent ?? 15}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {lmStudioStatus && (
-                <div className="flex items-center justify-between pt-1.5 border-t border-zinc-800/60 text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        lmStudioStatus.online ? 'bg-emerald-400' : 'bg-zinc-500'
-                      }`}
-                    />
-                    <span className="font-semibold text-zinc-200">
-                      Local LLM {lmStudioStatus.online ? 'Online' : 'Offline'}
-                    </span>
-                  </div>
-                  <span className="font-mono text-zinc-400 truncate max-w-[150px]">
-                    {lmStudioStatus.online
-                      ? lmStudioStatus.selectedModel || 'Connected'
-                      : 'Disconnected'}
-                  </span>
-                </div>
-              )}
-
-              {/* Live Civitai Background Upload Progress */}
-              {isCivitaiUploading && activeCivitaiUpload && uploadProgress && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDropdownOpen(false);
-                    onOpenCivitaiUpload?.();
-                  }}
-                  className="w-full text-left pt-2 border-t border-zinc-800/60 space-y-1.5 group cursor-pointer"
-                  title="Open Civitai Model Uploader"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse shrink-0" />
-                      <span className="font-semibold text-indigo-100 group-hover:text-white truncate">
-                        Civitai Upload · {activeCivitaiUpload.localModelName}
-                      </span>
-                    </div>
-                    <span className="font-mono tabular-nums text-indigo-300 shrink-0">
-                      {activeCivitaiUpload.completedSteps}/{activeCivitaiUpload.totalSteps}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-zinc-400">
-                    <span className="truncate">{uploadProgress.stepText}</span>
-                    <span className="text-indigo-300 shrink-0">{uploadProgress.percent}%</span>
-                  </div>
-                  <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-500 transition-all duration-300"
-                      style={{ width: `${Math.max(5, uploadProgress.percent)}%` }}
-                    />
-                  </div>
-                </button>
-              )}
-            </div>
-
-            {/* Persistent Civitai Unseen Activity Banner */}
-            {hasCivitaiAlert && civitaiAlert && (
-              <div className="px-4 py-2.5 bg-amber-950/35 border-b border-amber-500/25 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  {civitaiAlert.imageCount === 1 && civitaiAlert.singlePostUrl ? (
-                    <a
-                      href={resolveCivitaiUrl(civitaiAlert.singlePostUrl)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        if (civitaiAlert.singleAccountPostId) {
-                          onMarkCivitaiAccountPostSeen?.(civitaiAlert.singleAccountPostId);
-                        }
-                      }}
-                      className="flex-1 min-w-0 text-left group cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5 text-amber-200 font-semibold group-hover:text-amber-100">
-                        <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400/25 shrink-0" />
-                        <span className="truncate">1 Civitai post has new activity</span>
-                      </div>
-                      <div className="mt-1 flex items-center gap-3 text-[11px] text-amber-300/90 font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1">
-                          <Heart className="w-3 h-3" />
-                          {civitaiAlert.reactionCount}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <MessageSquare className="w-3 h-3" />
-                          {civitaiAlert.commentCount}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-sans text-amber-200/80 underline decoration-amber-500/40 group-hover:text-amber-100">
-                          Open on Civitai
-                          <ExternalLink className="w-3 h-3" />
-                        </span>
-                      </div>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (civitaiAlert.localImageCount > 0) {
-                          setDropdownOpen(false);
-                          onOpenCivitaiAlert?.();
-                        }
-                      }}
-                      className={`flex-1 min-w-0 text-left group ${
-                        civitaiAlert.localImageCount > 0 ? 'cursor-pointer' : 'cursor-default'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 text-amber-200 font-semibold group-hover:text-amber-100">
-                        <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400/25 shrink-0" />
-                        <span className="truncate">
-                          {civitaiAlert.imageCount === 1
-                            ? '1 post has new Civitai activity'
-                            : `${civitaiAlert.imageCount} posts have new Civitai activity`}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex items-center gap-3 text-[11px] text-amber-300/90 font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1">
-                          <Heart className="w-3 h-3" />
-                          {civitaiAlert.reactionCount}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <MessageSquare className="w-3 h-3" />
-                          {civitaiAlert.commentCount}
-                        </span>
-                        {civitaiAlert.localImageCount > 0 && (
-                          <span className="font-sans text-amber-200/80 underline decoration-amber-500/40 group-hover:text-amber-100">
-                            {civitaiAlert.imageCount === 1 ? 'Open post' : 'Filter gallery'}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  )}
-                  {onDismissCivitaiAlert && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDismissCivitaiAlert();
-                      }}
-                      className="px-2 py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 shrink-0 cursor-pointer transition-colors"
-                      title="Mark all current Civitai reactions and comments as seen"
-                    >
-                      Mark seen
-                    </button>
-                  )}
-                </div>
-
-                {/* Direct links for unseen account-wide Civitai posts when multiple posts are active */}
-                {civitaiAlert.accountPosts.length > 0 && civitaiAlert.imageCount > 1 && (
-                  <div className="pt-1.5 border-t border-amber-500/20 space-y-1 max-h-36 overflow-y-auto">
-                    {civitaiAlert.accountPosts.slice(0, 5).map((post) => (
-                      <a
-                        key={post.civitaiPostId}
-                        href={resolveCivitaiUrl(post.publishedUrl)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => {
-                          onMarkCivitaiAccountPostSeen?.(post.civitaiPostId);
-                        }}
-                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-[11px] text-amber-100 transition-colors"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {post.thumbnailUrl && (
-                            <img
-                              src={post.thumbnailUrl}
-                              alt=""
-                              className="w-5 h-5 rounded object-cover shrink-0 bg-zinc-900"
-                            />
-                          )}
-                          <span className="truncate font-mono text-amber-200">
-                            Post #{post.civitaiPostId}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0 font-mono text-[10px] text-amber-300">
-                          {post.newReactionCount > 0 && <span>+{post.newReactionCount} ♥</span>}
-                          {post.newCommentCount > 0 && <span>+{post.newCommentCount} 💬</span>}
-                          <ExternalLink className="w-3 h-3 text-amber-200/80" />
-                        </div>
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Last 10 Messages Header */}
-            <div className="px-4 py-2 border-b border-zinc-800/60 flex items-center justify-between text-[11px] text-zinc-400">
-              <div className="flex items-center gap-1.5">
-                <Bell className="w-3 h-3" />
-                <span>Recent Messages (Last {Math.min(10, messages.length)})</span>
-              </div>
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearMessages}
-                  className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Clear</span>
-                </button>
-              )}
-            </div>
-
-            {/* Last 10 Messages List */}
-            {messages.length === 0 ? (
-              <div className="p-6 text-center text-zinc-500">
-                No recent messages yet. Actions and generation events will appear here.
-              </div>
-            ) : (
-              <div className="max-h-72 overflow-y-auto divide-y divide-zinc-800/50">
-                {messages.slice(0, 10).map((msg) => (
-                  <div
-                    key={msg.id}
-                    className="px-4 py-2.5 flex items-start justify-between gap-3 hover:bg-zinc-900/50"
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <div className="mt-0.5">{renderToastIcon(msg.type)}</div>
-                      <span className="text-zinc-200 leading-relaxed break-words">
-                        {msg.text}
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono tabular-nums text-zinc-500 shrink-0 mt-0.5">
-                      {msg.createdAt}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <TopNavActivityDropdown
+            comfyStatus={comfyStatus}
+            ghostItems={ghostItems}
+            onCancelJob={onCancelJob}
+            onCancelAllJobs={onCancelAllJobs}
+            messages={messages}
+            onClearMessages={onClearMessages}
+            lmStudioStatus={lmStudioStatus}
+            civitaiAlert={civitaiAlert}
+            onOpenCivitaiAlert={onOpenCivitaiAlert}
+            onMarkCivitaiAccountPostSeen={onMarkCivitaiAccountPostSeen}
+            onDismissCivitaiAlert={onDismissCivitaiAlert}
+            activeCivitaiUpload={activeCivitaiUpload}
+            uploadProgress={uploadProgress}
+            onOpenCivitaiUpload={onOpenCivitaiUpload}
+            authUser={authUser}
+            onLogout={onLogout}
+            onOpenAccountSettings={onOpenAccountSettings}
+            onClose={() => setDropdownOpen(false)}
+          />
         )}
       </div>
 
