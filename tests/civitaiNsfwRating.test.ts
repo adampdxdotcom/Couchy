@@ -6,6 +6,7 @@ import {
   maxCivitaiNsfwLevel,
   normalizeCivitaiNsfwLevel,
 } from '../src/shared/civitaiNsfwRating.ts';
+import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/civitaiDraftStatsMapper.ts';
 
 let ctx: TempDbContext;
 let appConfig: typeof import('../src/server/config.ts').appConfig;
@@ -108,10 +109,11 @@ describe('Civitai PG – XXX Rating Normalization & Persistence', () => {
       ]
     );
 
-    const rows = ctx.db
-      .prepare(`SELECT * FROM image_civitai_drafts WHERE civitai_post_id = ? ORDER BY image_id ASC`)
-      .all(postId)
-      .map(mapDraftRowToRecord);
+    const rows = (
+      ctx.db
+        .prepare(`SELECT * FROM image_civitai_drafts WHERE civitai_post_id = ? ORDER BY image_id ASC`)
+        .all(postId) as ImageCivitaiDraftRow[]
+    ).map(mapDraftRowToRecord);
     assert.equal(rows[0].nsfwLevel, 1);
     assert.equal(rows[1].nsfwLevel, 4);
   });
@@ -156,7 +158,7 @@ describe('Civitai PG – XXX Rating Normalization & Persistence', () => {
 
     const schedRow = ctx.db
       .prepare(`SELECT * FROM image_civitai_drafts WHERE civitai_post_id = ?`)
-      .get(schedPostId);
+      .get(schedPostId) as ImageCivitaiDraftRow;
     assert.equal(mapDraftRowToRecord(schedRow).nsfwLevel, 8);
   });
 });

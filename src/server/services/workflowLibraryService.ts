@@ -27,6 +27,40 @@ interface CachedWorkflowDefaults {
   defaultCheckpoint: string | null;
 }
 
+interface WorkflowSummaryRow {
+  id: number;
+  name: string;
+  description: string | null;
+  is_saved_library: number;
+  is_default: number;
+  has_visual: number;
+  has_api: number;
+  workflow_hash: string;
+  created_at: string;
+  updated_at: string;
+  imageCount: number | null;
+}
+
+interface WorkflowCharacterLinkItem {
+  id: number;
+  name: string;
+  roleLabel: string;
+}
+
+/** Raw SQLite row shape for `workflows`. */
+export interface WorkflowTableRow {
+  id: number;
+  name: string;
+  description: string;
+  is_saved_library: number;
+  is_default: number;
+  visual_workflow_json: string | null;
+  api_workflow_json: string | null;
+  workflow_hash: string;
+  created_at: string;
+  updated_at: string;
+}
+
 const workflowDefaultsCache = new Map<number, CachedWorkflowDefaults>();
 
 /**
@@ -75,7 +109,7 @@ export function listWorkflowLibraryItems(options?: { savedOnly?: boolean }): Wor
              GROUP BY w.id
              ORDER BY w.is_default DESC, w.is_saved_library DESC, w.updated_at DESC`
       )
-      .all() as any[];
+      .all() as WorkflowSummaryRow[];
 
     // Graceful fallback for unseeded installs with zero saved workflows
     if (savedOnly && rows.length === 0) {
@@ -86,7 +120,7 @@ export function listWorkflowLibraryItems(options?: { savedOnly?: boolean }): Wor
            ORDER BY w.updated_at DESC
            LIMIT 1`
         )
-        .all() as any[];
+        .all() as WorkflowSummaryRow[];
     }
 
     const charRows = db
@@ -95,8 +129,8 @@ export function listWorkflowLibraryItems(options?: { savedOnly?: boolean }): Wor
          FROM character_workflows cw
          JOIN characters c ON c.id = cw.character_id`
       )
-      .all() as any[];
-    const charsByWf = new Map<number, any[]>();
+      .all() as Array<WorkflowCharacterLinkItem & { workflowId: number }>;
+    const charsByWf = new Map<number, WorkflowCharacterLinkItem[]>();
     for (const cr of charRows) {
       const { workflowId, ...rest } = cr;
       const arr = charsByWf.get(workflowId) || [];
@@ -164,8 +198,10 @@ export function listWorkflowLibraryItems(options?: { savedOnly?: boolean }): Wor
  * Fetches a single workflow record. Built-in studio workflows always return the live
  * disk JSON overlaid with saved user preferences so the Workflow Tab stays in sync with disk.
  */
-export function getWorkflowRecordById(wfId: number): any {
-  const wf = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as any;
+export function getWorkflowRecordById(wfId: number): WorkflowTableRow {
+  const wf = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as
+    | WorkflowTableRow
+    | undefined;
   if (!wf) {
     throw new WorkflowServiceError(404, 'Workflow not found');
   }
@@ -182,8 +218,10 @@ export function getWorkflowRecordById(wfId: number): any {
 /**
  * Promotes the target workflow as the primary default across Quick Gen and Generation Studio.
  */
-export function setDefaultWorkflow(wfId: number): any {
-  const existing = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as any;
+export function setDefaultWorkflow(wfId: number): WorkflowTableRow | undefined {
+  const existing = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as
+    | WorkflowTableRow
+    | undefined;
   if (!existing) {
     throw new WorkflowServiceError(404, 'Workflow not found');
   }
@@ -197,7 +235,9 @@ export function setDefaultWorkflow(wfId: number): any {
   tx();
   invalidateWorkflowDefaultsCache();
 
-  return db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId);
+  return db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as
+    | WorkflowTableRow
+    | undefined;
 }
 
 /**
@@ -210,12 +250,14 @@ export function saveOrUpdateWorkflow(input: {
   visualWorkflowJson?: unknown;
   apiWorkflowJson?: unknown;
   isDefault?: unknown;
-}): any {
+}): WorkflowTableRow {
   const { id, name, description, visualWorkflowJson, apiWorkflowJson, isDefault } = input;
 
   if (id) {
     const wfId = Number(id);
-    const current = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as any;
+    const current = db.prepare('SELECT * FROM workflows WHERE id = ?').get(wfId) as
+      | WorkflowTableRow
+      | undefined;
     if (!current) {
       throw new WorkflowServiceError(404, 'Workflow not found');
     }
@@ -276,7 +318,11 @@ export function saveOrUpdateWorkflow(input: {
     tx();
     invalidateWorkflowDefaultsCache(wfId);
 
-    return getWorkflowRecordById(wfId);
+    const updated = getWorkflowRecordById(wfId);
+    if (!updated) {
+      throw new WorkflowServiceError(404, 'Workflow not found after update');
+    }
+    return updated;
   }
 
   if (!visualWorkflowJson && !apiWorkflowJson) {
@@ -315,5 +361,11 @@ export function saveOrUpdateWorkflow(input: {
   tx();
   invalidateWorkflowDefaultsCache();
 
-  return db.prepare('SELECT * FROM workflows WHERE workflow_hash = ?').get(wfHash);
+  const saved = db.prepare('SELECT * FROM workflows WHERE workflow_hash = ?').get(wfHash) as
+    | WorkflowTableRow
+    | undefined;
+  if (!saved) {
+    throw new WorkflowServiceError(500, 'Workflow could not be loaded after save');
+  }
+  return saved;
 }

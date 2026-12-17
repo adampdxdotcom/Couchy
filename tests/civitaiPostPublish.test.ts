@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
+import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/civitaiDraftStatsMapper.ts';
 
 let ctx: TempDbContext;
 let tempImagesDir = '';
@@ -344,7 +345,7 @@ describe('Civitai direct publish and scheduling for image posts', () => {
 
     const rows = ctx.db
       .prepare('SELECT * FROM image_civitai_drafts WHERE image_id = ?')
-      .all(imageId);
+      .all(imageId) as ImageCivitaiDraftRow[];
     const summary = summarizeCivitaiDraftRows(rows);
     assert.equal(summary?.status, 'scheduled');
     assert.equal(summary?.scheduledAt, futureIso);

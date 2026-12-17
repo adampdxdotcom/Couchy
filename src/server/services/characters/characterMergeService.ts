@@ -3,6 +3,38 @@ import type { CharacterProfile } from '../../../shared/types.ts';
 import { getCharacterProfileById } from './characterProfileService.ts';
 import { runAssistedCharacterIdentificationForAll } from './characterIdentificationService.ts';
 
+interface CharacterMergeRow {
+  id: number;
+  name: string;
+  description: string | null;
+  physical_description: string | null;
+  notes: string | null;
+  portrait_image_id: number | null;
+  portrait_content_hash: string | null;
+  portrait_crop_json: string | null;
+}
+
+interface CharacterLoraRow {
+  model_id: number | null;
+  lora_name: string;
+  lora_hash: string | null;
+  lora_category: string;
+  appearance_label: string;
+  trigger_word: string | null;
+  notes: string;
+}
+
+interface ImageCharacterRow {
+  id: number;
+  image_id: number | null;
+  image_content_hash: string;
+  status: string;
+  source: string;
+  confidence: number;
+  match_reason: string | null;
+  appearance_label: string | null;
+}
+
 /**
  * Transactional merge of sourceCharacterId into targetCharacterId,
  * preserving all aliases, image associations, LoRAs, workflows, tags, collections, and notes.
@@ -15,8 +47,12 @@ export function mergeCharacters(
     throw new Error('Cannot merge a character into itself.');
   }
 
-  const target = db.prepare('SELECT * FROM characters WHERE id = ?').get(targetCharacterId) as any;
-  const source = db.prepare('SELECT * FROM characters WHERE id = ?').get(sourceCharacterId) as any;
+  const target = db
+    .prepare('SELECT * FROM characters WHERE id = ?')
+    .get(targetCharacterId) as CharacterMergeRow | undefined;
+  const source = db
+    .prepare('SELECT * FROM characters WHERE id = ?')
+    .get(sourceCharacterId) as CharacterMergeRow | undefined;
   if (!target || !source) {
     throw new Error('One or both character records do not exist.');
   }
@@ -42,7 +78,7 @@ export function mergeCharacters(
     // 2. Move LoRA links
     const sourceLoras = db
       .prepare('SELECT * FROM character_loras WHERE character_id = ?')
-      .all(sourceCharacterId) as any[];
+      .all(sourceCharacterId) as CharacterLoraRow[];
     for (const l of sourceLoras) {
       db.prepare(
         `INSERT OR IGNORE INTO character_loras
@@ -63,11 +99,11 @@ export function mergeCharacters(
     // 3. Move Image associations (upgrading suggested -> confirmed if source was confirmed)
     const sourceImgs = db
       .prepare('SELECT * FROM image_characters WHERE character_id = ?')
-      .all(sourceCharacterId) as any[];
+      .all(sourceCharacterId) as ImageCharacterRow[];
     for (const ic of sourceImgs) {
       const existing = db
         .prepare('SELECT * FROM image_characters WHERE image_content_hash = ? AND character_id = ?')
-        .get(ic.image_content_hash, targetCharacterId) as any;
+        .get(ic.image_content_hash, targetCharacterId) as ImageCharacterRow | undefined;
       if (!existing) {
         db.prepare(
           `INSERT INTO image_characters

@@ -1,5 +1,10 @@
 import { db } from '../../db.ts';
-import type { CharacterProfile } from '../../../shared/types.ts';
+import type {
+  CharacterProfile,
+  ImageCollectionItem,
+  ImageTagItem,
+  LoraCategory,
+} from '../../../shared/types.ts';
 import { normalizePortraitCrop } from '../../../shared/utils.ts';
 import { getOrBuildStampedCatalog } from '../stampedCatalogCache.ts';
 import {
@@ -7,12 +12,55 @@ import {
   resolveCharacterPortraitIdsBatch,
 } from './characterPortraitService.ts';
 
-function enrichCharacterLora(raw: any): any {
-  const isInstalled = Boolean(raw.isInstalled);
+interface CharacterTableRow {
+  id: number;
+  name: string;
+  description: string | null;
+  physical_description: string | null;
+  notes: string | null;
+  portrait_image_id: number | null;
+  portrait_content_hash: string | null;
+  portrait_crop_json: string | null;
+  allow_civitai_share: number | null;
+  is_retired: number | null;
+  retired_at: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_portrait_id: number | null;
+}
+
+interface RawCharacterLoraRow {
+  id: number;
+  modelId: number | null;
+  loraName: string;
+  loraHash: string | null;
+  loraCategory: LoraCategory;
+  appearanceLabel: string;
+  triggerWord: string;
+  notes: string;
+  isInstalled: number;
+  downloadFilePath: string | null;
+}
+
+interface CharacterStatsRow {
+  characterId?: number;
+  confirmedCount: number | null;
+  suggestedCount: number | null;
+  avgRating: number | null;
+  firstGen: string | null;
+  latestGen: string | null;
+}
+
+type CharacterWorkflowItem = CharacterProfile['workflows'][number];
+type CharacterLoraItem = CharacterProfile['loras'][number];
+
+function enrichCharacterLora(raw: RawCharacterLoraRow): CharacterLoraItem {
+  const { downloadFilePath, isInstalled: rawInstalled, ...rest } = raw;
+  const isInstalled = Boolean(rawInstalled);
   return {
-    ...raw,
+    ...rest,
     isInstalled,
-    isDownloadedPendingImport: Boolean(!isInstalled && raw.downloadFilePath),
+    isDownloadedPendingImport: Boolean(!isInstalled && downloadFilePath),
   };
 }
 
@@ -33,15 +81,15 @@ function formatRecentSample(s: {
 
 /** Shared assembler for both batched list hydration and single-character lookup. */
 function assembleCharacterProfile(
-  row: any,
+  row: CharacterTableRow,
   deps: {
     portraitId: number | null;
     aliases: { id: number; alias: string }[];
-    loras: any[];
-    workflows: any[];
-    tags: any[];
-    collections: any[];
-    stats?: any;
+    loras: CharacterLoraItem[];
+    workflows: CharacterWorkflowItem[];
+    tags: ImageTagItem[];
+    collections: ImageCollectionItem[];
+    stats?: CharacterStatsRow;
     recentSamples: NonNullable<CharacterProfile['recentSamples']>;
   }
 ): CharacterProfile {
@@ -92,7 +140,7 @@ export function listCharacterProfiles(): CharacterProfile[] {
         ORDER BY c.name COLLATE NOCASE ASC
       `
       )
-      .all() as any[];
+      .all() as CharacterTableRow[];
 
     if (rows.length === 0) return [];
 
@@ -108,7 +156,7 @@ export function listCharacterProfiles(): CharacterProfile[] {
       else aliasesByChar.set(a.characterId, [item]);
     }
 
-    const lorasByChar = new Map<number, any[]>();
+    const lorasByChar = new Map<number, CharacterLoraItem[]>();
     for (const l of db
       .prepare(
         `
@@ -130,7 +178,7 @@ export function listCharacterProfiles(): CharacterProfile[] {
         ORDER BY cl.lora_name ASC
       `
       )
-      .all() as any[]) {
+      .all() as Array<RawCharacterLoraRow & { characterId: number }>) {
       const { characterId, ...rest } = l;
       const enriched = enrichCharacterLora(rest);
       const arr = lorasByChar.get(characterId);
@@ -138,7 +186,7 @@ export function listCharacterProfiles(): CharacterProfile[] {
       else lorasByChar.set(characterId, [enriched]);
     }
 
-    const workflowsByChar = new Map<number, any[]>();
+    const workflowsByChar = new Map<number, CharacterWorkflowItem[]>();
     for (const wf of db
       .prepare(
         `
@@ -151,14 +199,14 @@ export function listCharacterProfiles(): CharacterProfile[] {
         JOIN workflows w ON w.id = cw.workflow_id
       `
       )
-      .all() as any[]) {
+      .all() as Array<CharacterWorkflowItem & { characterId: number }>) {
       const { characterId, ...rest } = wf;
       const arr = workflowsByChar.get(characterId);
       if (arr) arr.push(rest);
       else workflowsByChar.set(characterId, [rest]);
     }
 
-    const tagsByChar = new Map<number, any[]>();
+    const tagsByChar = new Map<number, ImageTagItem[]>();
     for (const t of db
       .prepare(
         `
@@ -167,14 +215,14 @@ export function listCharacterProfiles(): CharacterProfile[] {
         JOIN tags t ON t.id = ct.tag_id
       `
       )
-      .all() as any[]) {
+      .all() as Array<ImageTagItem & { characterId: number }>) {
       const { characterId, ...rest } = t;
       const arr = tagsByChar.get(characterId);
       if (arr) arr.push(rest);
       else tagsByChar.set(characterId, [rest]);
     }
 
-    const colsByChar = new Map<number, any[]>();
+    const colsByChar = new Map<number, ImageCollectionItem[]>();
     for (const col of db
       .prepare(
         `
@@ -183,14 +231,14 @@ export function listCharacterProfiles(): CharacterProfile[] {
         JOIN collections col ON col.id = cc.collection_id
       `
       )
-      .all() as any[]) {
+      .all() as Array<ImageCollectionItem & { characterId: number }>) {
       const { characterId, ...rest } = col;
       const arr = colsByChar.get(characterId);
       if (arr) arr.push(rest);
       else colsByChar.set(characterId, [rest]);
     }
 
-    const statsByChar = new Map<number, any>();
+    const statsByChar = new Map<number, CharacterStatsRow>();
     for (const st of db
       .prepare(
         `
@@ -207,7 +255,7 @@ export function listCharacterProfiles(): CharacterProfile[] {
         GROUP BY ic.character_id
       `
       )
-      .all() as any[]) {
+      .all() as Array<CharacterStatsRow & { characterId: number }>) {
       statsByChar.set(st.characterId, st);
     }
 
@@ -282,7 +330,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
       WHERE c.id = ?
     `
     )
-    .get(characterId) as any;
+    .get(characterId) as CharacterTableRow | undefined;
 
   if (!row) return null;
 
@@ -312,7 +360,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
         ORDER BY cl.lora_name ASC
       `
       )
-      .all(row.id) as any[]
+      .all(row.id) as RawCharacterLoraRow[]
   ).map(enrichCharacterLora);
 
   const workflows = db
@@ -327,7 +375,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
       WHERE cw.character_id = ?
     `
     )
-    .all(row.id) as any[];
+    .all(row.id) as CharacterWorkflowItem[];
 
   const tags = db
     .prepare(
@@ -338,7 +386,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
       WHERE ct.character_id = ?
     `
     )
-    .all(row.id) as any[];
+    .all(row.id) as ImageTagItem[];
 
   const collections = db
     .prepare(
@@ -349,7 +397,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
       WHERE cc.character_id = ?
     `
     )
-    .all(row.id) as any[];
+    .all(row.id) as ImageCollectionItem[];
 
   const stats = db
     .prepare(
@@ -366,7 +414,7 @@ export function getCharacterProfileById(characterId: number): CharacterProfile |
       WHERE ic.character_id = ?
     `
     )
-    .get(row.id) as any;
+    .get(row.id) as CharacterStatsRow | undefined;
 
   const recentSamples = (
     db

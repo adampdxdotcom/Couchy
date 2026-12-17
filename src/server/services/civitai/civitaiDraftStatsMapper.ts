@@ -11,6 +11,36 @@ import type {
   CivitaiShareSummary,
 } from '../../../shared/apiTypes.ts';
 
+/** Raw SQLite row shape for `image_civitai_drafts`. */
+export interface ImageCivitaiDraftRow {
+  id: number;
+  image_id?: number | null;
+  image_content_hash?: string | null;
+  civitai_post_id: number;
+  draft_url?: string | null;
+  title?: string | null;
+  upload_mode?: string | null;
+  model_version_id?: number | null;
+  status?: string | null;
+  scheduled_at?: string | null;
+  civitai_image_id?: number | null;
+  published_url?: string | null;
+  civitai_nsfw_level?: number | null;
+  reaction_count?: number | null;
+  heart_count?: number | null;
+  like_count?: number | null;
+  laugh_count?: number | null;
+  cry_count?: number | null;
+  comment_count?: number | null;
+  seen_reaction_count?: number | null;
+  seen_comment_count?: number | null;
+  stats_synced_at?: string | null;
+  comments_synced_at?: string | null;
+  post_images_json?: string | null;
+  comments_json?: string | null;
+  created_at?: string | null;
+}
+
 /** Parses a SQLite UTC timestamp (`YYYY-MM-DD HH:MM:SS` or ISO) into epoch milliseconds. */
 export function parseSqliteUtcMs(raw: string | null | undefined): number {
   if (!raw || !String(raw).trim()) return 0;
@@ -37,7 +67,7 @@ export function safeParseJsonArray<T>(raw: unknown): T[] {
 }
 
 /** Returns true when a published draft row has total reactions but lacks per-emoji breakdown counts. */
-export function needsReactionBreakdownBackfill(row: any): boolean {
+export function needsReactionBreakdownBackfill(row: ImageCivitaiDraftRow): boolean {
   return (
     row.status === 'published' &&
     Number(row.reaction_count || 0) > 0 &&
@@ -52,7 +82,7 @@ export function needsReactionBreakdownBackfill(row: any): boolean {
 /**
  * Maps a raw `image_civitai_drafts` SQLite row into a typed `CivitaiDraftRecord`.
  */
-export function mapDraftRowToRecord(row: any): CivitaiDraftRecord {
+export function mapDraftRowToRecord(row: ImageCivitaiDraftRow): CivitaiDraftRecord {
   const status =
     row.status === 'published'
       ? 'published'
@@ -106,7 +136,7 @@ export function mapDraftRowToRecord(row: any): CivitaiDraftRecord {
 /**
  * Aggregates one or more `image_civitai_drafts` rows for an image into a compact gallery/inspector summary.
  */
-export function summarizeCivitaiDraftRows(rows: any[]): CivitaiShareSummary | null {
+export function summarizeCivitaiDraftRows(rows: ImageCivitaiDraftRow[]): CivitaiShareSummary | null {
   if (!rows || rows.length === 0) return null;
 
   const sorted = [...rows].sort((a, b) => Number(b.id) - Number(a.id));

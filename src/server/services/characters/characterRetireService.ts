@@ -382,7 +382,10 @@ export function reactivateCharacter(
   characterId: number,
   options?: {
     redownloadMissingLoras?: boolean;
-    startRedownloadFn?: typeof startRedownloadMissingModels;
+    startRedownloadFn?: (options?: {
+      onlyJobId?: number | null;
+      onlyFilename?: string | null;
+    }) => { queuedCount: number; jobs: Array<{ id: number }> };
   }
 ): CharacterReactivateResult {
   const redownloadMissingLoras = options?.redownloadMissingLoras !== false;

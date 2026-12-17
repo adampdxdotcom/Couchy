@@ -19,6 +19,7 @@ import {
 } from './modelManagerService.ts';
 import { VALID_LORA_CATEGORIES } from '../../shared/pillSettings.ts';
 import type { ComfyModelSubfolder, LoraCategory, ModelType } from '../../shared/types.ts';
+import type { DownloadJobRow } from './downloadSchedulerService.ts';
 
 export interface MissingRedownloadCandidate {
   key: string;
@@ -161,9 +162,9 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
        WHERE provider IN ('civitai', 'huggingface')
        ORDER BY id DESC`
     )
-    .all() as any[];
+    .all() as DownloadJobRow[];
 
-  const latestJobByFilename = new Map<string, any>();
+  const latestJobByFilename = new Map<string, DownloadJobRow>();
   for (const job of allJobs) {
     const dest = String(job.destination_path || '');
     const fname = path.basename(dest).toLowerCase();
@@ -222,10 +223,10 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
 
     if (existsOnDisk) continue;
 
-    let jobPayload: Record<string, any> | null = null;
+    let jobPayload: Partial<ScheduledDownloadPayload> | null = null;
     if (matchingJob?.payload_json) {
       try {
-        jobPayload = JSON.parse(matchingJob.payload_json);
+        jobPayload = JSON.parse(matchingJob.payload_json) as Partial<ScheduledDownloadPayload>;
       } catch {
         jobPayload = null;
       }
@@ -297,10 +298,10 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
       continue;
     }
 
-    let jobPayload: Record<string, any> | null = null;
+    let jobPayload: Partial<ScheduledDownloadPayload> | null = null;
     if (job.payload_json) {
       try {
-        jobPayload = JSON.parse(job.payload_json);
+        jobPayload = JSON.parse(job.payload_json) as Partial<ScheduledDownloadPayload>;
       } catch {
         jobPayload = null;
       }
@@ -356,7 +357,7 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
  * worker queue so the highest-ID job (visible at the very top of the UI list) downloads first.
  */
 function createQueuedRedownloadTask(candidate: MissingRedownloadCandidate): {
-  job: any;
+  job: DownloadJobRow | undefined;
   task: QueuedRedownloadTask;
 } {
   const safeSubfolder = (candidate.subfolder ||
@@ -405,7 +406,9 @@ function createQueuedRedownloadTask(candidate: MissingRedownloadCandidate): {
       payloadJson
     );
   const jobId = Number(info.lastInsertRowid);
-  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId);
+  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as
+    | DownloadJobRow
+    | undefined;
 
   return {
     job,
@@ -442,7 +445,7 @@ function adoptStuckOrOrphanedJobs(): number {
          AND provider IN ('civitai', 'huggingface')
        ORDER BY id DESC`
     )
-    .all() as any[];
+    .all() as DownloadJobRow[];
 
   let adoptedCount = 0;
   for (const row of stuckRows) {
@@ -464,10 +467,10 @@ function adoptStuckOrOrphanedJobs(): number {
       continue;
     }
 
-    let payload: Record<string, any> | null = null;
+    let payload: Partial<ScheduledDownloadPayload> | null = null;
     if (row.payload_json) {
       try {
-        payload = JSON.parse(row.payload_json);
+        payload = JSON.parse(row.payload_json) as Partial<ScheduledDownloadPayload>;
       } catch {
         payload = null;
       }
@@ -509,7 +512,7 @@ export function startRedownloadMissingModels(options?: {
   onlyFilename?: string | null;
 }): {
   queuedCount: number;
-  jobs: any[];
+  jobs: DownloadJobRow[];
 } {
   // First adopt any stuck 0% jobs already sitting in `download_jobs`
   const adoptedCount = !options?.onlyJobId && !options?.onlyFilename ? adoptStuckOrOrphanedJobs() : 0;
@@ -519,7 +522,7 @@ export function startRedownloadMissingModels(options?: {
   if (options?.onlyJobId) {
     const targetJob = db
       .prepare('SELECT * FROM download_jobs WHERE id = ?')
-      .get(options.onlyJobId) as any;
+      .get(options.onlyJobId) as DownloadJobRow | undefined;
     const targetFname = targetJob
       ? path.basename(String(targetJob.destination_path || '')).toLowerCase()
       : '';
@@ -531,7 +534,7 @@ export function startRedownloadMissingModels(options?: {
     candidates = candidates.filter((c) => c.key === targetKey);
   }
 
-  const createdJobs: any[] = [];
+  const createdJobs: DownloadJobRow[] = [];
   const createdTasks: QueuedRedownloadTask[] = [];
   for (const candidate of candidates) {
     const { job, task } = createQueuedRedownloadTask(candidate);

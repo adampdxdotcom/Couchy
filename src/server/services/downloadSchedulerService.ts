@@ -24,6 +24,26 @@ const SCHEDULER_INTERVAL_MS = 30_000;
 const MAX_UNLOCK_RETRIES = 3;
 const RETRY_DELAY_MS = 5 * 60_000;
 
+/** Raw SQLite row shape for `download_jobs`. */
+export interface DownloadJobRow {
+  id: number;
+  provider: 'civitai' | 'huggingface';
+  model_name: string;
+  model_type: string;
+  source_url: string;
+  destination_path: string;
+  expected_hash: string | null;
+  actual_hash?: string | null;
+  bytes_downloaded: number;
+  total_bytes?: number | null;
+  status: string;
+  error_message: string | null;
+  scheduled_for: string | null;
+  payload_json: string | null;
+  created_at?: string;
+  completed_at?: string | null;
+}
+
 let isProcessingDueJobs = false;
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let initialSchedulerTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -59,7 +79,7 @@ function parseJobPayload(raw: string | null | undefined): ScheduledDownloadPaylo
  * dates or rotated file download URLs are respected automatically.
  */
 async function refreshCivitaiScheduledMetadata(
-  job: any,
+  job: DownloadJobRow,
   payload: ScheduledDownloadPayload
 ): Promise<{
   rescheduledUntil: string | null;
@@ -129,7 +149,10 @@ async function refreshCivitaiScheduledMetadata(
 /**
  * Executes a single claimed download job with early-access unlock retry tolerance.
  */
-async function runClaimedScheduledJob(job: any, skipEarlyAccessRefresh = false): Promise<void> {
+async function runClaimedScheduledJob(
+  job: DownloadJobRow,
+  skipEarlyAccessRefresh = false
+): Promise<void> {
   const payload = parseJobPayload(job.payload_json);
   const destinationPath = String(job.destination_path || '');
   const safeFilename = path.basename(destinationPath);
@@ -228,7 +251,7 @@ export async function processDueScheduledDownloads(): Promise<void> {
          WHERE status = 'scheduled' AND scheduled_for IS NOT NULL
          ORDER BY scheduled_for ASC`
       )
-      .all() as any[];
+      .all() as DownloadJobRow[];
 
     const nowMs = Date.now();
     for (const job of scheduledRows) {
@@ -262,8 +285,10 @@ export async function processDueScheduledDownloads(): Promise<void> {
 /**
  * Immediately launches a scheduled download job (e.g. when user unlocked Early Access manually).
  */
-export function runScheduledDownloadNow(jobId: number): any {
-  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as any;
+export function runScheduledDownloadNow(jobId: number): DownloadJobRow | undefined {
+  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as
+    | DownloadJobRow
+    | undefined;
   if (!job) {
     throw new Error('Download job not found.');
   }
@@ -283,7 +308,9 @@ export function runScheduledDownloadNow(jobId: number): any {
     throw new Error('Scheduled download could not be claimed.');
   }
 
-  const updated = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId);
+  const updated = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as
+    | DownloadJobRow
+    | undefined;
   markDownloadJobPending(jobId);
   setImmediate(() => {
     runClaimedScheduledJob(job, true)
@@ -318,8 +345,10 @@ export function cancelScheduledDownload(jobId: number): { ok: true; deletedId: n
 export async function rescheduleFailedDownload(
   jobId: number,
   explicitScheduledFor?: string | null
-): Promise<any> {
-  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as any;
+): Promise<DownloadJobRow | undefined> {
+  const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as
+    | DownloadJobRow
+    | undefined;
   if (!job) {
     throw new Error('Download job not found.');
   }
@@ -379,7 +408,9 @@ export async function rescheduleFailedDownload(
      WHERE id = ?`
   ).run(targetIso, nextPayload, jobId);
 
-  return db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId);
+  return db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as
+    | DownloadJobRow
+    | undefined;
 }
 
 /**

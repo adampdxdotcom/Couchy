@@ -20,7 +20,59 @@ import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichment
 import { invalidateStorageUsageStatsCache } from './storageStatsService.ts';
 import { notifyWorkspaceDataChanged } from './liveMonitor/liveMonitorState.ts';
 import { getOrBuildStampedCatalog } from './stampedCatalogCache.ts';
-import type { ModelInventoryItem, ModelType } from '../../shared/types.ts';
+import type { LoraCategory, ModelInventoryItem, ModelType } from '../../shared/types.ts';
+
+interface ExistingModelLookupRow {
+  id: number;
+  filename: string;
+  file_path: string | null;
+  file_size: number | null;
+  sha256_hash: string | null;
+  autov2_hash: string | null;
+  is_installed: number;
+  comfyui_path: string | null;
+  download_file_path: string | null;
+}
+
+interface InstalledModelRow {
+  id: number;
+  name: string;
+  filename: string;
+  model_type: ModelType;
+  lora_category: string | null;
+  file_path: string | null;
+  file_size: number | null;
+  sha256_hash: string | null;
+  autov2_hash: string | null;
+  is_installed: number;
+  comfyui_path: string | null;
+  download_file_path: string | null;
+  is_hidden: number | null;
+  source_type: ModelInventoryItem['sourceType'];
+  download_url: string | null;
+  civitai_id: string | null;
+  civitai_version_id: string | null;
+  civitai_url: string | null;
+  base_model: string | null;
+  recommended_weight: number | null;
+  civitai_description?: string | null;
+  preview_images_json: string | null;
+  civitai_fetched_at: string | null;
+  hf_repo_id: string | null;
+  user_notes: string | null;
+  nickname: string | null;
+  mention_enabled: number | null;
+  llm_description: string | null;
+  last_seen_at: string;
+  civitai_creator_username: string | null;
+  is_own_civitai_upload: number | null;
+  civitai_stats_json?: string | null;
+  civitai_comments_json?: string | null;
+  civitai_stats_synced_at: string | null;
+  dependentImageCount?: number | null;
+  dependentWorkflowCount?: number | null;
+  avgRating?: number | null;
+}
 
 export interface LoraMentionConfigInput {
   loraName: string;
@@ -224,7 +276,7 @@ async function runSyncModelInventoryOnce(): Promise<ModelInventoryItem[]> {
   ]);
   const verifiedInstalledKeys = new Set<string>();
 
-  const existingByFilename = new Map<string, any>();
+  const existingByFilename = new Map<string, ExistingModelLookupRow>();
   let existingInstalledCount = 0;
   for (const row of db
     .prepare(
@@ -232,7 +284,7 @@ async function runSyncModelInventoryOnce(): Promise<ModelInventoryItem[]> {
               is_installed, comfyui_path, download_file_path
        FROM models`
     )
-    .all() as any[]) {
+    .all() as ExistingModelLookupRow[]) {
     existingByFilename.set(String(row.filename).toLowerCase(), row);
     if (row.is_installed) existingInstalledCount += 1;
   }
@@ -414,7 +466,7 @@ export function listModelInventory(options?: { compact?: boolean }): ModelInvent
           ORDER BY is_installed DESC, filename COLLATE NOCASE ASC
         `
         )
-        .all() as any[];
+        .all() as InstalledModelRow[];
 
       return rows.map((r) => {
         const isInstalled = Boolean(r.is_installed);
@@ -424,7 +476,7 @@ export function listModelInventory(options?: { compact?: boolean }): ModelInvent
           name: r.name,
           filename: r.filename,
           modelType: r.model_type,
-          loraCategory: r.lora_category || 'unclassified',
+          loraCategory: (r.lora_category || 'unclassified') as LoraCategory,
           filePath: r.file_path || null,
           fileSize: r.file_size ?? null,
           sha256Hash: r.sha256_hash || null,
@@ -482,7 +534,7 @@ export function listModelInventory(options?: { compact?: boolean }): ModelInvent
         ORDER BY m.is_installed DESC, dependentImageCount DESC, m.filename COLLATE NOCASE ASC
       `
       )
-      .all() as any[];
+      .all() as InstalledModelRow[];
 
     return rows.map((r) => {
       const isInstalled = Boolean(r.is_installed);
@@ -492,7 +544,7 @@ export function listModelInventory(options?: { compact?: boolean }): ModelInvent
         name: r.name,
         filename: r.filename,
         modelType: r.model_type,
-        loraCategory: r.lora_category || 'unclassified',
+        loraCategory: (r.lora_category || 'unclassified') as LoraCategory,
         filePath: r.file_path || null,
         fileSize: r.file_size ?? null,
         sha256Hash: r.sha256_hash || null,

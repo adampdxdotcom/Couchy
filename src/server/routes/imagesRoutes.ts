@@ -10,6 +10,7 @@ import {
   queryGalleryImagesPage,
   type GalleryQueryPageParams,
 } from '../services/galleryQueryService.ts';
+import type { HydratableImageRow } from '../services/gallery/galleryImageHydrator.ts';
 import {
   getExportMetadataSettings,
   prepareExportImageBuffer,
@@ -147,7 +148,7 @@ imagesRouter.get('/:id', (req, res) => {
         WHERE i.id = ?
       `
       )
-      .get(id) as any;
+      .get(id) as (HydratableImageRow & { raw_metadata_json?: string | null }) | undefined;
 
     if (!row) {
       res.status(404).json({ error: 'Image not found' });
@@ -163,7 +164,9 @@ imagesRouter.get('/:id', (req, res) => {
          JOIN workflows w ON w.id = iw.workflow_id
          WHERE iw.image_id = ? LIMIT 1`
       )
-      .get(id) as any;
+      .get(id) as
+      | { visual_workflow_json?: string | null; api_workflow_json?: string | null }
+      | undefined;
 
     let rawMetadata = {};
     try {
@@ -312,7 +315,14 @@ imagesRouter.patch('/:id/annotations', (req, res) => {
 
     const current = db
       .prepare('SELECT * FROM ratings WHERE content_hash = ?')
-      .get(img.content_hash) as any;
+      .get(img.content_hash) as {
+      rating: number;
+      is_favorite: number;
+      is_rejected: number;
+      is_archived: number;
+      notes: string;
+      favorited_at: string | null;
+    };
 
     const nextRating = rating !== undefined ? Number(rating) : current.rating;
     const nextFav = isFavorite !== undefined ? (isFavorite ? 1 : 0) : current.is_favorite;

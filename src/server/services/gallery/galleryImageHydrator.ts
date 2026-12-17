@@ -1,8 +1,22 @@
 import { db } from '../../db.ts';
 import { getTaggerSettings } from '../visualTaggerService.ts';
 import { enrichSingleImageWithSeries } from '../seriesService.ts';
-import { summarizeCivitaiDraftRows } from '../civitai/civitaiDraftStatsMapper.ts';
-import type { ImageRecord, VisualTagItem } from '../../../shared/types.ts';
+import {
+  summarizeCivitaiDraftRows,
+  type ImageCivitaiDraftRow,
+} from '../civitai/civitaiDraftStatsMapper.ts';
+import type {
+  DependencyStatus,
+  ImageCharacterLink,
+  ImageCollectionItem,
+  ImageLoraRecord,
+  ImageModelDependency,
+  ImageRecord,
+  ImageTagItem,
+  LoraCategory,
+  ProvenanceSource,
+  VisualTagItem,
+} from '../../../shared/types.ts';
 
 interface ModelLookupRow {
   id: number;
@@ -14,17 +28,77 @@ interface ModelLookupRow {
   download_file_path: string | null;
 }
 
+/** Raw SQLite row returned by gallery image queries (images + ratings + image_metadata). */
+export interface HydratableImageRow {
+  id: number;
+  content_hash: string;
+  relative_path: string;
+  filename: string;
+  file_size: number;
+  width: number;
+  height: number;
+  format: string;
+  created_at: string;
+  file_mtime: string;
+  is_missing: number;
+  is_uploaded_reference?: number | null;
+  dependency_status: DependencyStatus;
+  rating?: number | null;
+  is_favorite?: number | null;
+  is_rejected?: number | null;
+  is_archived?: number | null;
+  notes?: string | null;
+  favorited_at?: string | null;
+  positive_prompt?: string | null;
+  negative_prompt?: string | null;
+  seed?: string | null;
+  steps?: number | null;
+  cfg?: number | null;
+  sampler?: string | null;
+  scheduler?: string | null;
+  denoise?: number | null;
+  batch_size?: number | null;
+  batch_index?: number | null;
+  generation_date?: string | null;
+  checkpoint_name?: string | null;
+  checkpoint_hash?: string | null;
+  vae_name?: string | null;
+  missing_fields_json?: string | null;
+  provenance_json?: string | null;
+}
+
+interface RawImageLoraRow {
+  id: number;
+  imageId: number;
+  modelId: number | null;
+  loraName: string;
+  loraPath: string | null;
+  loraHash: string | null;
+  modelStrength: number;
+  clipStrength: number;
+  nodeId: string | null;
+  nodeType: string | null;
+  provenance: ProvenanceSource;
+}
+
+interface RawWorkflowPresenceRow {
+  imageId?: number;
+  id: number;
+  hasVisual: number;
+  hasApi: number;
+}
+
 interface HydrationLookups {
-  lorasByImageId: Map<number, any[]>;
-  modelsByImageId: Map<number, any[]>;
-  charsByHash: Map<string, any[]>;
-  tagsByHash: Map<string, any[]>;
+  lorasByImageId: Map<number, ImageLoraRecord[]>;
+  modelsByImageId: Map<number, ImageModelDependency[]>;
+  charsByHash: Map<string, ImageCharacterLink[]>;
+  tagsByHash: Map<string, ImageTagItem[]>;
   visualTagsByHash: Map<string, VisualTagItem[]>;
-  colsByHash: Map<string, any[]>;
+  colsByHash: Map<string, ImageCollectionItem[]>;
   wfByImageId: Map<number, { id: number; hasVisual: boolean; hasApi: boolean }>;
   randomRollImageIds: Set<number>;
-  civitaiDraftsByImageId: Map<number, any[]>;
-  civitaiDraftsByHash: Map<string, any[]>;
+  civitaiDraftsByImageId: Map<number, ImageCivitaiDraftRow[]>;
+  civitaiDraftsByHash: Map<string, ImageCivitaiDraftRow[]>;
 }
 
 /** Builds an in-memory resolver mapping LoRA rows to installed model metadata. */
@@ -57,14 +131,14 @@ function buildLoraModelResolver() {
 }
 
 function enrichLoraRow(
-  lora: any,
+  lora: RawImageLoraRow,
   resolveModel: ReturnType<typeof buildLoraModelResolver>
-) {
+): ImageLoraRecord {
   const m = resolveModel(lora);
   const isInstalled = Boolean(m?.is_installed);
   return {
     ...lora,
-    loraCategory: m?.lora_category || 'unclassified',
+    loraCategory: (m?.lora_category || 'unclassified') as LoraCategory,
     displayName: m?.name || null,
     nickname: m?.nickname || null,
     isInstalled,
@@ -74,7 +148,7 @@ function enrichLoraRow(
 
 /** Targeted hydration path for single-image detail requests (includes models & visual tags). */
 function loadSingleImageLookups(
-  single: any,
+  single: HydratableImageRow,
   lookups: HydrationLookups,
   resolveModel: ReturnType<typeof buildLoraModelResolver>,
   visualTaggerEnabled: boolean
@@ -89,7 +163,7 @@ function loadSingleImageLookups(
        FROM image_loras
        WHERE image_id = ?`
     )
-    .all(single.id) as any[];
+    .all(single.id) as RawImageLoraRow[];
   lookups.lorasByImageId.set(
     single.id,
     rawLoras.map((l) => enrichLoraRow(l, resolveModel))
@@ -106,7 +180,7 @@ function loadSingleImageLookups(
          FROM image_models
          WHERE image_id = ?`
       )
-      .all(single.id) as any[]
+      .all(single.id) as ImageModelDependency[]
   );
 
   lookups.charsByHash.set(
@@ -122,7 +196,7 @@ function loadSingleImageLookups(
          WHERE ic.image_content_hash = ? AND ic.status != 'rejected'
          ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
       )
-      .all(single.content_hash) as any[]
+      .all(single.content_hash) as ImageCharacterLink[]
   );
 
   lookups.tagsByHash.set(
@@ -135,7 +209,7 @@ function loadSingleImageLookups(
          WHERE it.image_content_hash = ?
          ORDER BY t.name ASC`
       )
-      .all(single.content_hash) as any[]
+      .all(single.content_hash) as ImageTagItem[]
   );
 
   if (visualTaggerEnabled) {
@@ -162,7 +236,7 @@ function loadSingleImageLookups(
          WHERE ci.image_content_hash = ?
          ORDER BY col.name ASC`
       )
-      .all(single.content_hash) as any[]
+      .all(single.content_hash) as ImageCollectionItem[]
   );
 
   const wfRow = db
@@ -176,7 +250,7 @@ function loadSingleImageLookups(
        WHERE iw.image_id = ?
        LIMIT 1`
     )
-    .get(single.id) as any;
+    .get(single.id) as RawWorkflowPresenceRow | undefined;
   if (wfRow) {
     lookups.wfByImageId.set(single.id, {
       id: wfRow.id,
@@ -204,7 +278,7 @@ function loadSingleImageLookups(
        WHERE image_id = ? OR image_content_hash = ?
        ORDER BY id DESC`
     )
-    .all(single.id, single.content_hash) as any[];
+    .all(single.id, single.content_hash) as ImageCivitaiDraftRow[];
   if (singleDrafts.length > 0) {
     lookups.civitaiDraftsByImageId.set(single.id, singleDrafts);
   }
@@ -225,7 +299,7 @@ function loadBulkImageLookups(
          node_id AS nodeId, node_type AS nodeType, provenance
        FROM image_loras`
     )
-    .all() as any[];
+    .all() as RawImageLoraRow[];
   for (const l of allLoras) {
     const enriched = enrichLoraRow(l, resolveModel);
     const arr = lookups.lorasByImageId.get(l.imageId);
@@ -245,7 +319,7 @@ function loadBulkImageLookups(
        WHERE ic.status != 'rejected'
        ORDER BY CASE WHEN ic.status = 'confirmed' THEN 0 ELSE 1 END, c.name ASC`
     )
-    .all() as any[];
+    .all() as Array<ImageCharacterLink & { contentHash: string }>;
   for (const c of allChars) {
     const { contentHash, ...rest } = c;
     const arr = lookups.charsByHash.get(contentHash);
@@ -260,7 +334,7 @@ function loadBulkImageLookups(
        JOIN tags t ON t.id = it.tag_id
        ORDER BY t.name ASC`
     )
-    .all() as any[];
+    .all() as Array<ImageTagItem & { contentHash: string }>;
   for (const t of allTags) {
     const { contentHash, ...rest } = t;
     const arr = lookups.tagsByHash.get(contentHash);
@@ -275,7 +349,7 @@ function loadBulkImageLookups(
        JOIN collections col ON col.id = ci.collection_id
        ORDER BY col.name ASC`
     )
-    .all() as any[];
+    .all() as Array<ImageCollectionItem & { contentHash: string }>;
   for (const col of allCols) {
     const { contentHash, ...rest } = col;
     const arr = lookups.colsByHash.get(contentHash);
@@ -294,7 +368,7 @@ function loadBulkImageLookups(
        FROM image_workflows iw
        JOIN workflows w ON w.id = iw.workflow_id`
     )
-    .all() as any[];
+    .all() as Array<RawWorkflowPresenceRow & { imageId: number }>;
   for (const w of allWfs) {
     if (!lookups.wfByImageId.has(w.imageId)) {
       lookups.wfByImageId.set(w.imageId, {
@@ -335,7 +409,7 @@ function loadBulkImageLookups(
 
   const allCivitaiDrafts = db
     .prepare('SELECT * FROM image_civitai_drafts ORDER BY id DESC')
-    .all() as any[];
+    .all() as ImageCivitaiDraftRow[];
   for (const d of allCivitaiDrafts) {
     if (d.image_id) {
       const list = lookups.civitaiDraftsByImageId.get(Number(d.image_id));
@@ -360,7 +434,7 @@ function buildCivitaiShareSummary(
   const byHash = lookups.civitaiDraftsByHash.get(contentHash) || [];
   if (byId.length === 0 && byHash.length === 0) return null;
 
-  const mergedMap = new Map<number, any>();
+  const mergedMap = new Map<number, ImageCivitaiDraftRow>();
   for (const d of byId) mergedMap.set(Number(d.id), d);
   for (const d of byHash) mergedMap.set(Number(d.id), d);
   return summarizeCivitaiDraftRows(Array.from(mergedMap.values()));
@@ -368,14 +442,14 @@ function buildCivitaiShareSummary(
 
 /** Maps a raw database image row plus hydrated relation maps into an ImageRecord. */
 function mapRowToImageRecord(
-  r: any,
+  r: HydratableImageRow,
   lookups: HydrationLookups,
   isSingleDetail: boolean
 ): ImageRecord {
   const wf = lookups.wfByImageId.get(r.id);
 
   let missingFields: string[] = [];
-  let provenance: Record<string, any> = {};
+  let provenance: Record<string, ProvenanceSource> = {};
   if (isSingleDetail) {
     try {
       missingFields = r.missing_fields_json ? JSON.parse(r.missing_fields_json) : [];
@@ -448,7 +522,7 @@ function mapRowToImageRecord(
  * or batched bulk queries (avoiding N+1 lookups and large workflow JSON blobs).
  */
 export function hydrateImageRecords(
-  rows: any[],
+  rows: HydratableImageRow[],
   options?: { includeVisualTags?: boolean }
 ): ImageRecord[] {
   if (rows.length === 0) return [];

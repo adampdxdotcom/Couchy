@@ -1,6 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
+import type { HydratableImageRow } from '../src/server/services/gallery/galleryImageHydrator.ts';
 
 let ctx: TempDbContext;
 let queryGalleryImages: typeof import('../src/server/services/galleryQueryService.ts').queryGalleryImages;
@@ -93,7 +94,9 @@ describe('Phase 2 slim gallery list payload vs single-image detail parity', () =
   });
 
   it('returns full visualTags and full chatSnapshot on single-image detail hydration', () => {
-    const row = ctx.db.prepare('SELECT * FROM images WHERE id = ?').get(img1Id);
+    const row = ctx.db
+      .prepare('SELECT * FROM images WHERE id = ?')
+      .get(img1Id) as HydratableImageRow;
     const hydrated = enrichSingleImageWithSeries(hydrateImageRecords([row])[0]);
 
     assert.equal(hydrated.visualTags?.length, 1);
