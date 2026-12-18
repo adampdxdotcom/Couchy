@@ -2,6 +2,10 @@ import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react
 import {
   BarChart3,
   CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   FileText,
   Lightbulb,
   Loader2,
@@ -70,6 +74,7 @@ type CivitaiWorkspaceSubTab =
   | 'articles';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
+const PROFILE_RAIL_EXPANDED_STORAGE_KEY = 'couchy.civitai.profileRailExpanded';
 const STATS_AUTO_REFRESH_INTERVAL_MS = 60_000;
 
 const WORKSPACE_TABS: Array<{
@@ -104,6 +109,14 @@ function readInitialTab(): CivitaiWorkspaceSubTab {
     // ignore storage access errors
   }
   return 'upload';
+}
+
+function readInitialProfileRailExpanded(): boolean {
+  try {
+    return window.localStorage.getItem(PROFILE_RAIL_EXPANDED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
 }
 
 interface CivitaiWorkspaceViewProps {
@@ -165,7 +178,20 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     token: number;
   } | null>(null);
 
+  const [isProfileExpanded, setIsProfileExpanded] = useState<boolean>(readInitialProfileRailExpanded);
   const rightScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleProfileRail = useCallback(() => {
+    setIsProfileExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PROFILE_RAIL_EXPANDED_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const selectTab = useCallback((tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
@@ -316,25 +342,75 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[336px_minmax(0,1fr)] gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
-        {/* Left Rail: Independently scrollable Creator Profile, Stats, Badges, Leaderboard, and Calendar */}
-        <div className="lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pt-0.5 lg:pb-28 lg:pr-1.5 [scrollbar-gutter:stable]">
-          <CivitaiProfileSidebar
-            profile={profile}
-            scheduledDrafts={scheduledDrafts}
-            scheduledImages={scheduledImages}
-            isLoadingDrafts={isLoadingDrafts}
-            isLoading={isLoading}
-            isRefreshing={isRefreshing}
-            loadError={loadError}
-            avatarFailed={avatarFailed}
-            coverFailed={coverFailed}
-            onAvatarError={() => setAvatarFailed(true)}
-            onCoverError={() => setCoverFailed(true)}
-            onRefresh={() => void loadProfile(true)}
-            onOpenFullCalendar={() => selectTab('schedule')}
+      {/* Mobile / tablet toggle for creator profile panel */}
+      <button
+        type="button"
+        onClick={toggleProfileRail}
+        aria-expanded={isProfileExpanded}
+        className="lg:hidden mb-3 w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-sky-400/45 bg-sky-950/25 text-sky-300 hover:bg-sky-950/45 transition-colors cursor-pointer text-xs font-medium"
+      >
+        {isProfileExpanded ? (
+          <>
+            <ChevronUp className="w-3.5 h-3.5" />
+            <span>Hide Creator Profile</span>
+          </>
+        ) : (
+          <>
+            <ChevronDown className="w-3.5 h-3.5" />
+            <span>Show Creator Profile</span>
+          </>
+        )}
+      </button>
+
+      <div
+        className={`grid grid-cols-1 gap-4 lg:gap-3 items-start lg:items-stretch lg:flex-1 lg:min-h-0 ${
+          isProfileExpanded
+            ? 'lg:grid-cols-[310px_20px_minmax(0,1fr)] xl:grid-cols-[336px_20px_minmax(0,1fr)]'
+            : 'lg:grid-cols-[20px_minmax(0,1fr)]'
+        }`}
+      >
+        {/* Left Rail: Collapsible independently scrollable Creator Profile, Stats, Badges, Leaderboard, and Calendar */}
+        {isProfileExpanded && (
+          <div className="lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pt-0.5 lg:pb-28 lg:pr-1.5 [scrollbar-gutter:stable]">
+            <CivitaiProfileSidebar
+              profile={profile}
+              scheduledDrafts={scheduledDrafts}
+              scheduledImages={scheduledImages}
+              isLoadingDrafts={isLoadingDrafts}
+              isLoading={isLoading}
+              isRefreshing={isRefreshing}
+              loadError={loadError}
+              avatarFailed={avatarFailed}
+              coverFailed={coverFailed}
+              onAvatarError={() => setAvatarFailed(true)}
+              onCoverError={() => setCoverFailed(true)}
+              onRefresh={() => void loadProfile(true)}
+              onOpenFullCalendar={() => selectTab('schedule')}
+            />
+          </div>
+        )}
+
+        {/* Desktop light-blue vertical collapse/expand rail handle */}
+        <button
+          type="button"
+          onClick={toggleProfileRail}
+          aria-expanded={isProfileExpanded}
+          aria-label={isProfileExpanded ? 'Collapse creator profile panel' : 'Expand creator profile panel'}
+          title={isProfileExpanded ? 'Collapse creator profile' : 'Expand creator profile'}
+          className="hidden lg:flex relative h-full min-h-0 w-5 items-center justify-center group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70 rounded"
+        >
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-2 left-1/2 -translate-x-1/2 w-[2px] rounded-full bg-sky-400/55 group-hover:bg-sky-300/90 transition-colors"
           />
-        </div>
+          <span className="relative z-10 flex items-center justify-center w-5 h-9 rounded-full bg-zinc-950 border border-sky-400/80 group-hover:border-sky-300 group-hover:bg-sky-950/90 text-sky-300 shadow-sm shadow-sky-950/60 transition-colors">
+            {isProfileExpanded ? (
+              <ChevronLeft className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </span>
+        </button>
 
         {/* Right Workspace: Independently scrollable utility content aligned with left rail */}
         <div
