@@ -152,6 +152,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
   });
 
   const hasCivitaiKey = Boolean(workspace.healthData?.config?.hasCivitaiKey);
+  const isCivitaiSplitScroll = activeTab === 'civitai' && hasCivitaiKey;
   const showQuickGenBar =
     workspace.healthData?.config?.quickGenBoxEnabled !== false && activeTab !== 'generation';
 
@@ -171,9 +172,13 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
   }, [workspace.healthData, hasCivitaiKey, activeTab]);
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100 flex flex-col">
+    <div
+      className={`min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100 flex flex-col ${
+        isCivitaiSplitScroll ? 'lg:h-dvh lg:overflow-hidden' : ''
+      }`}
+    >
       {/* Unified Sticky Chrome: Top Navigation across all tabs + Gallery Search/Filters flush below on Gallery */}
-      <div className="sticky top-0 z-40 w-full bg-zinc-950/95 backdrop-blur-md">
+      <div className="sticky top-0 z-40 w-full shrink-0 bg-zinc-950/95 backdrop-blur-md">
         <TopNavHeader
           activeTab={activeTab}
           onSelectTab={(tab) => {
@@ -260,7 +265,15 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
       </div>
 
       {/* Main Content Area */}
-      <main className={`flex-1 w-full max-w-full min-w-0 overflow-x-clip ${showQuickGenBar ? 'pb-36 md:pb-28' : ''}`}>
+      <main
+        className={`flex-1 w-full max-w-full min-w-0 overflow-x-clip ${
+          isCivitaiSplitScroll
+            ? `lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden ${showQuickGenBar ? 'pb-36 md:pb-28 lg:pb-0' : ''}`
+            : showQuickGenBar
+            ? 'pb-36 md:pb-28'
+            : ''
+        }`}
+      >
         <ReadinessBanner
           readinessOverride={readinessOverride}
           hidden={activeTab === 'system'}

@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
@@ -165,6 +165,8 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     token: number;
   } | null>(null);
 
+  const rightScrollRef = useRef<HTMLDivElement | null>(null);
+
   const selectTab = useCallback((tab: CivitaiWorkspaceSubTab) => {
     setActiveTab(tab);
     setVisitedTabs((prev) => {
@@ -173,6 +175,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
       next.add(tab);
       return next;
     });
+    rightScrollRef.current?.scrollTo({ top: 0 });
     try {
       window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
     } catch {
@@ -282,10 +285,10 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   }, [loadProfile]);
 
   return (
-    <div className="px-5 py-5 max-w-[1440px] mx-auto text-xs">
-      <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[336px_minmax(0,1fr)] gap-5 items-start">
-        {/* Left Rail: Compact Creator Profile, Stats, Badges (5 newest), Leaderboard (Top 5) */}
-        <div className="lg:sticky lg:top-4">
+    <div className="w-full px-5 py-5 lg:py-0 max-w-[1440px] mx-auto text-xs lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
+      <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[336px_minmax(0,1fr)] gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
+        {/* Left Rail: Independently scrollable Creator Profile, Stats, Badges, Leaderboard, and Calendar */}
+        <div className="lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:py-5 lg:pb-28 lg:pr-1.5 [scrollbar-gutter:stable]">
           <CivitaiProfileSidebar
             profile={profile}
             scheduledDrafts={scheduledDrafts}
@@ -303,130 +306,137 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           />
         </div>
 
-        {/* Right Workspace: Tabbed Model Upload, Schedule, Model Stats, Growth, and Articles */}
-        <div className="min-w-0 space-y-4">
-          <div
-            role="tablist"
-            aria-label="Civitai workspace sections"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
-          >
-            {WORKSPACE_TABS.map(({ id, label, Icon }) => {
-              const isActive = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  role="tab"
-                  type="button"
-                  aria-selected={isActive}
-                  onClick={() => selectTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+        {/* Right Workspace: Pinned sub-tab bar with independently scrollable utility content */}
+        <div className="min-w-0 flex flex-col lg:h-full lg:min-h-0">
+          <div className="shrink-0 pb-4 lg:pt-5 lg:pb-3">
+            <div
+              role="tablist"
+              aria-label="Civitai workspace sections"
+              className="inline-flex max-w-full overflow-x-auto items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+            >
+              {WORKSPACE_TABS.map(({ id, label, Icon }) => {
+                const isActive = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    role="tab"
+                    type="button"
+                    aria-selected={isActive}
+                    onClick={() => selectTab(id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Mount each sub-tab lazily on first visit, then keep alive via CSS hidden so drafts persist */}
-          {visitedTabs.has('upload') && (
-            <div className={activeTab === 'upload' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiModelUploaderSection
-                  characters={characters}
-                  onRefreshWorkspaceProfile={() => void loadProfile(true)}
-                  drafts={scheduledDrafts}
-                  scheduledImages={scheduledImages}
-                  isLoadingDrafts={isLoadingDrafts}
-                  draftsError={draftsError}
-                  onRefreshDrafts={loadDrafts}
-                  activeUploadJob={activeUploadJob}
-                  onUploadStarted={onUploadStarted}
-                  onUploadJobUpdated={onUploadJobUpdated}
-                  onClearUploadJob={onClearUploadJob}
-                  onPushToast={onPushToast}
-                  focusUploadToken={focusUploadToken}
-                  pendingEditTarget={pendingEditTarget}
-                />
-              </Suspense>
-            </div>
-          )}
+          <div
+            ref={rightScrollRef}
+            className="min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-28 [scrollbar-gutter:stable]"
+          >
+            {/* Mount each sub-tab lazily on first visit, then keep alive via CSS hidden so drafts persist */}
+            {visitedTabs.has('upload') && (
+              <div className={activeTab === 'upload' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiModelUploaderSection
+                    characters={characters}
+                    onRefreshWorkspaceProfile={() => void loadProfile(true)}
+                    drafts={scheduledDrafts}
+                    scheduledImages={scheduledImages}
+                    isLoadingDrafts={isLoadingDrafts}
+                    draftsError={draftsError}
+                    onRefreshDrafts={loadDrafts}
+                    activeUploadJob={activeUploadJob}
+                    onUploadStarted={onUploadStarted}
+                    onUploadJobUpdated={onUploadJobUpdated}
+                    onClearUploadJob={onClearUploadJob}
+                    onPushToast={onPushToast}
+                    focusUploadToken={focusUploadToken}
+                    pendingEditTarget={pendingEditTarget}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('schedule') && (
-            <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiFullScheduleTab
-                  drafts={scheduledDrafts}
-                  scheduledImages={scheduledImages}
-                  pastScheduledEvents={pastScheduledEvents}
-                  isLoading={isLoadingDrafts}
-                  focusTarget={scheduleFocusTarget}
-                  onRefreshDrafts={loadDrafts}
-                  onEditModel={handleEditModelFromSchedule}
-                  onPushToast={onPushToast}
-                />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('schedule') && (
+              <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiFullScheduleTab
+                    drafts={scheduledDrafts}
+                    scheduledImages={scheduledImages}
+                    pastScheduledEvents={pastScheduledEvents}
+                    isLoading={isLoadingDrafts}
+                    focusTarget={scheduleFocusTarget}
+                    onRefreshDrafts={loadDrafts}
+                    onEditModel={handleEditModelFromSchedule}
+                    onPushToast={onPushToast}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('stats') && (
-            <div className={activeTab === 'stats' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiUploadedModelsPerformanceSection
-                  characters={characters}
-                  refreshToken={performanceRefreshToken}
-                  silentRefreshToken={silentStatsRefreshToken}
-                  onOpenCharacter={onOpenCharacter}
-                />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('stats') && (
+              <div className={activeTab === 'stats' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiUploadedModelsPerformanceSection
+                    characters={characters}
+                    refreshToken={performanceRefreshToken}
+                    silentRefreshToken={silentStatsRefreshToken}
+                    onOpenCharacter={onOpenCharacter}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('growth') && (
-            <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiGrowthSection
-                  refreshToken={performanceRefreshToken}
-                  silentRefreshToken={silentStatsRefreshToken}
-                />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('growth') && (
+              <div className={activeTab === 'growth' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiGrowthSection
+                    refreshToken={performanceRefreshToken}
+                    silentRefreshToken={silentStatsRefreshToken}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('buzz') && (
-            <div className={activeTab === 'buzz' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiBuzzTab
-                  refreshToken={performanceRefreshToken}
-                  silentRefreshToken={silentStatsRefreshToken}
-                  onPushToast={onPushToast}
-                />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('buzz') && (
+              <div className={activeTab === 'buzz' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiBuzzTab
+                    refreshToken={performanceRefreshToken}
+                    silentRefreshToken={silentStatsRefreshToken}
+                    onPushToast={onPushToast}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('insights') && (
-            <div className={activeTab === 'insights' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiInsightsTab
-                  refreshToken={performanceRefreshToken}
-                  silentRefreshToken={silentStatsRefreshToken}
-                />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('insights') && (
+              <div className={activeTab === 'insights' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiInsightsTab
+                    refreshToken={performanceRefreshToken}
+                    silentRefreshToken={silentStatsRefreshToken}
+                  />
+                </Suspense>
+              </div>
+            )}
 
-          {visitedTabs.has('articles') && (
-            <div className={activeTab === 'articles' ? 'block' : 'hidden'}>
-              <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiArticlesSection characters={characters} />
-              </Suspense>
-            </div>
-          )}
+            {visitedTabs.has('articles') && (
+              <div className={activeTab === 'articles' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiArticlesSection characters={characters} />
+                </Suspense>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
