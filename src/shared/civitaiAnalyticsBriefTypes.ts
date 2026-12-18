@@ -53,9 +53,19 @@ export interface CivitaiAnalyticsBriefLlmInfo {
   error: string | null;
 }
 
+export interface CivitaiAnalyticsBriefInFlightState {
+  generating: boolean;
+  customQuestion: string | null;
+  pendingFollowup: {
+    briefId: number;
+    question: string;
+  } | null;
+}
+
 export interface CivitaiAnalyticsBriefListResponse {
   llm: CivitaiAnalyticsBriefLlmInfo;
   items: CivitaiAnalyticsBriefRecord[];
+  inFlight?: CivitaiAnalyticsBriefInFlightState;
 }
 
 export interface CivitaiAnalyticsBriefGenerateRequest {

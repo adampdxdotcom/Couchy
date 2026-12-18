@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -7,15 +7,20 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { api } from '../../api/client.ts';
 import { CivitaiBriefFollowupChat } from './CivitaiBriefFollowupChat.tsx';
-import type {
-  CivitaiAnalyticsBriefFocus,
-  CivitaiAnalyticsBriefLlmInfo,
-  CivitaiAnalyticsBriefRecord,
-} from '../../shared/civitaiAnalyticsBriefTypes.ts';
+import {
+  askCivitaiBriefFollowup,
+  deleteCivitaiBrief,
+  generateCivitaiBrief,
+  loadCivitaiBriefs,
+  setBriefFocus,
+  setCustomQuestionDraft,
+  setFollowupDraft,
+  setSelectedBriefId,
+  useCivitaiBriefStore,
+} from './civitaiBriefRunStore.ts';
+import type { CivitaiAnalyticsBriefFocus } from '../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../shared/civitaiAnalyticsDigestTypes.ts';
-import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiInsightsAiBriefCardProps {
   windowDays: CivitaiDigestWindowDays;
@@ -51,88 +56,49 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
   modelIdFilter,
   modelNameFilter,
 }) => {
-  const [llm, setLlm] = useState<CivitaiAnalyticsBriefLlmInfo | null>(null);
-  const [briefs, setBriefs] = useState<CivitaiAnalyticsBriefRecord[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [focus, setFocus] = useState<CivitaiAnalyticsBriefFocus>('overall');
-  const [customQuestion, setCustomQuestion] = useState('');
-  const [followupInput, setFollowupInput] = useState('');
-  const [pendingFollowup, setPendingFollowup] = useState<{ briefId: number; question: string } | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [isAskingFollowup, setIsAskingFollowup] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadBriefs = useCallback(async () => {
-    try {
-      const res = await api.listCivitaiAnalyticsBriefs(15);
-      setLlm(res.llm);
-      setBriefs(res.items);
-      setSelectedId((prev) =>
-        prev && res.items.some((b) => b.id === prev) ? prev : (res.items[0]?.id ?? null)
-      );
-    } catch (err: unknown) {
-      setError(getErrorMessage(err, 'Failed to load AI performance briefs.'));
-    }
-  }, []);
+  const {
+    llm,
+    briefs,
+    selectedId,
+    focus,
+    customQuestion,
+    followupDraftByBriefId,
+    isGenerating,
+    pendingGenerateQuestion,
+    isAskingFollowup,
+    pendingFollowup,
+    serverInFlightActive,
+    error,
+  } = useCivitaiBriefStore();
 
   useEffect(() => {
-    void loadBriefs();
-  }, [loadBriefs]);
+    void loadCivitaiBriefs();
+  }, []);
+
+  // If the page was refreshed mid-LLM call, poll gently until the server finishes saving the reply
+  useEffect(() => {
+    if (!serverInFlightActive) return;
+    const timer = setInterval(() => {
+      void loadCivitaiBriefs();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [serverInFlightActive]);
 
   const activeBrief = briefs.find((b) => b.id === selectedId) ?? briefs[0] ?? null;
+  const followupInput = activeBrief ? (followupDraftByBriefId[activeBrief.id] ?? '') : '';
 
-  const handleGenerate = async () => {
-    setIsGenerating(true);
-    setError(null);
-    try {
-      const res = await api.generateCivitaiAnalyticsBrief({
-        days: windowDays,
-        modelId: modelIdFilter || null,
-        focus,
-        customQuestion: customQuestion.trim() || null,
-      });
-      setBriefs((prev) => [res.brief, ...prev]);
-      setSelectedId(res.brief.id);
-      setCustomQuestion('');
-    } catch (err: unknown) {
-      setError(getErrorMessage(err, 'Local LLM analysis failed.'));
-    } finally {
-      setIsGenerating(false);
-    }
+  const handleGenerate = () => {
+    void generateCivitaiBrief({ windowDays, modelIdFilter });
   };
 
-  const handleFollowup = async (e: React.FormEvent) => {
+  const handleFollowup = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = followupInput.trim();
-    if (!activeBrief || !trimmed || isAskingFollowup) return;
-    setIsAskingFollowup(true);
-    setPendingFollowup({ briefId: activeBrief.id, question: trimmed });
-    setFollowupInput('');
-    setError(null);
-    try {
-      const res = await api.askCivitaiAnalyticsBriefFollowup(activeBrief.id, trimmed);
-      setBriefs((prev) => prev.map((b) => (b.id === res.brief.id ? res.brief : b)));
-    } catch (err: unknown) {
-      setFollowupInput(trimmed);
-      setError(getErrorMessage(err, 'Follow-up question failed.'));
-    } finally {
-      setPendingFollowup(null);
-      setIsAskingFollowup(false);
-    }
+    if (!activeBrief) return;
+    void askCivitaiBriefFollowup(activeBrief.id, followupInput);
   };
 
-  const handleDelete = async (id: number) => {
-    setError(null);
-    try {
-      await api.deleteCivitaiAnalyticsBrief(id);
-      setBriefs((prev) => {
-        const next = prev.filter((b) => b.id !== id);
-        if (selectedId === id) setSelectedId(next[0]?.id ?? null);
-        return next;
-      });
-    } catch (err: unknown) {
-      setError(getErrorMessage(err, 'Failed to delete saved brief.'));
-    }
+  const handleDelete = (id: number) => {
+    void deleteCivitaiBrief(id);
   };
 
   return (
@@ -171,7 +137,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setFocus(opt.id)}
+                onClick={() => setBriefFocus(opt.id)}
                 className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                   focus === opt.id
                     ? 'bg-zinc-800 text-zinc-100'
@@ -185,7 +151,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
 
           <button
             type="button"
-            onClick={() => void handleGenerate()}
+            onClick={handleGenerate}
             disabled={isGenerating || llm?.online === false}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -204,10 +170,10 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
         <input
           type="text"
           value={customQuestion}
-          onChange={(e) => setCustomQuestion(e.target.value)}
+          onChange={(e) => setCustomQuestionDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !isGenerating && llm?.online !== false) {
-              void handleGenerate();
+              handleGenerate();
             }
           }}
           maxLength={400}
@@ -220,7 +186,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             <History className="w-3.5 h-3.5 text-zinc-500" />
             <select
               value={activeBrief?.id ?? ''}
-              onChange={(e) => setSelectedId(Number(e.target.value))}
+              onChange={(e) => setSelectedBriefId(Number(e.target.value))}
               aria-label="Saved performance briefs"
               className="rounded-md bg-zinc-900 border border-zinc-800 px-2 py-1 text-[11px] text-zinc-300 focus:outline-none focus:border-indigo-500 max-w-[240px]"
             >
@@ -234,7 +200,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             {activeBrief && (
               <button
                 type="button"
-                onClick={() => void handleDelete(activeBrief.id)}
+                onClick={() => handleDelete(activeBrief.id)}
                 title="Delete saved brief"
                 aria-label="Delete saved brief"
                 className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 transition-colors cursor-pointer"
@@ -245,6 +211,17 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
           </div>
         )}
       </div>
+
+      {isGenerating && (
+        <div className="mx-4 mt-3 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200 flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-400" />
+          <span className="truncate">
+            {pendingGenerateQuestion
+              ? `Analyzing with Local LLM: “${pendingGenerateQuestion}”`
+              : 'Analyzing telemetry digest with Local LLM…'}
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="mx-4 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
@@ -367,7 +344,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             inputValue={followupInput}
             isAsking={isAskingFollowup}
             llmOffline={llm?.online === false}
-            onChangeInput={setFollowupInput}
+            onChangeInput={(val) => setFollowupDraft(activeBrief.id, val)}
             onSubmit={handleFollowup}
           />
         </div>

@@ -247,4 +247,86 @@ describe('Civitai Local LLM analytics briefs (Phase 2B)', () => {
     assert.ok(Array.isArray(overallPayload.topPosts));
     assert.ok(overallPayload.postToDownloadLift);
   });
+
+  it('exposes inFlight state while a brief or follow-up is running and clears it on completion', async () => {
+    const onlineStatus = async () => ({
+      online: true,
+      selectedModel: 'qwen3-14b-instruct',
+      baseUrl: 'http://127.0.0.1:1234',
+      error: null,
+    });
+
+    let resolveGen!: (v: { modelUsed: string; content: string }) => void;
+    const genPromise = briefSvc.generateCivitaiAnalyticsBrief({
+      windowDays: 30,
+      customQuestion: 'What moved followers this month?',
+      deps: {
+        statusFn: onlineStatus,
+        chatCompletionFn: () =>
+          new Promise((resolve) => {
+            resolveGen = resolve;
+          }),
+      },
+    });
+
+    // Wait one tick for statusFn to resolve and chatCompletionFn to start
+    await new Promise((r) => setTimeout(r, 10));
+    const duringGen = await briefSvc.listCivitaiAnalyticsBriefs({
+      limit: 5,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(duringGen.inFlight?.generating, true);
+    assert.equal(duringGen.inFlight?.customQuestion, 'What moved followers this month?');
+
+    resolveGen({
+      modelUsed: 'qwen3-14b-instruct',
+      content: JSON.stringify({
+        headline: 'Follower momentum',
+        summary: 'Steady growth.',
+        findings: [],
+        recommendations: [],
+        caveats: [],
+      }),
+    });
+    const created = await genPromise;
+
+    let resolveFollowup!: (v: { modelUsed: string; content: string }) => void;
+    const followupPromise = briefSvc.askCivitaiAnalyticsBriefFollowup({
+      briefId: created.id,
+      question: 'Which model gained the most downloads?',
+      deps: {
+        statusFn: onlineStatus,
+        chatCompletionFn: () =>
+          new Promise((resolve) => {
+            resolveFollowup = resolve;
+          }),
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    const duringFollowup = await briefSvc.listCivitaiAnalyticsBriefs({
+      limit: 5,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(duringFollowup.inFlight?.generating, false);
+    assert.deepEqual(duringFollowup.inFlight?.pendingFollowup, {
+      briefId: created.id,
+      question: 'Which model gained the most downloads?',
+    });
+
+    resolveFollowup({
+      modelUsed: 'qwen3-14b-instruct',
+      content: 'Model A led downloads.',
+    });
+    await followupPromise;
+
+    const afterDone = await briefSvc.listCivitaiAnalyticsBriefs({
+      limit: 5,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(afterDone.inFlight?.generating, false);
+    assert.equal(afterDone.inFlight?.pendingFollowup, null);
+    assert.equal(afterDone.items[0].followups.length, 1);
+    assert.equal(afterDone.items[0].followups[0].answer, 'Model A led downloads.');
+  });
 });

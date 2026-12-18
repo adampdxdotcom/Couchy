@@ -9,6 +9,7 @@ import type {
   CivitaiAnalyticsBriefContent,
   CivitaiAnalyticsBriefFocus,
   CivitaiAnalyticsBriefFollowup,
+  CivitaiAnalyticsBriefInFlightState,
   CivitaiAnalyticsBriefListResponse,
   CivitaiAnalyticsBriefLlmInfo,
   CivitaiAnalyticsBriefRecord,
@@ -34,6 +35,23 @@ const VALID_FOCUSES = new Set<CivitaiAnalyticsBriefFocus>([
 const BRIEF_TIMEOUT_MS = 120_000;
 const FOLLOWUP_TIMEOUT_MS = 90_000;
 const MAX_FOLLOWUPS_PER_BRIEF = 10;
+
+// In-memory tracker for active Local LLM brief/follow-up runs (survives page reloads & tab switches)
+let activeBriefGeneration: { token: string; customQuestion: string | null } | null = null;
+const activeBriefFollowups = new Map<number, { token: string; question: string }>();
+
+function getBriefInFlightState(): CivitaiAnalyticsBriefInFlightState {
+  const firstFollowup = activeBriefFollowups.entries().next().value as
+    | [number, { token: string; question: string }]
+    | undefined;
+  return {
+    generating: activeBriefGeneration !== null,
+    customQuestion: activeBriefGeneration?.customQuestion ?? null,
+    pendingFollowup: firstFollowup
+      ? { briefId: firstFollowup[0], question: firstFollowup[1].question }
+      : null,
+  };
+}
 
 export class CivitaiAnalyticsBriefError extends Error {
   status: number;
@@ -118,6 +136,7 @@ export async function listCivitaiAnalyticsBriefs(
   return {
     llm,
     items: rows.map(mapBriefRow),
+    inFlight: getBriefInFlightState(),
   };
 }
 
@@ -160,14 +179,23 @@ export async function generateCivitaiAnalyticsBrief(params?: {
   const chatFn = params?.deps?.chatCompletionFn ?? postChatCompletion;
 
   const startedAt = Date.now();
-  const completion = await chatFn({
-    baseUrl: llmInfo.baseUrl,
-    model,
-    messages,
-    temperature: 0.25,
-    maxTokens: 1600,
-    timeoutMs: BRIEF_TIMEOUT_MS,
-  });
+  const runToken = crypto.randomUUID();
+  activeBriefGeneration = { token: runToken, customQuestion };
+  let completion: Awaited<ReturnType<typeof postChatCompletion>>;
+  try {
+    completion = await chatFn({
+      baseUrl: llmInfo.baseUrl,
+      model,
+      messages,
+      temperature: 0.25,
+      maxTokens: 1600,
+      timeoutMs: BRIEF_TIMEOUT_MS,
+    });
+  } finally {
+    if (activeBriefGeneration?.token === runToken) {
+      activeBriefGeneration = null;
+    }
+  }
   const durationMs = Math.max(1, Date.now() - startedAt);
 
   if (!completion.content.trim()) {
@@ -264,14 +292,23 @@ export async function askCivitaiAnalyticsBriefFollowup(params: {
   });
 
   const chatFn = params.deps?.chatCompletionFn ?? postChatCompletion;
-  const completion = await chatFn({
-    baseUrl: llmInfo.baseUrl,
-    model,
-    messages,
-    temperature: 0.25,
-    maxTokens: 900,
-    timeoutMs: FOLLOWUP_TIMEOUT_MS,
-  });
+  const followupToken = crypto.randomUUID();
+  activeBriefFollowups.set(briefId, { token: followupToken, question });
+  let completion: Awaited<ReturnType<typeof postChatCompletion>>;
+  try {
+    completion = await chatFn({
+      baseUrl: llmInfo.baseUrl,
+      model,
+      messages,
+      temperature: 0.25,
+      maxTokens: 900,
+      timeoutMs: FOLLOWUP_TIMEOUT_MS,
+    });
+  } finally {
+    if (activeBriefFollowups.get(briefId)?.token === followupToken) {
+      activeBriefFollowups.delete(briefId);
+    }
+  }
 
   const answer = completion.content.trim();
   if (!answer) {
