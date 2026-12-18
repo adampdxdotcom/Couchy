@@ -38,6 +38,12 @@ export const imagesApi = {
       body: JSON.stringify({ name, description }),
     }),
 
+  renameCollection: (id: number, name: string) =>
+    requestJson<{ id: number; name: string }>(`/api/organization/collections/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+
   deleteCollection: (id: number) =>
     requestJson<{ ok: boolean }>(`/api/organization/collections/${id}`, { method: 'DELETE' }),
 

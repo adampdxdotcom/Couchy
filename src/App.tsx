@@ -240,6 +240,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
             loras={workspace.visibleLoras}
             checkpoints={workspace.checkpoints}
             collections={workspace.collections}
+            onCollectionsChanged={refreshAll}
             tags={workspace.tags}
             savedSearches={workspace.savedSearches}
             onSaveSearch={async (name) => {
@@ -352,6 +353,9 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
             }}
             onFilterByCharacter={(charId) => {
               navigateToGalleryFilter({ characterIds: [charId] });
+            }}
+            onFilterByCollection={(collectionId) => {
+              navigateToGalleryFilter({ collectionId });
             }}
             visualTaggerEnabled={Boolean(workspace.healthData?.visualTagger?.enabled)}
             civitaiActivityNotificationsEnabled={

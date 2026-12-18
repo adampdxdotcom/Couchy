@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Folder,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ interface GalleryFilterBarProps {
   onSaveSearch: (name: string) => void;
   onDeleteSavedSearch: (id: number) => void;
   onExportFilteredZip: () => void;
+  onCollectionsChanged?: () => Promise<void> | void;
   isHiddenOnMobile?: boolean;
 }
 
@@ -76,9 +78,17 @@ export const GalleryFilterBar: React.FC<GalleryFilterBarProps> = ({
   onSaveSearch,
   onDeleteSavedSearch,
   onExportFilteredZip,
+  onCollectionsChanged,
   isHiddenOnMobile = false,
 }) => {
   const [showFilters, setShowFilters] = useState(false);
+  const activeCollection = useMemo(
+    () =>
+      filters.collectionId
+        ? collections.find((c) => c.id === filters.collectionId) ?? null
+        : null,
+    [filters.collectionId, collections]
+  );
 
   // Count active non-default filters for the accordion badge
   const activeFiltersCount = useMemo(() => {
@@ -132,8 +142,24 @@ export const GalleryFilterBar: React.FC<GalleryFilterBarProps> = ({
           {totalMatching} {totalMatching === 1 ? 'image' : 'images'}
         </span>
 
-        {/* Action Controls: Filter Accordion Toggle, Reset, Export, Pagination & Infinite Scroll */}
+        {/* Action Controls: Active Collection Chip, Filter Accordion Toggle, Reset, Export, Pagination & Infinite Scroll */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+          {activeCollection && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-indigo-500/60 bg-indigo-950/50 text-indigo-200 whitespace-nowrap">
+              <Folder className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span className="max-w-[140px] truncate">{activeCollection.name}</span>
+              <button
+                type="button"
+                onClick={() => onChange({ ...filters, collectionId: null })}
+                aria-label={`Exit "${activeCollection.name}" collection`}
+                title={`Exit "${activeCollection.name}" collection`}
+                className="text-indigo-300/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => setShowFilters((prev) => !prev)}
@@ -280,6 +306,7 @@ export const GalleryFilterBar: React.FC<GalleryFilterBarProps> = ({
               checkpoints={checkpoints}
               collections={collections}
               tags={tags}
+              onCollectionsChanged={onCollectionsChanged}
             />
 
             <GallerySavedSearchesRow

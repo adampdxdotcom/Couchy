@@ -89,24 +89,39 @@ export function queryGalleryImagesPage(filters: GalleryQueryPageParams): Gallery
   const rejectedMode = filters.rejectedMode || 'exclude';
   const archivedMode = filters.archivedMode || 'exclude';
 
-  const collapsedKey = `${rejectedMode}|${archivedMode}|${hasTextSearch ? 'vt1' : 'vt0'}`;
-  const baseCollapsedPool = getOrBuildCollapsedGalleryPool(collapsedKey, () => {
+  let items: ImageRecord[];
+  if (filters.collectionId) {
+    // Collections curate individual photos, so keep members uncollapsed even if they belong to a stack
     const hydratedPool = getOrBuildHydratedGalleryPool(hasTextSearch, () =>
       hydrateImageRecords(loadRawActiveGalleryRows(), { includeVisualTags: hasTextSearch })
     );
+    items = hydratedPool.filter((i) => {
+      if (rejectedMode === 'exclude' && i.isRejected) return false;
+      if (rejectedMode === 'only' && !i.isRejected) return false;
+      if (archivedMode === 'exclude' && i.isArchived) return false;
+      if (archivedMode === 'only' && !i.isArchived) return false;
+      return true;
+    });
+  } else {
+    const collapsedKey = `${rejectedMode}|${archivedMode}|${hasTextSearch ? 'vt1' : 'vt0'}`;
+    const baseCollapsedPool = getOrBuildCollapsedGalleryPool(collapsedKey, () => {
+      const hydratedPool = getOrBuildHydratedGalleryPool(hasTextSearch, () =>
+        hydrateImageRecords(loadRawActiveGalleryRows(), { includeVisualTags: hasTextSearch })
+      );
 
-    let filtered = hydratedPool;
-    if (rejectedMode === 'exclude') filtered = filtered.filter((i) => !i.isRejected);
-    else if (rejectedMode === 'only') filtered = filtered.filter((i) => i.isRejected);
+      let filtered = hydratedPool;
+      if (rejectedMode === 'exclude') filtered = filtered.filter((i) => !i.isRejected);
+      else if (rejectedMode === 'only') filtered = filtered.filter((i) => i.isRejected);
 
-    if (archivedMode === 'exclude') filtered = filtered.filter((i) => !i.isArchived);
-    else if (archivedMode === 'only') filtered = filtered.filter((i) => i.isArchived);
+      if (archivedMode === 'exclude') filtered = filtered.filter((i) => !i.isArchived);
+      else if (archivedMode === 'only') filtered = filtered.filter((i) => i.isArchived);
 
-    return collapseSeriesInGalleryPool(filtered);
-  });
+      return collapseSeriesInGalleryPool(filtered);
+    });
 
-  // Shallow-copy so downstream filtering/sorting never mutates the cached pool
-  let items = baseCollapsedPool.slice();
+    // Shallow-copy so downstream filtering/sorting never mutates the cached pool
+    items = baseCollapsedPool.slice();
+  }
 
   if (filters.favoritesOnly) {
     items = items.filter((i) => i.isFavorite);

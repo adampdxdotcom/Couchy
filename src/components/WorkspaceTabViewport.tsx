@@ -178,6 +178,7 @@ export const WorkspaceTabViewport: React.FC<WorkspaceTabViewportProps> = ({
         }}
         characters={activeCharacters}
         collections={workspace.collections}
+        onCollectionsChanged={onRefreshAll}
         mountedOutputDir={workspace.healthData?.config?.comfyuiOutputDir || '/data/output'}
         onTriggerScan={imageActions.handleTriggerScan}
         onOpenSystemSettings={() => onOpenSystemSubTab('comfyui')}

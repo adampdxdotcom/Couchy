@@ -70,6 +70,7 @@ interface ImageInspectorDrawerProps {
   collections: { id: number; name: string }[];
   onFilterByLora: (loraFilename: string) => void;
   onFilterByCharacter: (characterId: number) => void;
+  onFilterByCollection?: (collectionId: number) => void;
   visualTaggerEnabled?: boolean;
   civitaiActivityNotificationsEnabled?: boolean;
   onFilterByVisualKeyword?: (keyword: string) => void;
@@ -107,6 +108,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
   collections,
   onFilterByLora,
   onFilterByCharacter,
+  onFilterByCollection,
   visualTaggerEnabled = false,
   civitaiActivityNotificationsEnabled = true,
   onFilterByVisualKeyword,
@@ -456,6 +458,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                 onChangeNotes={setNotes}
                 onSaveNotes={handleSaveNotes}
                 onFilterByVisualKeyword={onFilterByVisualKeyword}
+                onFilterByCollection={onFilterByCollection}
                 onClose={onClose}
                 onRefreshDetail={(id) => refreshActiveDetail(id)}
                 onUpdated={onUpdated}

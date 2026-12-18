@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Folder, FolderPlus, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client.ts';
+import { getErrorMessage } from '../../shared/errorUtils.ts';
 import type { ImageRecord, VisualTagItem } from '../../shared/types.ts';
 import type { InspectorDetailData } from './useInspectorState.ts';
+
+const CREATE_NEW_COLLECTION_VALUE = '__create_new__';
 
 interface InspectorTagsAndNotesSectionProps {
   activeImage: ImageRecord;
@@ -14,6 +17,7 @@ interface InspectorTagsAndNotesSectionProps {
   onChangeNotes: (value: string) => void;
   onSaveNotes: () => void;
   onFilterByVisualKeyword?: (keyword: string) => void;
+  onFilterByCollection?: (collectionId: number) => void;
   onClose: () => void;
   onRefreshDetail: (imageId: number) => void;
   onUpdated: () => void;
@@ -35,14 +39,44 @@ export const InspectorTagsAndNotesSection: React.FC<
   onChangeNotes,
   onSaveNotes,
   onFilterByVisualKeyword,
+  onFilterByCollection,
   onClose,
   onRefreshDetail,
   onUpdated,
 }) => {
   const [newTag, setNewTag] = useState('');
   const [selectedColId, setSelectedColId] = useState('');
+  const [isCreatingCollection, setIsCreatingCollection] = useState(false);
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [collectionError, setCollectionError] = useState<string | null>(null);
+  const [isSavingCollection, setIsSavingCollection] = useState(false);
   const [isRescanningVisualTags, setIsRescanningVisualTags] = useState(false);
   const [showRawWorkflow, setShowRawWorkflow] = useState(false);
+
+  const assignedCollectionIds = new Set(activeImage.collections.map((c) => c.id));
+  const availableCollections = collections.filter((c) => !assignedCollectionIds.has(c.id));
+
+  const handleCreateAndAssignCollection = async () => {
+    const trimmed = newCollectionName.trim();
+    if (!trimmed || isSavingCollection) return;
+    setIsSavingCollection(true);
+    setCollectionError(null);
+    try {
+      const created = await api.createCollection(trimmed);
+      await api.bulkUpdateImages({
+        imageIds: [activeImage.id],
+        addCollectionId: created.id,
+      });
+      setNewCollectionName('');
+      setIsCreatingCollection(false);
+      onRefreshDetail(activeImage.id);
+      onUpdated();
+    } catch (err: unknown) {
+      setCollectionError(getErrorMessage(err, 'Failed to create collection.'));
+    } finally {
+      setIsSavingCollection(false);
+    }
+  };
 
   return (
     <div className="space-y-3 pt-2 border-t border-zinc-800">
@@ -173,13 +207,26 @@ export const InspectorTagsAndNotesSection: React.FC<
         <span className="font-display font-semibold text-zinc-200 uppercase tracking-wider block">
           Collections
         </span>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {activeImage.collections.map((c) => (
             <span
               key={c.id}
-              className="inline-flex items-center gap-1 text-zinc-300 bg-zinc-950 border border-zinc-800 px-2 py-0.5 rounded"
+              className="inline-flex items-center gap-1 text-indigo-200 bg-indigo-950/40 border border-indigo-500/40 px-2 py-0.5 rounded"
             >
-              <span>{c.name}</span>
+              <Folder className="w-3 h-3 text-indigo-400 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (onFilterByCollection) {
+                    onFilterByCollection(c.id);
+                    onClose();
+                  }
+                }}
+                className="hover:text-white cursor-pointer"
+                title={`View "${c.name}" collection in Gallery`}
+              >
+                {c.name}
+              </button>
               <button
                 type="button"
                 onClick={async () => {
@@ -190,18 +237,68 @@ export const InspectorTagsAndNotesSection: React.FC<
                   onRefreshDetail(activeImage.id);
                   onUpdated();
                 }}
-                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                className="text-zinc-400 hover:text-rose-400 cursor-pointer ml-0.5"
+                title={`Remove from "${c.name}"`}
               >
                 ×
               </button>
             </span>
           ))}
-          {collections.length > 0 && (
+
+          {isCreatingCollection ? (
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="text"
+                value={newCollectionName}
+                onChange={(e) => setNewCollectionName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCreateAndAssignCollection();
+                  } else if (e.key === 'Escape') {
+                    setIsCreatingCollection(false);
+                    setNewCollectionName('');
+                    setCollectionError(null);
+                  }
+                }}
+                placeholder="Collection name..."
+                maxLength={80}
+                autoFocus
+                className="px-2 py-0.5 bg-zinc-950 border border-indigo-500 rounded text-zinc-100 w-36"
+              />
+              <button
+                type="button"
+                disabled={!newCollectionName.trim() || isSavingCollection}
+                onClick={() => void handleCreateAndAssignCollection()}
+                className="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded cursor-pointer"
+              >
+                Add
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCreatingCollection(false);
+                  setNewCollectionName('');
+                  setCollectionError(null);
+                }}
+                className="px-1.5 py-0.5 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : availableCollections.length > 0 ? (
             <select
               value={selectedColId}
               onChange={async (e) => {
                 const cid = e.target.value;
                 if (!cid) return;
+                if (cid === CREATE_NEW_COLLECTION_VALUE) {
+                  setSelectedColId('');
+                  setIsCreatingCollection(true);
+                  setCollectionError(null);
+                  return;
+                }
+                setCollectionError(null);
                 await api.bulkUpdateImages({
                   imageIds: [activeImage.id],
                   addCollectionId: Number(cid),
@@ -210,17 +307,31 @@ export const InspectorTagsAndNotesSection: React.FC<
                 onRefreshDetail(activeImage.id);
                 onUpdated();
               }}
-              className="px-2 py-1 bg-zinc-950 border border-zinc-800 rounded text-zinc-200"
+              className="px-2 py-1 bg-zinc-950 border border-zinc-800 rounded text-zinc-200 cursor-pointer"
             >
               <option value="">+ Add to collection...</option>
-              {collections.map((col) => (
+              {availableCollections.map((col) => (
                 <option key={col.id} value={col.id}>
                   {col.name}
                 </option>
               ))}
+              <option value={CREATE_NEW_COLLECTION_VALUE}>+ New collection...</option>
             </select>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setIsCreatingCollection(true);
+                setCollectionError(null);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 bg-zinc-950 border border-zinc-800 hover:border-indigo-500/60 rounded text-zinc-300 hover:text-indigo-200 cursor-pointer"
+            >
+              <FolderPlus className="w-3 h-3 text-indigo-400" />
+              <span>New collection</span>
+            </button>
           )}
         </div>
+        {collectionError && <p className="text-[11px] text-rose-400">{collectionError}</p>}
       </div>
 
       <div className="space-y-1.5">

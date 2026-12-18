@@ -421,10 +421,45 @@ systemRouter.post('/organization/collections', (req, res) => {
 });
 
 /**
+ * PATCH /api/organization/collections/:id
+ * Renames an existing collection.
+ */
+systemRouter.patch('/organization/collections/:id', (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid collection ID' });
+      return;
+    }
+    const { name } = (req.body || {}) as { name?: unknown };
+    const trimmed = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+    if (!trimmed) {
+      res.status(400).json({ error: 'Collection name is required' });
+      return;
+    }
+    const info = db
+      .prepare('UPDATE collections SET name = ? WHERE id = ?')
+      .run(trimmed, id);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Collection not found' });
+      return;
+    }
+    res.json({ id, name: trimmed });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to rename collection') });
+  }
+});
+
+/**
  * DELETE /api/organization/collections/:id
  */
 systemRouter.delete('/organization/collections/:id', (req, res) => {
-  db.prepare('DELETE FROM collections WHERE id = ?').run(Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid collection ID' });
+    return;
+  }
+  db.prepare('DELETE FROM collections WHERE id = ?').run(id);
   res.json({ ok: true });
 });
 

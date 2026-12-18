@@ -58,6 +58,7 @@ interface GalleryGridViewProps {
   onExportSelectedZip: () => void;
   characters: CharacterProfile[];
   collections: { id: number; name: string }[];
+  onCollectionsChanged?: () => Promise<void> | void;
   mountedOutputDir: string;
   onTriggerScan: () => void;
   onOpenSystemSettings: () => void;
@@ -117,6 +118,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   onExportSelectedZip,
   characters,
   collections,
+  onCollectionsChanged,
   mountedOutputDir,
   onTriggerScan,
   onOpenSystemSettings,
@@ -194,12 +196,19 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     );
   }
 
+  const activeCollection =
+    filters?.collectionId != null
+      ? collections.find((c) => c.id === filters.collectionId) ?? null
+      : null;
+
   return (
     <div className="px-6 py-5 space-y-6">
       <GalleryBulkActionsBar
         selectedCount={selectedIds.size}
         characters={characters}
         collections={collections}
+        activeCollection={activeCollection}
+        onCollectionsChanged={onCollectionsChanged}
         onBulkAction={onBulkAction}
         onExportSelectedZip={onExportSelectedZip}
         onClearSelection={onClearSelection}

@@ -4,6 +4,7 @@ import type {
   GalleryFilterState,
   LoraExplorerItem,
 } from '../../shared/types.ts';
+import { CollectionManagePopover } from './CollectionManagePopover.tsx';
 
 interface GalleryEntityFiltersGridProps {
   filters: GalleryFilterState;
@@ -13,6 +14,7 @@ interface GalleryEntityFiltersGridProps {
   checkpoints: string[];
   collections: { id: number; name: string; imageCount: number }[];
   tags: { id: number; name: string; color: string; imageCount: number }[];
+  onCollectionsChanged?: () => Promise<void> | void;
 }
 
 /**
@@ -27,6 +29,7 @@ export const GalleryEntityFiltersGrid: React.FC<GalleryEntityFiltersGridProps> =
   checkpoints,
   collections,
   tags,
+  onCollectionsChanged,
 }) => {
   const toggleLora = (loraFilename: string) => {
     const exists = filters.loras.includes(loraFilename);
@@ -214,7 +217,17 @@ export const GalleryEntityFiltersGrid: React.FC<GalleryEntityFiltersGridProps> =
             </select>
           </div>
           <div>
-            <label className="block text-[11px] text-zinc-400 mb-0.5">Collection</label>
+            <div className="flex items-center justify-between gap-1 mb-0.5">
+              <label className="block text-[11px] text-zinc-400">Collection</label>
+              {onCollectionsChanged && (
+                <CollectionManagePopover
+                  collections={collections}
+                  activeCollectionId={filters.collectionId ?? null}
+                  onSelectCollection={(collectionId) => onChange({ ...filters, collectionId })}
+                  onCollectionsChanged={onCollectionsChanged}
+                />
+              )}
+            </div>
             <select
               value={filters.collectionId ?? ''}
               onChange={(e) =>
@@ -223,7 +236,7 @@ export const GalleryEntityFiltersGrid: React.FC<GalleryEntityFiltersGridProps> =
                   collectionId: e.target.value ? Number(e.target.value) : null,
                 })
               }
-              className="w-full px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded text-zinc-200"
+              className="w-full px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded text-zinc-200 cursor-pointer"
             >
               <option value="">All Collections</option>
               {collections.map((col) => (
