@@ -73,4 +73,5 @@ export interface CivitaiAnalyticsBriefGenerateRequest {
   modelId?: string | null;
   focus?: CivitaiAnalyticsBriefFocus;
   customQuestion?: string | null;
+  timeZone?: string | null;
 }

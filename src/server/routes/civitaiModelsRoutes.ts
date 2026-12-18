@@ -184,6 +184,7 @@ civitaiModelsRouter.post('/analytics/brief', async (req, res) => {
       modelIdFilter: typeof body.modelId === 'string' ? body.modelId : null,
       focus: typeof body.focus === 'string' ? body.focus : 'overall',
       customQuestion: typeof body.customQuestion === 'string' ? body.customQuestion : null,
+      timeZone: typeof body.timeZone === 'string' ? body.timeZone : null,
     });
     res.status(201).json({ brief });
   } catch (err) {
@@ -202,7 +203,8 @@ civitaiModelsRouter.post('/analytics/briefs/:briefId/followup', async (req, res)
   try {
     const briefId = Number(req.params.briefId);
     const question = typeof req.body?.question === 'string' ? req.body.question : '';
-    const brief = await askCivitaiAnalyticsBriefFollowup({ briefId, question });
+    const timeZone = typeof req.body?.timeZone === 'string' ? req.body.timeZone : null;
+    const brief = await askCivitaiAnalyticsBriefFollowup({ briefId, question, timeZone });
     res.json({ brief });
   } catch (err) {
     const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;

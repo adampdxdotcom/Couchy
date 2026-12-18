@@ -7,6 +7,7 @@ import type {
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiAnalyticsDigestResponse } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 import { selectStrategySignalsForFocus } from './civitaiAnalyticsStrategySignals.ts';
+import { buildTimeContextAnchor } from './civitaiAnalyticsTimeContext.ts';
 
 const FOCUS_INSTRUCTIONS: Record<CivitaiAnalyticsBriefFocus, string> = {
   overall:
@@ -83,6 +84,7 @@ export function buildCompactDigestForLlm(
   }));
 
   const basePayload: Record<string, unknown> = {
+    generatedAt: digest.generatedAt,
     windowDays: digest.windowDays,
     modelIdFilter: digest.modelIdFilter,
     dataCoverage: digest.dataCoverage,
@@ -119,6 +121,7 @@ export function buildCompactDigestForLlm(
       domain: p.domain,
       imageCount: p.imageCount,
       isModelShowcase: p.isModelShowcase,
+      postCreatedAt: p.postCreatedAt,
       reactionCount: p.reactionCount,
       reactionsPerImage: p.reactionsPerImage,
       tags: p.topVisualTags.slice(0, 5),
@@ -153,9 +156,17 @@ export function buildBriefPromptMessages(params: {
   digest: CivitaiAnalyticsDigestResponse;
   focus: CivitaiAnalyticsBriefFocus;
   customQuestion: string | null;
+  nowIso?: string;
+  timeZone?: string | null;
 }): Array<{ role: string; content: string }> {
+  const timeCtx = buildTimeContextAnchor(
+    params.nowIso ?? params.digest.generatedAt ?? new Date().toISOString(),
+    params.timeZone
+  );
+
   const systemPrompt = [
     'You are an analytical Civitai creator performance strategist reviewing a deterministic local telemetry JSON digest.',
+    timeCtx.anchorLine,
     'STRICT GROUNDING & STYLE RULES:',
     '1. Cite ONLY exact numbers, model names, tags, and dates present in the provided JSON digest. Never invent metrics.',
     '2. If a metric is null or image views are inactive, do NOT fabricate it or treat null as zero; mention missing data briefly in caveats if relevant.',
@@ -197,18 +208,39 @@ export function buildBriefPromptMessages(params: {
 }
 
 /**
- * Builds messages for a follow-up question scoped to a saved brief and its frozen digest.
+ * Builds messages for a follow-up question scoped to a saved brief, current date/time context,
+ * and optional read-only SQLite lookup tools.
  */
 export function buildFollowupPromptMessages(params: {
   compactDigestJson: string;
   brief: CivitaiAnalyticsBriefContent;
+  briefCreatedAt?: string;
   priorFollowups: CivitaiAnalyticsBriefFollowup[];
   question: string;
+  nowIso?: string;
+  timeZone?: string | null;
+  toolsEnabled?: boolean;
 }): Array<{ role: string; content: string }> {
+  const timeCtx = buildTimeContextAnchor(params.nowIso ?? new Date().toISOString(), params.timeZone);
+  const toolLines = params.toolsEnabled
+    ? [
+        'DATABASE LOOKUP TOOLS (IMPORTANT):',
+        '- The Analytics Digest JSON below only includes summary highlights (top 8 and bottom 5 posts).',
+        '- Whenever the user asks about a specific post, character, date ("today", "this morning", "yesterday", "last week"), or model not completely shown in the digest, CALL the read-only lookup tools (`search_posts`, `get_post_details`, `get_model_history`, `get_portfolio_period`) BEFORE answering.',
+        `- Use local YYYY-MM-DD dates anchored to today (${timeCtx.localDateYmd}) when calling date-filtered tools.`,
+        '- If a tool returns no matching post or no stats synced yet, tell the user clearly what was searched — NEVER guess, fabricate, or substitute an unrelated post.',
+      ]
+    : [
+        'If the digest does not contain the specific post, character, or date the user asked about, say so clearly — NEVER guess or substitute an unrelated post.',
+      ];
+
   const systemPrompt = [
-    'You are an analytical Civitai creator performance strategist answering a follow-up question about the telemetry digest below.',
-    'Cite ONLY exact numbers, models, tags, and posts present in the JSON digest. If the digest does not contain enough data to answer, say so clearly and explain what data is needed.',
+    'You are an analytical Civitai creator performance strategist answering a follow-up question using the telemetry digest below and any read-only database tool results.',
+    timeCtx.anchorLine,
+    params.briefCreatedAt ? `Saved brief snapshot generated at: ${params.briefCreatedAt}` : '',
+    'Cite ONLY exact numbers, models, tags, dates, and posts present in the digest or returned by tool calls.',
     'Write in plain creator-facing English — never paste raw camelCase JSON field names into your reply.',
+    ...toolLines,
     ...CIVITAI_DOMAIN_RULES,
     'Respond in concise plain text (no HTML, 1-3 short paragraphs or simple dash bullets).',
     '',
@@ -217,7 +249,9 @@ export function buildFollowupPromptMessages(params: {
     '',
     `Original Brief Headline: ${params.brief.headline}`,
     `Original Brief Summary: ${params.brief.summary}`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const messages: Array<{ role: string; content: string }> = [
     { role: 'system', content: systemPrompt },

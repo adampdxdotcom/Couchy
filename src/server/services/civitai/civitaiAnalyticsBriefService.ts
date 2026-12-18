@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import { db } from '../../db.ts';
+import { logger } from '../../logger.ts';
 import {
   checkLmStudioStatus,
   getLmStudioSettings,
   postChatCompletion,
+  postChatCompletionWithTools,
+  type LlmChatMessage,
 } from '../llm/llmClientService.ts';
 import type {
   CivitaiAnalyticsBriefContent,
@@ -25,6 +28,10 @@ import {
   buildFollowupPromptMessages,
   parseBriefLlmOutput,
 } from './civitaiAnalyticsBriefPrompt.ts';
+import {
+  executeInsightsLlmTool,
+  INSIGHTS_LLM_TOOL_DEFINITIONS,
+} from './civitaiAnalyticsLlmTools.ts';
 
 const VALID_FOCUSES = new Set<CivitaiAnalyticsBriefFocus>([
   'overall',
@@ -35,6 +42,8 @@ const VALID_FOCUSES = new Set<CivitaiAnalyticsBriefFocus>([
 const BRIEF_TIMEOUT_MS = 120_000;
 const FOLLOWUP_TIMEOUT_MS = 90_000;
 const MAX_FOLLOWUPS_PER_BRIEF = 10;
+const MAX_TOOL_ROUNDS = 3;
+const MAX_TOOL_CALLS_PER_ROUND = 4;
 
 // In-memory tracker for active Local LLM brief/follow-up runs (survives page reloads & tab switches)
 let activeBriefGeneration: { token: string; customQuestion: string | null } | null = null;
@@ -65,6 +74,7 @@ export class CivitaiAnalyticsBriefError extends Error {
 export interface BriefServiceDeps {
   statusFn?: () => Promise<CivitaiAnalyticsBriefLlmInfo>;
   chatCompletionFn?: typeof postChatCompletion;
+  chatWithToolsFn?: typeof postChatCompletionWithTools;
   nowIso?: string;
 }
 
@@ -115,6 +125,106 @@ function mapBriefRow(row: any): CivitaiAnalyticsBriefRecord {
 }
 
 /**
+ * Runs a bounded OpenAI tool-calling loop against the Local LLM for follow-up questions.
+ * Gracefully falls back to a plain completion if the loaded model/server rejects `tools` (HTTP 400/422).
+ */
+async function runFollowupWithTools(params: {
+  baseUrl: string;
+  model: string;
+  initialMessages: LlmChatMessage[];
+  fallbackMessages: LlmChatMessage[];
+  nowIso: string;
+  timeZone?: string | null;
+  chatWithToolsFn: typeof postChatCompletionWithTools;
+}): Promise<{ content: string; modelUsed: string }> {
+  const deadlineMs = Date.now() + FOLLOWUP_TIMEOUT_MS;
+  const remainingTimeout = () => Math.max(5_000, deadlineMs - Date.now());
+  const messages: LlmChatMessage[] = [...params.initialMessages];
+
+  let lastModelUsed = params.model;
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+    let response: Awaited<ReturnType<typeof postChatCompletionWithTools>>;
+    try {
+      response = await params.chatWithToolsFn({
+        baseUrl: params.baseUrl,
+        model: params.model,
+        messages,
+        temperature: 0.25,
+        maxTokens: 900,
+        timeoutMs: remainingTimeout(),
+        tools: INSIGHTS_LLM_TOOL_DEFINITIONS,
+        toolChoice: 'auto',
+      });
+    } catch (err: any) {
+      // If the local model/template doesn't support OpenAI tools, retry cleanly without tools
+      if (round === 0 && (err?.httpStatus === 400 || err?.httpStatus === 422)) {
+        logger.warn(
+          'CivitaiAnalyticsBrief',
+          `Model "${params.model}" rejected tool calling (HTTP ${err.httpStatus}); retrying without tools`
+        );
+        const plain = await params.chatWithToolsFn({
+          baseUrl: params.baseUrl,
+          model: params.model,
+          messages: params.fallbackMessages,
+          temperature: 0.25,
+          maxTokens: 900,
+          timeoutMs: remainingTimeout(),
+        });
+        return { content: plain.content, modelUsed: plain.modelUsed };
+      }
+      throw err;
+    }
+
+    lastModelUsed = response.modelUsed || lastModelUsed;
+    if (!response.toolCalls || response.toolCalls.length === 0) {
+      return { content: response.content, modelUsed: lastModelUsed };
+    }
+
+    const callsToRun = response.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
+    messages.push({
+      role: 'assistant',
+      content: response.content || null,
+      tool_calls: callsToRun.map((tc) => ({
+        id: tc.id,
+        type: 'function',
+        function: { name: tc.name, arguments: tc.argumentsJson },
+      })),
+    });
+
+    for (const tc of callsToRun) {
+      const result = executeInsightsLlmTool(tc.name, tc.argumentsJson, {
+        nowIso: params.nowIso,
+        timeZone: params.timeZone,
+      });
+      messages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        name: tc.name,
+        content: JSON.stringify(result),
+      });
+    }
+  }
+
+  // Final synthesis turn without tools if the model spent all rounds calling tools
+  const finalTurn = await params.chatWithToolsFn({
+    baseUrl: params.baseUrl,
+    model: params.model,
+    messages: [
+      ...messages,
+      {
+        role: 'user',
+        content: 'Please provide your concise final answer now based on the database results gathered above.',
+      },
+    ],
+    temperature: 0.25,
+    maxTokens: 900,
+    timeoutMs: remainingTimeout(),
+  });
+  return { content: finalTurn.content, modelUsed: finalTurn.modelUsed || lastModelUsed };
+}
+
+/**
  * Lists saved Local LLM performance briefs alongside live Local LLM readiness.
  */
 export async function listCivitaiAnalyticsBriefs(
@@ -149,12 +259,14 @@ export async function generateCivitaiAnalyticsBrief(params?: {
   modelIdFilter?: string | null;
   focus?: string;
   customQuestion?: string | null;
+  timeZone?: string | null;
   deps?: BriefServiceDeps;
 }): Promise<CivitaiAnalyticsBriefRecord> {
   const windowDays: CivitaiDigestWindowDays = normalizeDigestWindowDays(params?.windowDays ?? 30);
   const modelIdFilter = params?.modelIdFilter?.trim() || null;
   const focus = normalizeBriefFocus(params?.focus);
   const customQuestion = params?.customQuestion?.trim().slice(0, 400) || null;
+  const nowIso = params?.deps?.nowIso ?? new Date().toISOString();
 
   const llmInfo = await (params?.deps?.statusFn ?? resolveDefaultLlmInfo)();
   if (!llmInfo.online) {
@@ -168,13 +280,19 @@ export async function generateCivitaiAnalyticsBrief(params?: {
   const digest = buildCivitaiAnalyticsDigest({
     windowDays,
     modelIdFilter,
-    nowIso: params?.deps?.nowIso,
+    nowIso,
   });
 
   const modelNameFilter =
     modelIdFilter ? (digest.models.find((m) => m.civitaiModelId === modelIdFilter)?.name ?? `Model #${modelIdFilter}`) : null;
 
-  const messages = buildBriefPromptMessages({ digest, focus, customQuestion });
+  const messages = buildBriefPromptMessages({
+    digest,
+    focus,
+    customQuestion,
+    nowIso,
+    timeZone: params?.timeZone,
+  });
   const compactDigestJson = JSON.stringify(buildCompactDigestForLlm(digest));
   const chatFn = params?.deps?.chatCompletionFn ?? postChatCompletion;
 
@@ -203,7 +321,7 @@ export async function generateCivitaiAnalyticsBrief(params?: {
   }
 
   const brief = parseBriefLlmOutput(completion.content);
-  const createdAt = params?.deps?.nowIso ?? new Date().toISOString();
+  const createdAt = nowIso;
 
   const info = db
     .prepare(
@@ -238,11 +356,13 @@ export async function generateCivitaiAnalyticsBrief(params?: {
 }
 
 /**
- * Asks a scoped follow-up question against a saved brief's frozen analytics digest.
+ * Asks a scoped follow-up question against a saved brief, backed by current time context
+ * and read-only SQLite lookup tools so the LLM can inspect posts beyond the digest top/bottom lists.
  */
 export async function askCivitaiAnalyticsBriefFollowup(params: {
   briefId: number;
   question: string;
+  timeZone?: string | null;
   deps?: BriefServiceDeps;
 }): Promise<CivitaiAnalyticsBriefRecord> {
   const briefId = Number(params.briefId);
@@ -283,27 +403,60 @@ export async function askCivitaiAnalyticsBriefFollowup(params: {
     );
   }
   const model = llmInfo.selectedModel || 'local-model';
+  const nowIso = params.deps?.nowIso ?? new Date().toISOString();
+  const compactDigestJson = String(row.digest_json || '{}');
 
-  const messages = buildFollowupPromptMessages({
-    compactDigestJson: String(row.digest_json || '{}'),
+  // Preserve backwards-compatibility when tests inject a plain chatCompletionFn without chatWithToolsFn
+  const usePlainLegacyFn = Boolean(params.deps?.chatCompletionFn && !params.deps?.chatWithToolsFn);
+
+  const fallbackMessages = buildFollowupPromptMessages({
+    compactDigestJson,
     brief: existing.brief,
+    briefCreatedAt: existing.createdAt,
     priorFollowups: existing.followups,
     question,
+    nowIso,
+    timeZone: params.timeZone,
+    toolsEnabled: false,
   });
 
-  const chatFn = params.deps?.chatCompletionFn ?? postChatCompletion;
+  const toolMessages = usePlainLegacyFn
+    ? fallbackMessages
+    : buildFollowupPromptMessages({
+        compactDigestJson,
+        brief: existing.brief,
+        briefCreatedAt: existing.createdAt,
+        priorFollowups: existing.followups,
+        question,
+        nowIso,
+        timeZone: params.timeZone,
+        toolsEnabled: true,
+      });
+
   const followupToken = crypto.randomUUID();
   activeBriefFollowups.set(briefId, { token: followupToken, question });
-  let completion: Awaited<ReturnType<typeof postChatCompletion>>;
+  let completion: { content: string; modelUsed: string };
   try {
-    completion = await chatFn({
-      baseUrl: llmInfo.baseUrl,
-      model,
-      messages,
-      temperature: 0.25,
-      maxTokens: 900,
-      timeoutMs: FOLLOWUP_TIMEOUT_MS,
-    });
+    if (usePlainLegacyFn && params.deps?.chatCompletionFn) {
+      completion = await params.deps.chatCompletionFn({
+        baseUrl: llmInfo.baseUrl,
+        model,
+        messages: fallbackMessages,
+        temperature: 0.25,
+        maxTokens: 900,
+        timeoutMs: FOLLOWUP_TIMEOUT_MS,
+      });
+    } else {
+      completion = await runFollowupWithTools({
+        baseUrl: llmInfo.baseUrl,
+        model,
+        initialMessages: toolMessages,
+        fallbackMessages,
+        nowIso,
+        timeZone: params.timeZone,
+        chatWithToolsFn: params.deps?.chatWithToolsFn ?? postChatCompletionWithTools,
+      });
+    }
   } finally {
     if (activeBriefFollowups.get(briefId)?.token === followupToken) {
       activeBriefFollowups.delete(briefId);
@@ -321,7 +474,7 @@ export async function askCivitaiAnalyticsBriefFollowup(params: {
       id: crypto.randomUUID(),
       question,
       answer,
-      createdAt: params.deps?.nowIso ?? new Date().toISOString(),
+      createdAt: nowIso,
       llmModel: completion.modelUsed || model,
     },
   ];

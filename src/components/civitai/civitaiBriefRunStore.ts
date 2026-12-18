@@ -152,6 +152,14 @@ export async function loadCivitaiBriefs(): Promise<void> {
   }
 }
 
+function getBrowserTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Generates a new Local LLM performance brief outside component unmount lifecycle.
  */
@@ -177,6 +185,7 @@ export async function generateCivitaiBrief(params: {
       modelId: params.modelIdFilter || null,
       focus,
       customQuestion: trimmedQuestion || null,
+      timeZone: getBrowserTimeZone(),
     });
     mutationVersion += 1;
     setState((prev) => ({
@@ -223,7 +232,7 @@ export async function askCivitaiBriefFollowup(briefId: number, rawQuestion: stri
   }));
 
   try {
-    const res = await api.askCivitaiAnalyticsBriefFollowup(briefId, trimmed);
+    const res = await api.askCivitaiAnalyticsBriefFollowup(briefId, trimmed, getBrowserTimeZone());
     mutationVersion += 1;
     setState((prev) => {
       const exists = prev.briefs.some((b) => b.id === res.brief.id);

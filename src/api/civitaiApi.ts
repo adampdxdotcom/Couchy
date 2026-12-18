@@ -179,12 +179,12 @@ export const civitaiApi = {
       body: JSON.stringify(payload),
     }),
 
-  askCivitaiAnalyticsBriefFollowup: (briefId: number, question: string) =>
+  askCivitaiAnalyticsBriefFollowup: (briefId: number, question: string, timeZone?: string | null) =>
     requestJson<{ brief: CivitaiAnalyticsBriefRecord }>(
       `/api/civitai/models/analytics/briefs/${encodeURIComponent(String(briefId))}/followup`,
       {
         method: 'POST',
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, timeZone: timeZone ?? null }),
       }
     ),
 
