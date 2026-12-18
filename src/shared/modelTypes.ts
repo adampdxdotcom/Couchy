@@ -172,6 +172,9 @@ export interface LoraExplorerItem extends SharedModelAssetFields {
   defaultModelStrength?: number;
   defaultClipStrength?: number;
   triggerWord?: string | null;
+  canDeleteDownloadedFile?: boolean;
+  hasReadOnlyComfyCopy?: boolean;
+  redownloadProvider?: 'civitai' | 'huggingface' | null;
 }
 
 export interface ModelInventoryItem extends SharedModelAssetFields {

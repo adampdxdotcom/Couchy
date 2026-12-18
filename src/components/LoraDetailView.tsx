@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface LoraDetailViewProps {
   isFetchingCivitai: boolean;
   isRefreshingStats?: boolean;
   isLinkingCivitai?: boolean;
+  isRedownloading?: boolean;
   civitaiActivityNotificationsEnabled?: boolean;
   onBack: () => void;
   onLoadImpact: (filename: string) => void;
@@ -44,6 +46,7 @@ interface LoraDetailViewProps {
     }
   ) => Promise<void>;
   onToggleVisibility: (loraName: string, isHidden: boolean) => Promise<void>;
+  onRedownloadLora?: (loraName: string) => Promise<void>;
   onUpdateMentionConfig: (loraName: string, payload: LoraMentionConfigPatch) => Promise<void>;
   onRefresh: () => Promise<void>;
   onSyncModels?: () => Promise<void>;
@@ -63,6 +66,7 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
   isFetchingCivitai,
   isRefreshingStats = false,
   isLinkingCivitai = false,
+  isRedownloading = false,
   civitaiActivityNotificationsEnabled = true,
   onBack,
   onLoadImpact,
@@ -71,6 +75,7 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
   onRefreshStats,
   onLinkCivitaiModel,
   onToggleVisibility,
+  onRedownloadLora,
   onUpdateMentionConfig,
   onRefresh,
   onSyncModels,
@@ -82,6 +87,13 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const resolvedCivitaiUrl = lora.civitaiUrl ? resolveUrl(lora.civitaiUrl) : null;
+  const canRedownload = Boolean(
+    lora.isHidden &&
+      !lora.isInstalled &&
+      !lora.downloadFilePath &&
+      lora.redownloadProvider &&
+      onRedownloadLora
+  );
 
   const scopedFilter = useMemo(
     () => ({
@@ -168,6 +180,24 @@ export const LoraDetailView: React.FC<LoraDetailViewProps> = ({
           >
             Filter Gallery
           </button>
+          {canRedownload && (
+            <button
+              type="button"
+              disabled={isRedownloading}
+              onClick={() => onRedownloadLora?.(lora.filename)}
+              title={`Redownload ${lora.name} from ${
+                lora.redownloadProvider === 'huggingface' ? 'Hugging Face' : 'Civitai'
+              }`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border bg-indigo-500/15 border-indigo-500/50 text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              {isRedownloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{isRedownloading ? 'Queueing...' : 'Redownload'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onToggleVisibility(lora.filename, !Boolean(lora.isHidden))}

@@ -144,7 +144,10 @@ function resolveFallbackDownloadUrl(params: {
  * Discovers all Civitai and Hugging Face models known to Couchy (`models` table + `download_jobs`)
  * whose weight files are currently missing from both ComfyUI and Couchy's downloads directory.
  */
-export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] {
+export function listMissingRedownloadCandidates(options?: {
+  includeHidden?: boolean;
+}): MissingRedownloadCandidate[] {
+  const includeHidden = Boolean(options?.includeHidden);
   const activeDownloadingJobs = db
     .prepare(
       `SELECT destination_path FROM download_jobs WHERE status IN ('downloading', 'queued')`
@@ -200,9 +203,9 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
 
   const candidates = new Map<string, MissingRedownloadCandidate>();
 
-  // 1. Inspect `models` rows (excluding hidden models/LoRAs)
+  // 1. Inspect `models` rows (excluding hidden models/LoRAs unless explicitly requested)
   for (const m of modelsRows) {
-    if (m.is_hidden) continue;
+    if (m.is_hidden && !includeHidden) continue;
     const safeFilename = path.basename(String(m.filename || '').trim());
     if (!safeFilename) continue;
     const key = safeFilename.toLowerCase();
@@ -289,7 +292,7 @@ export function listMissingRedownloadCandidates(): MissingRedownloadCandidate[] 
     if (fileExistsWithSize(destPath)) continue;
 
     const existingModel = modelsRows.find((m) => m.filename.toLowerCase() === key);
-    if (existingModel?.is_hidden) continue;
+    if (existingModel?.is_hidden && !includeHidden) continue;
     if (
       existingModel &&
       (fileExistsWithSize(existingModel.file_path) ||
@@ -510,6 +513,7 @@ function adoptStuckOrOrphanedJobs(): number {
 export function startRedownloadMissingModels(options?: {
   onlyJobId?: number | null;
   onlyFilename?: string | null;
+  includeHidden?: boolean;
 }): {
   queuedCount: number;
   jobs: DownloadJobRow[];
@@ -517,7 +521,9 @@ export function startRedownloadMissingModels(options?: {
   // First adopt any stuck 0% jobs already sitting in `download_jobs`
   const adoptedCount = !options?.onlyJobId && !options?.onlyFilename ? adoptStuckOrOrphanedJobs() : 0;
 
-  let candidates = listMissingRedownloadCandidates();
+  let candidates = listMissingRedownloadCandidates({
+    includeHidden: Boolean(options?.includeHidden),
+  });
 
   if (options?.onlyJobId) {
     const targetJob = db

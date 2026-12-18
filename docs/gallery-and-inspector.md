@@ -18,6 +18,15 @@
 - **Multi-Shot Set**: Giving the **Agent** (or **Quick Gen Box** / **Generation Studio**) one idea or prompt to generate multiple distinct shots (`x2`–`x8`) together. Grid cards disable whole-set **Agent** iteration; open the Inspector or **Series Mini Gallery (`S`)** and click **Iterate / Iterate #N** on a single shot to start a new **Iterative Stack** from it.
 - Stacks started from an archived upload display **`Inspo`** as Step 1. Only one step per stack can be hearted at a time, serving as that **Series Stack**'s gallery **Poster Image**.
 
+## Collections
+
+- **Curated Photo Sets**: Group individual photos across your library into named collections (for example, portfolio picks, theme boards, or upcoming posts). A photo can belong to multiple collections, and memberships are content-hash tracked so they survive file moves and are included in annotation backups and optional XMP/Couchy metadata exports.
+- **Create, Rename & Delete**: Open **Filters** in the Gallery and click **Manage** beside the **Collection** dropdown to create new collections, rename existing ones inline, click a collection to filter the Gallery by it, or delete a collection (deleting a collection only removes the grouping—your image files are untouched). You can also create a new collection on the fly from the **Image Inspector** or the **Gallery Bulk Toolbar**.
+- **Add or Remove in the Inspector**: In the Image Inspector sidebar under **Collections**, pick an existing collection or choose **`+ New collection…`** to create and assign in one step. Click any assigned collection pill to filter the Gallery to that collection, or click **`×`** to remove the photo from it.
+- **Bulk Add & Remove in the Gallery**: Filter the Gallery however you like, select photos (or **`Shift + Click`** ranges), and use the Bulk Toolbar's **Collection** dropdown to bulk-add to an existing collection or create a new one (`+ New collection…`). While viewing a filtered collection, the Bulk Toolbar also offers a **`Remove from <Collection>`** button to remove selected photos in one step.
+- **Filtering & Active Collection Pill**: Pick any collection from the **Collection** filter dropdown (or **Manage** popover) to view its members, combinable with search, ratings, characters, LoRAs, and sort modes. While active, a dismissible **Collection** chip appears in the top Gallery filter bar so you can clear it in one click.
+- **How Collections Interact with Series Stacks**: Collections store **individual photos**, not whole stacks. Selecting a collapsed **Series Stack** card in the Gallery and bulk-adding it to a collection adds only its visible **cover photo** (the favorited poster image, or the latest shot if none is favorited)—not the other shots in the stack. When filtering by a collection, curated photos display individually (uncollapsed) even if they originated inside a stack; open any photo in the Inspector to step through its stack strip and add additional individual shots.
+
 ## Image Inspector, Loupe & Navigation
 
 - **Chronological Photo Walkthrough (`←` / `→`) & Stack Jump (`[` / `]`)**:

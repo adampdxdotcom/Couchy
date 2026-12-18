@@ -41,10 +41,35 @@ export const modelsApi = {
       body: JSON.stringify({ loraName, loraCategory, userNotes }),
     }),
 
-  updateLoraVisibility: (loraName: string, isHidden: boolean) =>
-    requestJson<{ ok: boolean; items: LoraExplorerItem[] }>('/api/loras/visibility', {
+  updateLoraVisibility: (
+    loraName: string,
+    isHidden: boolean,
+    options?: { deleteDownloadedFile?: boolean }
+  ) =>
+    requestJson<{
+      ok: boolean;
+      deletedFile?: boolean;
+      freedBytes?: number;
+      stillInstalledInComfy?: boolean;
+      items: LoraExplorerItem[];
+    }>('/api/loras/visibility', {
       method: 'PATCH',
-      body: JSON.stringify({ loraName, isHidden }),
+      body: JSON.stringify({
+        loraName,
+        isHidden,
+        ...(options?.deleteDownloadedFile ? { deleteDownloadedFile: true } : {}),
+      }),
+    }),
+
+  redownloadLora: (loraName: string) =>
+    requestJson<{
+      ok: boolean;
+      queuedCount: number;
+      jobs: DownloadJobRecord[];
+      items: LoraExplorerItem[];
+    }>('/api/loras/redownload', {
+      method: 'POST',
+      body: JSON.stringify({ loraName }),
     }),
 
   updateLoraMentionConfig: (payload: {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, Eye, EyeOff, Layers } from 'lucide-react';
+import { Download, ExternalLink, Eye, EyeOff, Layers, Loader2 } from 'lucide-react';
 import type { LoraExplorerItem, PortraitCrop } from '../../shared/types.ts';
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { getModelAvailabilityInfo } from '../../shared/utils.ts';
@@ -15,6 +15,8 @@ export interface LoraExplorerListProps {
     payload: { mentionEnabled?: boolean; nickname?: string | null }
   ) => Promise<void>;
   onToggleVisibility: (loraName: string, nextHidden: boolean) => Promise<void>;
+  onRedownloadLora?: (loraName: string) => Promise<void>;
+  redownloadingLoraName?: string | null;
 }
 
 /**
@@ -58,6 +60,8 @@ export const LoraExplorerGrid: React.FC<LoraExplorerListProps> = ({
   onSelectLora,
   onUpdateMentionConfig,
   onToggleVisibility,
+  onRedownloadLora,
+  redownloadingLoraName = null,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
 
@@ -227,19 +231,45 @@ export const LoraExplorerGrid: React.FC<LoraExplorerListProps> = ({
                   className="w-full pl-5 pr-2 py-1 bg-zinc-950/80 border border-zinc-800 focus:border-indigo-500 rounded text-xs font-mono text-zinc-200 placeholder-zinc-700 focus:outline-none"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleVisibility(l.filename, !Boolean(l.isHidden))}
-                title={l.isHidden ? `Unhide ${l.name} in Couchy` : `Hide ${l.name} from Couchy`}
-                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  l.isHidden
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-200 hover:bg-amber-500/25'
-                    : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700'
-                }`}
-              >
-                {l.isHidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                <span>{l.isHidden ? 'Unhide' : 'Hide'}</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {l.isHidden &&
+                  !l.isInstalled &&
+                  !l.downloadFilePath &&
+                  l.redownloadProvider &&
+                  onRedownloadLora && (
+                    <button
+                      type="button"
+                      disabled={
+                        redownloadingLoraName?.toLowerCase() === l.filename.toLowerCase()
+                      }
+                      onClick={() => onRedownloadLora(l.filename)}
+                      title={`Redownload ${l.name} from ${
+                        l.redownloadProvider === 'huggingface' ? 'Hugging Face' : 'Civitai'
+                      }`}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border bg-indigo-500/15 border-indigo-500/50 text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {redownloadingLoraName?.toLowerCase() === l.filename.toLowerCase() ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      <span>Redownload</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => onToggleVisibility(l.filename, !Boolean(l.isHidden))}
+                  title={l.isHidden ? `Unhide ${l.name} in Couchy` : `Hide ${l.name} from Couchy`}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    l.isHidden
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-200 hover:bg-amber-500/25'
+                      : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700'
+                  }`}
+                >
+                  {l.isHidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>{l.isHidden ? 'Unhide' : 'Hide'}</span>
+                </button>
+              </div>
             </div>
           </div>
         );

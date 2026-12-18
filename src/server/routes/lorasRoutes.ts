@@ -3,6 +3,8 @@ import { listLoraExplorerItems } from '../services/galleryQueryService.ts';
 import { updateLoraCategory } from '../services/characterService.ts';
 import { triggerBackgroundCivitaiLinkHealOnce } from '../services/civitai/civitaiModelEnrichmentService.ts';
 import { updateLoraMentionConfig, updateLoraVisibility } from '../services/modelInventoryService.ts';
+import { deleteLoraDownloadedFileAndHide } from '../services/loraDownloadFileService.ts';
+import { startRedownloadMissingModels } from '../services/modelRedownloadService.ts';
 import { suggestTriggerWordForLora } from '../services/loraTriggerExtractor.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
@@ -62,18 +64,80 @@ lorasRouter.patch('/loras/classify', (req, res) => {
 /**
  * PATCH /api/loras/visibility
  * Toggles whether a LoRA is hidden across Couchy's Explorer, @mention, Agent, and pickers.
+ * When `isHidden` and `deleteDownloadedFile` are both true, deletes the weight file from
+ * `DOWNLOADS_DIR` first while preserving redownload provenance.
  */
 lorasRouter.patch('/loras/visibility', (req, res) => {
   try {
-    const { loraName, isHidden } = req.body || {};
+    const { loraName, isHidden, deleteDownloadedFile } = req.body || {};
     if (!loraName) {
       res.status(400).json({ error: 'loraName is required' });
       return;
     }
-    updateLoraVisibility(String(loraName), Boolean(isHidden));
-    res.json({ ok: true, items: listLoraExplorerItems() });
+    const cleanName = String(loraName);
+    const nextHidden = Boolean(isHidden);
+
+    if (nextHidden && Boolean(deleteDownloadedFile)) {
+      const deleted = deleteLoraDownloadedFileAndHide(cleanName);
+      res.json({
+        ok: true,
+        deletedFile: deleted.deleted,
+        freedBytes: deleted.freedBytes,
+        stillInstalledInComfy: deleted.stillInstalledInComfy,
+        items: listLoraExplorerItems(),
+      });
+      return;
+    }
+
+    updateLoraVisibility(cleanName, nextHidden);
+    res.json({
+      ok: true,
+      deletedFile: false,
+      freedBytes: 0,
+      stillInstalledInComfy: false,
+      items: listLoraExplorerItems(),
+    });
   } catch (err: unknown) {
     res.status(400).json({ error: getErrorMessage(err, 'Failed to update LoRA visibility') });
+  }
+});
+
+/**
+ * POST /api/loras/redownload
+ * Queues a single missing Civitai or Hugging Face LoRA for redownload (including deleted hidden LoRAs)
+ * and restores its visibility once queued.
+ */
+lorasRouter.post('/loras/redownload', (req, res) => {
+  try {
+    const loraName = typeof req.body?.loraName === 'string' ? req.body.loraName.trim() : '';
+    if (!loraName) {
+      res.status(400).json({ error: 'loraName is required' });
+      return;
+    }
+
+    const result = startRedownloadMissingModels({
+      onlyFilename: loraName,
+      includeHidden: true,
+    });
+
+    if (result.queuedCount === 0) {
+      res.status(400).json({
+        error:
+          'Unable to queue redownload — file may already exist on disk, be actively downloading, or lack a Civitai/Hugging Face source.',
+      });
+      return;
+    }
+
+    // Restore visibility once redownload is successfully queued so the LoRA returns to active use
+    updateLoraVisibility(loraName, false);
+    res.json({
+      ok: true,
+      queuedCount: result.queuedCount,
+      jobs: result.jobs,
+      items: listLoraExplorerItems(),
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: getErrorMessage(err, 'Failed to queue LoRA redownload') });
   }
 });
 

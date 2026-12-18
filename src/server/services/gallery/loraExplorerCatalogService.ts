@@ -6,6 +6,12 @@ import {
 } from '../civitai/civitaiModelStatsHelper.ts';
 import { getCharacterPortraitMetadataMap } from '../characterService.ts';
 import { getOrBuildStampedCatalog } from '../stampedCatalogCache.ts';
+import {
+  detectLoraRedownloadProvider,
+  loadLatestLoraDownloadJobMap,
+  resolveDeletableLoraDownloadPath,
+  resolveReadOnlyComfyLoraPath,
+} from '../loraDownloadFileService.ts';
 import type { LoraExplorerItem } from '../../../shared/types.ts';
 
 /** Lightweight LoRA list omitting Civitai blobs and multi-table joins for fast startup. */
@@ -62,9 +68,36 @@ function loadCompactLoraExplorerItems(): LoraExplorerItem[] {
     )
     .all() as any[];
 
+  const latestJobMap = loadLatestLoraDownloadJobMap();
+
   return compactRows
     .map((r) => {
       const lower = String(r.filename || '').toLowerCase();
+      const canDeleteDownloadedFile = Boolean(
+        resolveDeletableLoraDownloadPath({
+          filename: r.filename,
+          filePath: r.filePath ?? null,
+          downloadFilePath: r.downloadFilePath ?? null,
+        })
+      );
+      const hasReadOnlyComfyCopy = Boolean(
+        canDeleteDownloadedFile &&
+          resolveReadOnlyComfyLoraPath({
+            filename: r.filename,
+            filePath: r.filePath ?? null,
+          })
+      );
+      const redownloadProvider = detectLoraRedownloadProvider(
+        {
+          filename: r.filename,
+          downloadUrl: r.downloadUrl ?? null,
+          civitaiId: r.civitaiId ?? null,
+          civitaiVersionId: r.civitaiVersionId ?? null,
+          civitaiUrl: r.civitaiUrl ?? null,
+          hfRepoId: r.hfRepoId ?? null,
+        },
+        latestJobMap.get(lower)
+      );
       return {
         name: r.name,
         modelId: r.modelId ?? null,
@@ -113,6 +146,9 @@ function loadCompactLoraExplorerItems(): LoraExplorerItem[] {
         minClipStrength: null,
         maxClipStrength: null,
         characters: [],
+        canDeleteDownloadedFile,
+        hasReadOnlyComfyCopy,
+        redownloadProvider,
       };
     })
     .sort(
@@ -208,8 +244,36 @@ function loadFullLoraExplorerItems(): LoraExplorerItem[] {
     else charsByLowerLora.set(c.lowerLoraName, [entry]);
   }
 
+  const latestJobMap = loadLatestLoraDownloadJobMap();
+
   return rows.map((r) => {
-    const linkedChars = charsByLowerLora.get(String(r.filename || '').toLowerCase()) || [];
+    const lower = String(r.filename || '').toLowerCase();
+    const linkedChars = charsByLowerLora.get(lower) || [];
+    const canDeleteDownloadedFile = Boolean(
+      resolveDeletableLoraDownloadPath({
+        filename: r.filename,
+        filePath: r.filePath ?? null,
+        downloadFilePath: r.downloadFilePath ?? null,
+      })
+    );
+    const hasReadOnlyComfyCopy = Boolean(
+      canDeleteDownloadedFile &&
+        resolveReadOnlyComfyLoraPath({
+          filename: r.filename,
+          filePath: r.filePath ?? null,
+        })
+    );
+    const redownloadProvider = detectLoraRedownloadProvider(
+      {
+        filename: r.filename,
+        downloadUrl: r.downloadUrl ?? null,
+        civitaiId: r.civitaiId ?? null,
+        civitaiVersionId: r.civitaiVersionId ?? null,
+        civitaiUrl: r.civitaiUrl ?? null,
+        hfRepoId: r.hfRepoId ?? null,
+      },
+      latestJobMap.get(lower)
+    );
 
     return {
       name: r.name,
@@ -264,6 +328,9 @@ function loadFullLoraExplorerItems(): LoraExplorerItem[] {
       maxClipStrength:
         r.maxClipStrength !== null ? Number(Number(r.maxClipStrength).toFixed(2)) : null,
       characters: linkedChars,
+      canDeleteDownloadedFile,
+      hasReadOnlyComfyCopy,
+      redownloadProvider,
     };
   });
 }

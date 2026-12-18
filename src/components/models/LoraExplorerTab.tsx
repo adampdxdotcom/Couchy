@@ -12,6 +12,8 @@ interface LoraExplorerTabProps {
     payload: { mentionEnabled?: boolean; nickname?: string | null }
   ) => Promise<void>;
   onToggleVisibility: (loraName: string, nextHidden: boolean) => Promise<void>;
+  onRedownloadLora?: (loraName: string) => Promise<void>;
+  redownloadingLoraName?: string | null;
 }
 
 /**
@@ -23,6 +25,8 @@ export const LoraExplorerTab: React.FC<LoraExplorerTabProps> = ({
   onSelectLora,
   onUpdateMentionConfig,
   onToggleVisibility,
+  onRedownloadLora,
+  redownloadingLoraName = null,
 }) => {
   const [explorerLayout, setExplorerLayout] = useState<'grid' | 'list'>('grid');
   const [showHiddenLoras, setShowHiddenLoras] = useState(false);
@@ -150,6 +154,8 @@ export const LoraExplorerTab: React.FC<LoraExplorerTabProps> = ({
           onSelectLora={onSelectLora}
           onUpdateMentionConfig={onUpdateMentionConfig}
           onToggleVisibility={onToggleVisibility}
+          onRedownloadLora={onRedownloadLora}
+          redownloadingLoraName={redownloadingLoraName}
         />
       ) : (
         <LoraExplorerTable
@@ -159,6 +165,8 @@ export const LoraExplorerTab: React.FC<LoraExplorerTabProps> = ({
           onSelectLora={onSelectLora}
           onUpdateMentionConfig={onUpdateMentionConfig}
           onToggleVisibility={onToggleVisibility}
+          onRedownloadLora={onRedownloadLora}
+          redownloadingLoraName={redownloadingLoraName}
         />
       )}
     </div>

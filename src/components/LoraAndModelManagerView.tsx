@@ -6,6 +6,7 @@ import { isBaseModelType } from './models/BaseModelExplorerGrid.tsx';
 import { LoraDetailView } from './LoraDetailView.tsx';
 import { ModelDownloaderTab } from './ModelDownloaderTab.tsx';
 import { LoraExplorerTab } from './models/LoraExplorerTab.tsx';
+import { LoraHideConfirmModal } from './models/LoraHideConfirmModal.tsx';
 import { ModelInventoryTab } from './models/ModelInventoryTab.tsx';
 import { PresetsManagerTab } from './models/PresetsManagerTab.tsx';
 import { useModelDownloaderState } from './models/useModelDownloaderState.ts';
@@ -17,6 +18,7 @@ import type {
   PillTypeSettings,
 } from '../shared/types.ts';
 import { getErrorMessage } from '../shared/errorUtils.ts';
+import { formatBytes } from '../shared/utils.ts';
 
 interface LoraAndModelManagerViewProps {
   loras: LoraExplorerItem[];
@@ -60,6 +62,9 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
   const [linkingModelId, setLinkingModelId] = useState<number | null>(null);
   const [isHealingLinks, setIsHealingLinks] = useState(false);
   const [isSyncingModels, setIsSyncingModels] = useState(false);
+  const [pendingHideLora, setPendingHideLora] = useState<LoraExplorerItem | null>(null);
+  const [hideModalBusy, setHideModalBusy] = useState<'hide' | 'delete' | null>(null);
+  const [redownloadingLoraName, setRedownloadingLoraName] = useState<string | null>(null);
 
   const downloader = useModelDownloaderState(subTab, onRefresh);
   const selectedLora =
@@ -250,6 +255,14 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
   };
 
   const handleToggleLoraVisibility = async (loraName: string, nextHidden: boolean) => {
+    if (nextHidden) {
+      const target = loras.find((l) => l.filename.toLowerCase() === loraName.toLowerCase());
+      if (target?.canDeleteDownloadedFile) {
+        setPendingHideLora(target);
+        return;
+      }
+    }
+
     try {
       await api.updateLoraVisibility(loraName, nextHidden);
       await onRefresh();
@@ -259,6 +272,64 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
       );
     } catch (err: unknown) {
       onPushToast?.(getErrorMessage(err, 'Failed to update LoRA visibility'), 'error');
+    }
+  };
+
+  const handleConfirmHideOnly = async () => {
+    if (!pendingHideLora || hideModalBusy) return;
+    const target = pendingHideLora;
+    setHideModalBusy('hide');
+    try {
+      await api.updateLoraVisibility(target.filename, true);
+      await onRefresh();
+      setPendingHideLora(null);
+      onPushToast?.(`Hidden ${target.name} from Couchy`, 'info');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to hide LoRA'), 'error');
+    } finally {
+      setHideModalBusy(null);
+    }
+  };
+
+  const handleConfirmDeleteAndHide = async () => {
+    if (!pendingHideLora || hideModalBusy) return;
+    const target = pendingHideLora;
+    setHideModalBusy('delete');
+    try {
+      const res = await api.updateLoraVisibility(target.filename, true, {
+        deleteDownloadedFile: true,
+      });
+      await Promise.all([onRefresh(), downloader.refreshDownloads()]);
+      setPendingHideLora(null);
+      const freedText = res.freedBytes ? ` (${formatBytes(res.freedBytes)} freed)` : '';
+      const copyNote = res.stillInstalledInComfy
+        ? ' — read-only copy in ComfyUI models folder remains'
+        : '';
+      onPushToast?.(`Deleted ${target.filename}${freedText} and hid ${target.name}${copyNote}`, 'info');
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to delete and hide LoRA'), 'error');
+    } finally {
+      setHideModalBusy(null);
+    }
+  };
+
+  const handleRedownloadLora = async (loraName: string) => {
+    if (redownloadingLoraName) return;
+    const target = loras.find((l) => l.filename.toLowerCase() === loraName.toLowerCase());
+    setRedownloadingLoraName(loraName);
+    try {
+      await api.redownloadLora(loraName);
+      await Promise.all([onRefresh(), downloader.refreshDownloads()]);
+      const providerLabel =
+        target?.redownloadProvider === 'huggingface' ? 'Hugging Face' : 'Civitai';
+      onPushToast?.(
+        `Queued redownload for ${target?.name || loraName} from ${providerLabel}`,
+        'success'
+      );
+    } catch (err: unknown) {
+      onPushToast?.(getErrorMessage(err, 'Failed to queue LoRA redownload'), 'error');
+    } finally {
+      setRedownloadingLoraName(null);
     }
   };
 
@@ -325,39 +396,56 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
     }
   };
 
+  const hideConfirmModal = pendingHideLora ? (
+    <LoraHideConfirmModal
+      lora={pendingHideLora}
+      busyAction={hideModalBusy}
+      onCancel={() => setPendingHideLora(null)}
+      onHideOnly={handleConfirmHideOnly}
+      onDeleteAndHide={handleConfirmDeleteAndHide}
+    />
+  ) : null;
+
   if (selectedLora) {
     return (
-      <LoraDetailView
-        lora={selectedLora}
-        refreshVersion={refreshVersion}
-        impactReport={impactReport}
-        isFetchingCivitai={Boolean(
-          selectedLora.modelId && fetchingModelId === selectedLora.modelId
-        )}
-        isRefreshingStats={Boolean(
-          selectedLora.modelId && refreshingStatsModelId === selectedLora.modelId
-        )}
-        isLinkingCivitai={Boolean(
-          selectedLora.modelId && linkingModelId === selectedLora.modelId
-        )}
-        civitaiActivityNotificationsEnabled={civitaiActivityNotificationsEnabled}
-        onBack={() => {
-          setSelectedLoraName(null);
-          setImpactReport(null);
-        }}
-        onLoadImpact={handleLoadImpact}
-        onFilterGalleryByLora={onFilterGalleryByLora}
-        onFetchFromCivitai={handleFetchFromCivitai}
-        onRefreshStats={handleRefreshModelStats}
-        onLinkCivitaiModel={handleLinkCivitaiModel}
-        onToggleVisibility={handleToggleLoraVisibility}
-        onUpdateMentionConfig={handleUpdateMentionConfig}
-        onRefresh={onRefresh}
-        onSyncModels={handleSyncInventory}
-        isSyncingModels={isSyncingModels}
-        onOpenImage={onOpenImage}
-        onPushToast={onPushToast}
-      />
+      <>
+        <LoraDetailView
+          lora={selectedLora}
+          refreshVersion={refreshVersion}
+          impactReport={impactReport}
+          isFetchingCivitai={Boolean(
+            selectedLora.modelId && fetchingModelId === selectedLora.modelId
+          )}
+          isRefreshingStats={Boolean(
+            selectedLora.modelId && refreshingStatsModelId === selectedLora.modelId
+          )}
+          isLinkingCivitai={Boolean(
+            selectedLora.modelId && linkingModelId === selectedLora.modelId
+          )}
+          isRedownloading={
+            redownloadingLoraName?.toLowerCase() === selectedLora.filename.toLowerCase()
+          }
+          civitaiActivityNotificationsEnabled={civitaiActivityNotificationsEnabled}
+          onBack={() => {
+            setSelectedLoraName(null);
+            setImpactReport(null);
+          }}
+          onLoadImpact={handleLoadImpact}
+          onFilterGalleryByLora={onFilterGalleryByLora}
+          onFetchFromCivitai={handleFetchFromCivitai}
+          onRefreshStats={handleRefreshModelStats}
+          onLinkCivitaiModel={handleLinkCivitaiModel}
+          onToggleVisibility={handleToggleLoraVisibility}
+          onRedownloadLora={handleRedownloadLora}
+          onUpdateMentionConfig={handleUpdateMentionConfig}
+          onRefresh={onRefresh}
+          onSyncModels={handleSyncInventory}
+          isSyncingModels={isSyncingModels}
+          onOpenImage={onOpenImage}
+          onPushToast={onPushToast}
+        />
+        {hideConfirmModal}
+      </>
     );
   }
 
@@ -471,6 +559,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
           onSelectLora={setSelectedLoraName}
           onUpdateMentionConfig={handleUpdateMentionConfig}
           onToggleVisibility={handleToggleLoraVisibility}
+          onRedownloadLora={handleRedownloadLora}
+          redownloadingLoraName={redownloadingLoraName}
         />
       )}
 
@@ -524,6 +614,8 @@ export const LoraAndModelManagerView: React.FC<LoraAndModelManagerViewProps> = (
           onPushToast={onPushToast}
         />
       )}
+
+      {hideConfirmModal}
     </div>
   );
 };

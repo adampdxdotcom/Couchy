@@ -51,6 +51,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['civitai', 'reactions', 'comments', 'buzz', 'draft', 'publish', 'schedule', 'scheduled', 'article', 'articles', 'notifications', 'stats', 'link'],
   ['character', 'characters', 'portrait', 'physical', 'personality', 'analyze', 'bio', 'face'],
   ['split', 'compare', 'loupe', 'zoom', 'stack', 'series', 'branch', 'iterate', 'inspo'],
+  ['collection', 'collections', 'album', 'albums', 'folder', 'folders', 'curate', 'curated', 'group', 'grouping'],
   ['tagger', 'wd14', 'onnx', 'interrogate', 'interrogation', 'vision'],
   ['workflow', 'workflows', 'krea', 'node', 'mapper', 'resolution', 'upscale'],
   ['backup', 'backups', 'restore', 'database', 'sqlite', 'annotations'],
