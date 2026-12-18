@@ -21,6 +21,7 @@ export interface StrategySignalInputs {
   curatedMultiStack: StackBucketSummary;
   largeMultiStack: StackBucketSummary;
   nowMs: number;
+  creatorJourney?: CivitaiAnalyticsDigestResponse['creatorJourney'];
 }
 
 function median(values: number[]): number {
@@ -48,14 +49,27 @@ const PRIORITY_RANK: Record<CivitaiStrategySignal['priority'], number> = {
 export function computeCivitaiStrategySignals(
   input: StrategySignalInputs
 ): CivitaiStrategySignal[] {
-  const { portfolio, models, formatBreakdown, modelPublishedMsById, curatedMultiStack, largeMultiStack, nowMs } =
-    input;
+  const {
+    portfolio,
+    models,
+    formatBreakdown,
+    modelPublishedMsById,
+    curatedMultiStack,
+    largeMultiStack,
+    nowMs,
+    creatorJourney,
+  } = input;
   const signals: CivitaiStrategySignal[] = [];
 
   const thumbsRates = models
     .map((m) => m.thumbsUpRate)
     .filter((v): v is number => v !== null && Number.isFinite(v));
   const medianThumbsRate = median(thumbsRates);
+
+  const scoreBreakdown = creatorJourney?.breakdown ?? null;
+  const breakdownSummary = scoreBreakdown
+    ? ` Breakdown: Models ${scoreBreakdown.models.toLocaleString()}, Images ${scoreBreakdown.images.toLocaleString()}, Articles ${scoreBreakdown.articles.toLocaleString()}, Users ${scoreBreakdown.users.toLocaleString()}.`
+    : '';
 
   // 1. Creator Score 40,000 Creator Program Gate (Growth Mode vs. Monetization Mode)
   if (portfolio.creatorScore !== null) {
@@ -67,7 +81,7 @@ export function computeCivitaiStrategySignals(
         title: 'Creator Score Growth Mode (Pre-40K Creator Program Gate)',
         priority: 'high',
         lenses: ['overall', 'monetization', 'models'],
-        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (${progressPct}% of the 40,000 Creator Program threshold; ${remaining.toLocaleString()} points remaining).`,
+        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (${progressPct}% of the 40,000 Creator Program threshold; ${remaining.toLocaleString()} points remaining).${breakdownSummary}`,
         play: 'Prioritize free public launches, SFW/PG-13 cover images, thumbs-up/reviews, and active posting to cross 40,000 Creator Score faster rather than gating launches behind Early Access paywalls that restrict reach.',
       });
     } else {
@@ -76,7 +90,7 @@ export function computeCivitaiStrategySignals(
         title: 'Creator Program Threshold Met (40K+ Creator Score)',
         priority: 'medium',
         lenses: ['overall', 'monetization'],
-        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (above the 40,000 Creator Program eligibility gate).`,
+        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (above the 40,000 Creator Program eligibility gate).${breakdownSummary}`,
         play: 'You can lean harder into monetization levers—such as short 3–5 day Early Access on high-demand launches, opt-in licensing fees, and Buzz banking—while keeping top performers public for long-tail generation comp.',
       });
     }

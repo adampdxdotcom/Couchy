@@ -10,6 +10,7 @@ import {
 } from './civitaiAnalyticsDigestModels.ts';
 import { computePostsAndCorrelationsDigest } from './civitaiAnalyticsDigestPosts.ts';
 import { computeCivitaiStrategySignals } from './civitaiAnalyticsStrategySignals.ts';
+import { readCreatorJourneyDigest } from './civitaiCreatorJourneyParser.ts';
 
 const VALID_WINDOWS = new Set<CivitaiDigestWindowDays>([7, 30, 90, 365]);
 
@@ -67,6 +68,7 @@ export function buildCivitaiAnalyticsDigest(options?: {
     modelPublishedMsOut: modelPublishedMsById,
   });
 
+  const creatorJourney = readCreatorJourneyDigest(cutoffIso);
   const strategySignals = computeCivitaiStrategySignals({
     portfolio,
     models,
@@ -75,6 +77,7 @@ export function buildCivitaiAnalyticsDigest(options?: {
     curatedMultiStack: postsPart.curatedMultiStack,
     largeMultiStack: postsPart.largeMultiStack,
     nowMs,
+    creatorJourney,
   });
 
   // Coverage stats help both humans and the Local LLM gauge sample confidence
@@ -126,6 +129,7 @@ export function buildCivitaiAnalyticsDigest(options?: {
     postToDownloadLift: postsPart.postToDownloadLift,
     formatBreakdown: postsPart.formatBreakdown,
     recentComments: postsPart.recentComments,
+    creatorJourney,
     strategySignals,
   };
 }

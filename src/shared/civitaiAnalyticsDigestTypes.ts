@@ -1,3 +1,6 @@
+import type { CivitaiCreatorJourneyDigest } from './civitaiCreatorJourneyTypes.ts';
+export * from './civitaiCreatorJourneyTypes.ts';
+
 export type CivitaiDigestWindowDays = 7 | 30 | 90 | 365;
 
 export interface CivitaiDigestVersionRow {
@@ -163,6 +166,8 @@ export interface CivitaiAnalyticsDigestResponse {
   };
   formatBreakdown: CivitaiDigestFormatBreakdown;
   recentComments: CivitaiDigestCommentSample[];
+  /** Creator Score category breakdown, tier ladder, next unlocks, and milestones */
+  creatorJourney?: CivitaiCreatorJourneyDigest | null;
   /** Deterministic Civitai growth strategy signals triggered by actual telemetry thresholds */
   strategySignals?: CivitaiStrategySignal[];
 }

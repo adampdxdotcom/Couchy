@@ -37,6 +37,12 @@ export function buildCompactDigestForLlm(
     onSiteGenerationsDelta: digest.portfolio.generationsDelta,
     creatorScore: digest.portfolio.creatorScore,
     creatorScoreDelta: digest.portfolio.creatorScoreDelta,
+    ...(digest.creatorJourney?.currentTier
+      ? { creatorScoreTier: digest.creatorJourney.currentTier.name }
+      : {}),
+    ...(digest.creatorJourney?.breakdown
+      ? { creatorScoreBreakdown: digest.creatorJourney.breakdown }
+      : {}),
     uniqueGenerators30d: digest.portfolio.users30d,
     generationJobs30d: digest.portfolio.jobs30d,
     avgJobCostBuzz: digest.portfolio.avgJobCost,

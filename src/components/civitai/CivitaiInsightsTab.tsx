@@ -21,6 +21,7 @@ import type {
 import { CivitaiInsightsModelsTable } from './CivitaiInsightsModelsTable.tsx';
 import { CivitaiInsightsPostsPanel } from './CivitaiInsightsPostsPanel.tsx';
 import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
+import { CivitaiCreatorJourneyPanel } from './CivitaiCreatorJourneyPanel.tsx';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiInsightsTabProps {
@@ -60,6 +61,8 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
+  const [showCreatorJourney, setShowCreatorJourney] = useState(false);
+  const [isSyncingJourney, setIsSyncingJourney] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const loadDigest = useCallback(
@@ -110,6 +113,19 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
       setTimeout(() => setCopied(false), 1800);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleSyncJourney = async () => {
+    if (isSyncingJourney) return;
+    setIsSyncingJourney(true);
+    try {
+      await api.collectCivitaiTelemetryNow();
+      await loadDigest(true);
+    } catch {
+      // swallow transient sync errors; telemetry status panel records details
+    } finally {
+      setIsSyncingJourney(false);
     }
   };
 
@@ -253,10 +269,34 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-3">
+          <button
+            type="button"
+            aria-expanded={showCreatorJourney}
+            onClick={() => setShowCreatorJourney((prev) => !prev)}
+            title="Click to toggle Creator Score breakdown & milestones"
+            className={`text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+              showCreatorJourney
+                ? 'border-indigo-500/60 bg-indigo-950/25'
+                : 'border-zinc-800/90 bg-zinc-900/70 hover:border-zinc-700'
+            }`}
+          >
             <div className="flex items-center justify-between text-[11px] text-zinc-400">
-              <span>Creator Score</span>
-              <Trophy className="w-3.5 h-3.5 text-indigo-400/80" />
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span>Creator Score</span>
+                {data?.creatorJourney?.currentTier && (
+                  <span className="text-[10px] text-indigo-300 font-medium truncate">
+                    · {data.creatorJourney.currentTier.name}
+                  </span>
+                )}
+              </span>
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <Trophy className="w-3.5 h-3.5 text-indigo-400/80" />
+                {showCreatorJourney ? (
+                  <ChevronDown className="w-3 h-3 text-indigo-300" />
+                ) : (
+                  <ChevronRight className="w-3 h-3 text-zinc-500" />
+                )}
+              </span>
             </div>
             <div className="mt-1.5 flex items-baseline justify-between gap-2 tabular-nums">
               <span className="text-lg font-semibold text-zinc-100">{fmtCompact(p.creatorScore)}</span>
@@ -271,7 +311,7 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
                 </span>
               )}
             </div>
-          </div>
+          </button>
 
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-3">
             <div className="flex items-center justify-between text-[11px] text-zinc-400">
@@ -289,6 +329,32 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Collapsible Creator Score Breakdown & Milestones Panel */}
+      {showCreatorJourney &&
+        (data?.creatorJourney ? (
+          <CivitaiCreatorJourneyPanel
+            journey={data.creatorJourney}
+            scoreDelta={p?.creatorScoreDelta ?? null}
+            windowDays={data.windowDays}
+            isSyncing={isSyncingJourney}
+            onSyncJourney={() => void handleSyncJourney()}
+            onClose={() => setShowCreatorJourney(false)}
+          />
+        ) : (
+          <div className="rounded-xl border border-indigo-500/30 bg-zinc-900/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
+            <span>No Creator Score snapshot synced yet.</span>
+            <button
+              type="button"
+              onClick={() => void handleSyncJourney()}
+              disabled={isSyncingJourney}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${isSyncingJourney ? 'animate-spin' : ''}`} />
+              <span>{isSyncingJourney ? 'Syncing…' : 'Sync Creator Score'}</span>
+            </button>
+          </div>
+        ))}
 
       {data && (
         <>

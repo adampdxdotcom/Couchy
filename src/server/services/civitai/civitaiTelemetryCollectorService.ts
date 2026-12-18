@@ -3,6 +3,7 @@ import { appConfig } from '../../config.ts';
 import { logger } from '../../logger.ts';
 import { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
 import { collectCivitaiCreatorEngagement } from './civitaiTelemetryEngagementCollector.ts';
+import { parseCreatorJourneyPayload } from './civitaiCreatorJourneyParser.ts';
 import type {
   CivitaiTelemetrySourceHealth,
   CivitaiTelemetrySourceKey,
@@ -38,9 +39,21 @@ function parseUtcMs(raw: string | null | undefined): number {
 function isSourceDue(sourceKey: CivitaiTelemetrySourceKey, nowMs: number, force: boolean): boolean {
   if (force) return true;
   const row = db
-    .prepare(`SELECT next_due_at FROM civitai_telemetry_collector_state WHERE source_key = ?`)
-    .get(sourceKey) as { next_due_at: string | null } | undefined;
+    .prepare(
+      `SELECT status, next_due_at, meta_json FROM civitai_telemetry_collector_state WHERE source_key = ?`
+    )
+    .get(sourceKey) as
+    | { status: string | null; next_due_at: string | null; meta_json: string | null }
+    | undefined;
   if (!row?.next_due_at) return true;
+  // One-time upgrade backfill: if creator_score succeeded previously without full journey metadata, refresh once
+  if (
+    sourceKey === 'creator_score' &&
+    row.status === 'active' &&
+    (!row.meta_json || !row.meta_json.includes('"journey"'))
+  ) {
+    return true;
+  }
   const dueMs = parseUtcMs(row.next_due_at);
   return dueMs <= 0 || nowMs >= dueMs;
 }
@@ -345,39 +358,24 @@ async function collectBuzzTransactionsReport(
 }
 
 /**
- * Collects Creator Score and achieved milestone count from `creatorJourney.getMine`.
+ * Collects Creator Score, category breakdown, tiers, unlocks, and milestones from `creatorJourney.getMine`.
  */
 async function collectCreatorScore(
   trpc: CivitaiTrpcClient,
   nowMs: number,
   nowIso: string
-): Promise<number> {
+): Promise<{ count: number; meta?: Record<string, unknown> | null }> {
   const res = await trpc.query<Record<string, any>>('creatorJourney.getMine', {});
-  if (!res || typeof res !== 'object') return 0;
+  if (!res || typeof res !== 'object') return { count: 0 };
 
-  // Handle varying Civitai journey payload shapes defensively
   const scoresObj =
     (res.scores && typeof res.scores === 'object' ? res.scores : null) ??
     (res.score && typeof res.score === 'object' ? res.score : null);
 
-  let totalScore = Number(
-    res.totalScore ?? res.creatorScore ?? res.aggregateScore ?? scoresObj?.total ?? NaN
-  );
-  if (!Number.isFinite(totalScore) && scoresObj) {
-    totalScore = Object.values(scoresObj)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      .reduce((sum, v) => sum + v, 0);
-  }
-  const safeTotalScore = Number.isFinite(totalScore) ? Math.max(0, Math.round(totalScore)) : 0;
-
-  const achievedList = Array.isArray(res.achieved)
-    ? res.achieved
-    : Array.isArray(res.milestones)
-      ? res.milestones.filter((m: any) => Boolean(m?.achievedAt || m?.achieved))
-      : Array.isArray(res.achievements)
-        ? res.achievements
-        : [];
-  const achievedCount = achievedList.length;
+  const parsedJourney = parseCreatorJourneyPayload(res, nowIso);
+  const safeTotalScore = parsedJourney.totalScore;
+  const achievedCount = parsedJourney.earnedCount;
+  const journeyMeta = { journey: parsedJourney };
 
   const latest = db
     .prepare(
@@ -395,14 +393,16 @@ async function collectCreatorScore(
   const lastMs = latest ? parseUtcMs(latest.captured_at) : 0;
   const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= STANDARD_COOLDOWN_MS * 2);
 
-  if (!changed && !heartbeatDue) return 0;
+  if (!changed && !heartbeatDue) {
+    return { count: 0, meta: journeyMeta };
+  }
 
   db.prepare(
     `INSERT INTO civitai_creator_score_snapshots (
        captured_at, total_score, achieved_count, scores_json
      ) VALUES (?, ?, ?, ?)`
   ).run(nowIso, safeTotalScore, achievedCount, scoresObj ? JSON.stringify(scoresObj) : null);
-  return 1;
+  return { count: 1, meta: journeyMeta };
 }
 
 let isTelemetrySweepRunning = false;
@@ -443,7 +443,7 @@ export async function syncCivitaiTelemetryIfDue(options?: {
   const runTrpcSource = async (
     sourceKey: CivitaiTelemetrySourceKey,
     cooldownMs: number,
-    runner: () => Promise<number>
+    runner: () => Promise<number | { count: number; meta?: Record<string, unknown> | null }>
   ): Promise<void> => {
     if (!isSourceDue(sourceKey, nowMs, force)) {
       result.skippedNotDue += 1;
@@ -451,7 +451,9 @@ export async function syncCivitaiTelemetryIfDue(options?: {
     }
     result.ranSources.push(sourceKey);
     try {
-      const count = await runner();
+      const outcome = await runner();
+      const count = typeof outcome === 'number' ? outcome : outcome.count;
+      const meta = typeof outcome === 'number' ? undefined : outcome.meta;
       result.insertedTotal += count;
       saveCollectorState({
         sourceKey,
@@ -461,6 +463,7 @@ export async function syncCivitaiTelemetryIfDue(options?: {
         nextDueMs: nowMs + cooldownMs,
         itemsLastRun: count,
         lastError: null,
+        meta,
       });
     } catch (err: unknown) {
       const msg = getErrorMessage(err, `Failed to collect ${sourceKey}`);

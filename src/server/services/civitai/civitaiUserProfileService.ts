@@ -9,6 +9,7 @@ import {
   type DualDomainRawLeaderboardResult,
 } from './civitaiLeaderboardRanks.ts';
 import { recordCivitaiCreatorProfileSnapshots } from './civitaiCreatorGrowthService.ts';
+import { readLatestCreatorScoreSummary } from './civitaiCreatorJourneyParser.ts';
 import type {
   CivitaiUserProfileBadge,
   CivitaiUserProfileLink,
@@ -390,6 +391,12 @@ export async function getCivitaiUserProfile(options?: {
   const hasCivitaiKey = Boolean(apiKey);
   const couchySummary = readCouchyCivitaiSummary();
   const eligibleCharacterStats = readEligibleCharacterCivitaiStats();
+  const creatorScoreSummary = readLatestCreatorScoreSummary();
+  const creatorScoreFields = {
+    creatorScore: creatorScoreSummary.score,
+    creatorScoreTier: creatorScoreSummary.tierName,
+    creatorScoreTierAccent: creatorScoreSummary.tierAccent,
+  };
 
   if (!hasCivitaiKey) {
     return {
@@ -440,12 +447,12 @@ export async function getCivitaiUserProfile(options?: {
   const keyPrefix = apiKey.slice(0, 8);
   if (!options?.forceRefresh && !options?.deps) {
     if (cachedProfile && cachedProfile.keyPrefix === keyPrefix) {
-      return { ...cachedProfile.data, couchySummary, eligibleCharacterStats };
+      return { ...cachedProfile.data, ...creatorScoreFields, couchySummary, eligibleCharacterStats };
     }
     const persisted = readPersistedProfileCache(keyPrefix);
     if (persisted) {
       cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: persisted };
-      return { ...persisted, couchySummary, eligibleCharacterStats };
+      return { ...persisted, ...creatorScoreFields, couchySummary, eligibleCharacterStats };
     }
   }
 
@@ -637,6 +644,7 @@ export async function getCivitaiUserProfile(options?: {
     },
     links,
     stats,
+    ...creatorScoreFields,
     profileUrl: username ? `https://civitai.com/user/${encodeURIComponent(username)}` : null,
     accountSettingsUrl: 'https://civitai.com/user/account',
     couchySummary,

@@ -118,7 +118,13 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
   const activeFeaturedLeaderboardPosition =
     featuredDomainRank?.position ?? profile?.stats.leaderboardPosition ?? null;
 
-  const rawStatItems: Array<{ label: string; value: number | null; prefix?: string; exact?: boolean }> =
+  const rawStatItems: Array<{
+    label: string;
+    value: number | null;
+    prefix?: string;
+    exact?: boolean;
+    subLabel?: string | null;
+  }> =
     profile
       ? [
           { label: 'Models', value: profile.stats.uploadCount },
@@ -129,6 +135,11 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
           { label: 'Generations', value: profile.stats.generationCount },
           { label: 'Buzz Tipped', value: profile.stats.tippedAmountCount },
           {
+            label: 'Creator Score',
+            value: profile.creatorScore ?? null,
+            subLabel: profile.creatorScoreTier ?? null,
+          },
+          {
             label: activeFeaturedLeaderboardId ? `Rank (${activeFeaturedLeaderboardId})` : 'Rank',
             value: activeFeaturedLeaderboardPosition,
             prefix: '#',
@@ -137,8 +148,15 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
         ]
       : [];
   const statItems = rawStatItems.filter(
-    (item): item is { label: string; value: number; prefix?: string; exact?: boolean } =>
-      item.value !== null
+    (
+      item
+    ): item is {
+      label: string;
+      value: number;
+      prefix?: string;
+      exact?: boolean;
+      subLabel?: string | null;
+    } => item.value !== null
   );
 
   const joinedLabel = formatJoinDate(profile?.createdAt ?? null);
@@ -364,11 +382,18 @@ export const CivitaiProfileSidebar: React.FC<CivitaiProfileSidebarProps> = ({
                   <div key={stat.label} className="min-w-0">
                     <div className="text-[11px] text-zinc-400 truncate">{stat.label}</div>
                     <div
-                      title={`${stat.prefix || ''}${stat.value.toLocaleString()}`}
-                      className="text-sm font-display font-semibold font-mono tabular-nums text-zinc-100 mt-0.5"
+                      title={`${stat.prefix || ''}${stat.value.toLocaleString()}${stat.subLabel ? ` · ${stat.subLabel}` : ''}`}
+                      className="text-sm font-display font-semibold font-mono tabular-nums text-zinc-100 mt-0.5 flex items-baseline gap-1.5 min-w-0"
                     >
-                      {stat.prefix || ''}
-                      {stat.exact ? stat.value.toLocaleString() : formatCompactCount(stat.value)}
+                      <span>
+                        {stat.prefix || ''}
+                        {stat.exact ? stat.value.toLocaleString() : formatCompactCount(stat.value)}
+                      </span>
+                      {stat.subLabel && (
+                        <span className="text-[10px] font-sans font-medium text-indigo-300 truncate">
+                          {stat.subLabel}
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}

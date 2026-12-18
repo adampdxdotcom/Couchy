@@ -709,6 +709,9 @@ export interface CivitaiUserProfileResponse {
   };
   links: CivitaiUserProfileLink[];
   stats: CivitaiUserProfileStats;
+  creatorScore?: number | null;
+  creatorScoreTier?: string | null;
+  creatorScoreTierAccent?: string | null;
   profileUrl: string | null;
   accountSettingsUrl: string;
   couchySummary: {
