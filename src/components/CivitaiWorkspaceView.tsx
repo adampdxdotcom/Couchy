@@ -285,10 +285,40 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   }, [loadProfile]);
 
   return (
-    <div className="w-full px-5 py-5 lg:py-0 max-w-[1440px] mx-auto text-xs lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
+    <div className="w-full px-5 py-4 lg:py-0 max-w-[1440px] mx-auto text-xs lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
+      {/* Static Centered Civitai Sub-Tab Navigation spanning above both columns */}
+      <div className="shrink-0 flex justify-center pb-4 lg:pt-4 lg:pb-3.5">
+        <div
+          role="tablist"
+          aria-label="Civitai workspace sections"
+          className="inline-flex max-w-full overflow-x-auto items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+        >
+          {WORKSPACE_TABS.map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                role="tab"
+                type="button"
+                aria-selected={isActive}
+                onClick={() => selectTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[336px_minmax(0,1fr)] gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
         {/* Left Rail: Independently scrollable Creator Profile, Stats, Badges, Leaderboard, and Calendar */}
-        <div className="lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:py-5 lg:pb-28 lg:pr-1.5 [scrollbar-gutter:stable]">
+        <div className="lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pt-0.5 lg:pb-28 lg:pr-1.5 [scrollbar-gutter:stable]">
           <CivitaiProfileSidebar
             profile={profile}
             scheduledDrafts={scheduledDrafts}
@@ -306,41 +336,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           />
         </div>
 
-        {/* Right Workspace: Pinned sub-tab bar with independently scrollable utility content */}
-        <div className="min-w-0 flex flex-col lg:h-full lg:min-h-0">
-          <div className="shrink-0 pb-4 lg:pt-5 lg:pb-3">
-            <div
-              role="tablist"
-              aria-label="Civitai workspace sections"
-              className="inline-flex max-w-full overflow-x-auto items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
-            >
-              {WORKSPACE_TABS.map(({ id, label, Icon }) => {
-                const isActive = activeTab === id;
-                return (
-                  <button
-                    key={id}
-                    role="tab"
-                    type="button"
-                    aria-selected={isActive}
-                    onClick={() => selectTab(id)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div
-            ref={rightScrollRef}
-            className="min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-28 [scrollbar-gutter:stable]"
-          >
+        {/* Right Workspace: Independently scrollable utility content aligned with left rail */}
+        <div
+          ref={rightScrollRef}
+          className="min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pt-0.5 lg:pr-1.5 lg:pb-28 [scrollbar-gutter:stable]"
+        >
             {/* Mount each sub-tab lazily on first visit, then keep alive via CSS hidden so drafts persist */}
             {visitedTabs.has('upload') && (
               <div className={activeTab === 'upload' ? 'block' : 'hidden'}>
@@ -436,7 +436,6 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                 </Suspense>
               </div>
             )}
-          </div>
         </div>
       </div>
     </div>
