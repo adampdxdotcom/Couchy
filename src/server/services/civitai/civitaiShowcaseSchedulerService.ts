@@ -25,6 +25,7 @@ const RETRY_DELAY_MS = 2 * 60 * 1000;
 const VALID_ACTIONS = new Set<CivitaiShowcaseScheduleActionType>([
   'upsert_section',
   'set_visibility',
+  'delete_section',
   'add_item',
 ]);
 
@@ -88,6 +89,10 @@ function buildDefaultTitle(
     const name = payload.sectionTitle?.trim() || payload.sectionId || 'Showcase Section';
     return `${payload.enabled ? 'Show' : 'Hide'}: ${name}`;
   }
+  if (actionType === 'delete_section') {
+    const name = payload.sectionTitle?.trim() || payload.sectionId || 'Showcase Section';
+    return `Delete: ${name}`;
+  }
   const target =
     payload.sectionId === '__classic__'
       ? 'Profile Showcase'
@@ -114,6 +119,10 @@ function validateSchedulePayload(
   } else if (actionType === 'set_visibility') {
     if (!payload.sectionId?.trim() || typeof payload.enabled !== 'boolean') {
       throw new CivitaiShowcaseValidationError('sectionId and boolean enabled flag are required.');
+    }
+  } else if (actionType === 'delete_section') {
+    if (!payload.sectionId?.trim()) {
+      throw new CivitaiShowcaseValidationError('sectionId is required to schedule section deletion.');
     }
   } else if (actionType === 'add_item') {
     if (
@@ -160,11 +169,12 @@ export function createCivitaiShowcaseSchedule(
 
   let autoHideIso: string | null = null;
   if (req.autoHideAt) {
-    autoHideIso = parseIsoOrThrow(req.autoHideAt, 'Auto-hide time');
+    autoHideIso = parseIsoOrThrow(req.autoHideAt, 'Finish time');
     if (Date.parse(autoHideIso) <= Date.parse(scheduledAt)) {
-      throw new CivitaiShowcaseValidationError('Auto-hide time must be after the start time.');
+      throw new CivitaiShowcaseValidationError('Finish time must be after the start time.');
     }
   }
+  const finishAction: 'hide' | 'delete' = req.autoFinishAction === 'delete' ? 'delete' : 'hide';
 
   const insertStmt = db.prepare(`
     INSERT INTO civitai_showcase_schedules (action_type, title, scheduled_at, status, payload_json)
@@ -178,29 +188,44 @@ export function createCivitaiShowcaseSchedule(
     const mainRow = selectById.get(info.lastInsertRowid) as ScheduleRow;
     created.push(mapRow(mainRow));
 
-    // Optional paired auto-hide job for publish/show actions
-    const hideSectionId =
+    // Optional paired finish job (hide or delete) for publish/show actions
+    const finishSectionId =
       req.actionType === 'upsert_section'
         ? req.payload.section?.id
         : req.actionType === 'set_visibility' && req.payload.enabled
         ? req.payload.sectionId
         : null;
-    if (autoHideIso && hideSectionId) {
+    if (autoHideIso && finishSectionId) {
       const sectionName =
-        req.payload.section?.title?.trim() || req.payload.sectionTitle?.trim() || hideSectionId;
-      const hidePayload: CivitaiShowcaseSchedulePayload = {
-        sectionId: hideSectionId,
-        sectionTitle: sectionName,
-        enabled: false,
-      };
-      const hideInfo = insertStmt.run(
-        'set_visibility',
-        `Hide: ${sectionName}`,
-        autoHideIso,
-        JSON.stringify(hidePayload)
-      );
-      const hideRow = selectById.get(hideInfo.lastInsertRowid) as ScheduleRow;
-      created.push(mapRow(hideRow));
+        req.payload.section?.title?.trim() || req.payload.sectionTitle?.trim() || finishSectionId;
+      if (finishAction === 'delete') {
+        const deletePayload: CivitaiShowcaseSchedulePayload = {
+          sectionId: finishSectionId,
+          sectionTitle: sectionName,
+        };
+        const deleteInfo = insertStmt.run(
+          'delete_section',
+          `Delete: ${sectionName}`,
+          autoHideIso,
+          JSON.stringify(deletePayload)
+        );
+        const deleteRow = selectById.get(deleteInfo.lastInsertRowid) as ScheduleRow;
+        created.push(mapRow(deleteRow));
+      } else {
+        const hidePayload: CivitaiShowcaseSchedulePayload = {
+          sectionId: finishSectionId,
+          sectionTitle: sectionName,
+          enabled: false,
+        };
+        const hideInfo = insertStmt.run(
+          'set_visibility',
+          `Hide: ${sectionName}`,
+          autoHideIso,
+          JSON.stringify(hidePayload)
+        );
+        const hideRow = selectById.get(hideInfo.lastInsertRowid) as ScheduleRow;
+        created.push(mapRow(hideRow));
+      }
     }
   });
   tx();
@@ -230,11 +255,15 @@ export function updateCivitaiShowcaseSchedule(
     : existing.scheduled_at;
   const nextTitle = patch.title?.trim() || existing.title;
 
+  // Reset retryCount when manually rescheduled so the job gets a fresh automatic retry budget
+  const parsedExisting = mapRow(existing);
+  const { retryCount: _clearedRetry, ...cleanPayload } = parsedExisting.payload;
+
   db.prepare(
     `UPDATE civitai_showcase_schedules
-     SET scheduled_at = ?, title = ?, status = 'pending', last_error = NULL, updated_at = datetime('now')
+     SET scheduled_at = ?, title = ?, payload_json = ?, status = 'pending', last_error = NULL, updated_at = datetime('now')
      WHERE id = ?`
-  ).run(nextScheduledAt, nextTitle, id);
+  ).run(nextScheduledAt, nextTitle, JSON.stringify(cleanPayload), id);
 
   const updated = db
     .prepare(`SELECT * FROM civitai_showcase_schedules WHERE id = ?`)
@@ -314,6 +343,24 @@ async function applyShowcaseSchedulePayload(
 
     await saveCivitaiShowcaseSections({
       sections: live.sections,
+      profileSectionsSettings: nextSettings,
+    });
+    return;
+  }
+
+  if (actionType === 'delete_section' && payload.sectionId) {
+    const key = `custom:${payload.sectionId}`;
+    const nextSections = live.sections.filter((s) => s.id !== payload.sectionId);
+    const nextSettings = live.profileSectionsSettings.filter((s) => s.key !== key);
+    if (
+      nextSections.length === live.sections.length &&
+      nextSettings.length === live.profileSectionsSettings.length
+    ) {
+      // Already removed from Civitai; treat as idempotent success
+      return;
+    }
+    await saveCivitaiShowcaseSections({
+      sections: nextSections,
       profileSectionsSettings: nextSettings,
     });
   }

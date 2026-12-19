@@ -93,7 +93,11 @@ export interface AddItemToCivitaiShowcaseResponse {
   state: CivitaiShowcaseStateResponse;
 }
 
-export type CivitaiShowcaseScheduleActionType = 'upsert_section' | 'set_visibility' | 'add_item';
+export type CivitaiShowcaseScheduleActionType =
+  | 'upsert_section'
+  | 'set_visibility'
+  | 'delete_section'
+  | 'add_item';
 
 export type CivitaiShowcaseScheduleStatus =
   | 'pending'
@@ -142,8 +146,10 @@ export interface CreateCivitaiShowcaseScheduleRequest {
   title?: string;
   scheduledAt: string;
   payload: CivitaiShowcaseSchedulePayload;
-  /** Optional second timestamp that auto-queues a paired hide (`set_visibility: false`) job. */
+  /** Optional finish timestamp that auto-queues a paired hide or delete job. */
   autoHideAt?: string | null;
+  /** Whether the paired finish job hides the section (`'hide'`, default) or permanently deletes it (`'delete'`). */
+  autoFinishAction?: 'hide' | 'delete';
 }
 
 export interface UpdateCivitaiShowcaseScheduleRequest {

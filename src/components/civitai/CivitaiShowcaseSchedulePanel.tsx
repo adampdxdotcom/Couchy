@@ -3,13 +3,10 @@ import {
   AlertTriangle,
   CalendarClock,
   CalendarDays,
-  CheckCircle2,
-  Clock,
   Eye,
   EyeOff,
   Loader2,
   Lock,
-  Play,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -33,6 +30,9 @@ import {
   formatShortScheduleBadge,
   getShowcaseReleaseLock,
 } from './civitaiShowcaseReleaseUtils.ts';
+import { CivitaiShowcaseScheduleQueueList } from './CivitaiShowcaseScheduleQueueList.tsx';
+
+type ScheduleMode = 'publish' | 'hide' | 'delete';
 
 interface CivitaiShowcaseSchedulePanelProps {
   selectedSection: CivitaiShowcaseSection | null;
@@ -47,7 +47,7 @@ interface CivitaiShowcaseSchedulePanelProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
-function getDefaultAutoHideLocalValue(startLocal: string): string {
+function getDefaultFinishLocalValue(startLocal: string): string {
   const baseMs = Date.parse(startLocal);
   const start = Number.isFinite(baseMs) ? baseMs : Date.now();
   return toDateTimeLocalValue(new Date(start + 7 * 24 * 60 * 60 * 1000));
@@ -55,8 +55,8 @@ function getDefaultAutoHideLocalValue(startLocal: string): string {
 
 /**
  * Scheduling panel inside the Showcase Manager tab.
- * Lets the creator schedule publishing/showing or hiding a showcase section (with optional
- * auto-hide end date) and manage pending/recent Couchy-orchestrated showcase jobs.
+ * Supports Start & Finish scheduling (Publish/Show paired with Hide or Delete), standalone Hide/Delete
+ * for live or queued sections, release-time lockouts, and inline queue rescheduling.
  */
 export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanelProps> = ({
   selectedSection,
@@ -70,11 +70,12 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
   onOpenScheduleTab,
   onPushToast,
 }) => {
-  const [mode, setMode] = useState<'publish' | 'hide'>('publish');
+  const [mode, setMode] = useState<ScheduleMode>('publish');
   const [startLocal, setStartLocal] = useState<string>(getDefaultScheduleLocalValue);
-  const [enableAutoHide, setEnableAutoHide] = useState<boolean>(false);
-  const [autoHideLocal, setAutoHideLocal] = useState<string>(() =>
-    getDefaultAutoHideLocalValue(getDefaultScheduleLocalValue())
+  const [enableFinish, setEnableFinish] = useState<boolean>(false);
+  const [finishAction, setFinishAction] = useState<'hide' | 'delete'>('hide');
+  const [finishLocal, setFinishLocal] = useState<string>(() =>
+    getDefaultFinishLocalValue(getDefaultScheduleLocalValue())
   );
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -86,63 +87,109 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     [selectedSection, catalogItems]
   );
 
-  const minPublishLocal = useMemo(
-    () => (releaseLock ? toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs)) : undefined),
-    [releaseLock]
-  );
+  // Detect if the selected section already has a pending Publish job so Hide/Delete can be queued too
+  const pendingPublishForSelected = useMemo(() => {
+    if (!selectedSection) return null;
+    return (
+      schedules.find(
+        (s) =>
+          (s.status === 'pending' || s.status === 'failed') &&
+          s.actionType === 'upsert_section' &&
+          s.payload.section?.id === selectedSection.id
+      ) ?? null
+    );
+  }, [schedules, selectedSection]);
 
-  const releaseNounPlural = selectedSection?.type === 'Image' ? 'Photos' : `${selectedSection?.type ?? 'Item'}s`;
+  const canScheduleFinishMode = sectionExistsOnCivitai || Boolean(pendingPublishForSelected);
 
-  // Auto-advance the start picker whenever unreleased items push the earliest valid time forward
+  // If the section is not yet live on Civitai, a standalone Hide/Delete must happen after its queued Publish
+  const minFinishModeMs = useMemo(() => {
+    if (sectionExistsOnCivitai || !pendingPublishForSelected) return null;
+    const ms = Date.parse(pendingPublishForSelected.scheduledAt);
+    return Number.isFinite(ms) ? ms + 60 * 1000 : null;
+  }, [sectionExistsOnCivitai, pendingPublishForSelected]);
+
+  const minStartLocal = useMemo(() => {
+    if (mode === 'publish' && releaseLock) {
+      return toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
+    }
+    if ((mode === 'hide' || mode === 'delete') && minFinishModeMs) {
+      return toDateTimeLocalValue(new Date(minFinishModeMs));
+    }
+    return undefined;
+  }, [mode, releaseLock, minFinishModeMs]);
+
+  const releaseNounPlural =
+    selectedSection?.type === 'Image' ? 'Photos' : `${selectedSection?.type ?? 'Item'}s`;
+
+  // Reset to publish mode if switching to a brand-new section that is neither live nor queued
   useEffect(() => {
-    if (mode !== 'publish' || !releaseLock) return;
+    if (!canScheduleFinishMode && (mode === 'hide' || mode === 'delete')) {
+      setMode('publish');
+    }
+  }, [canScheduleFinishMode, mode]);
+
+  // Auto-advance the start picker whenever unreleased items or a queued publish push the floor forward
+  useEffect(() => {
+    const floorMs =
+      mode === 'publish' && releaseLock
+        ? releaseLock.earliestAllowedMs
+        : (mode === 'hide' || mode === 'delete') && minFinishModeMs
+        ? minFinishModeMs
+        : null;
+    if (!floorMs) return;
+
     const currentIso = localDateTimeToIso(startLocal);
     const currentMs = currentIso ? Date.parse(currentIso) : NaN;
-    if (!Number.isFinite(currentMs) || currentMs < releaseLock.earliestAllowedMs) {
-      const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
+    if (!Number.isFinite(currentMs) || currentMs < floorMs) {
+      const snappedLocal = toDateTimeLocalValue(
+        new Date(mode === 'publish' ? floorMs : floorMs + 7 * 24 * 60 * 60 * 1000)
+      );
       setStartLocal(snappedLocal);
-      if (enableAutoHide) {
-        const hideIso = localDateTimeToIso(autoHideLocal);
-        if (!hideIso || Date.parse(hideIso) <= releaseLock.earliestAllowedMs) {
-          setAutoHideLocal(getDefaultAutoHideLocalValue(snappedLocal));
+      if (mode === 'publish' && enableFinish) {
+        const endIso = localDateTimeToIso(finishLocal);
+        if (!endIso || Date.parse(endIso) <= floorMs) {
+          setFinishLocal(getDefaultFinishLocalValue(snappedLocal));
         }
       }
     }
-  }, [mode, releaseLock, startLocal, enableAutoHide, autoHideLocal]);
-
-  const { pendingOrFailed, completed } = useMemo(() => {
-    const active: CivitaiShowcaseScheduleRecord[] = [];
-    const done: CivitaiShowcaseScheduleRecord[] = [];
-    for (const item of schedules) {
-      if (item.status === 'completed') done.push(item);
-      else active.push(item);
-    }
-    return { pendingOrFailed: active, completed: done.slice(0, 6) };
-  }, [schedules]);
+  }, [mode, releaseLock, minFinishModeMs, startLocal, enableFinish, finishLocal]);
 
   const submitSectionSchedule = async (
-    targetMode: 'publish' | 'hide',
+    targetMode: ScheduleMode,
     startIso: string,
-    autoHideIso: string | null
+    pairedFinishIso: string | null,
+    pairedFinishAction: 'hide' | 'delete'
   ) => {
     if (!selectedSection || isSubmitting) return;
     setIsSubmitting(true);
     try {
+      const sectionTitle = selectedSection.title.trim() || selectedSection.id;
       if (targetMode === 'hide') {
         await api.createCivitaiShowcaseSchedule({
           actionType: 'set_visibility',
           scheduledAt: startIso,
           payload: {
             sectionId: selectedSection.id,
-            sectionTitle: selectedSection.title.trim() || selectedSection.id,
+            sectionTitle,
             enabled: false,
+          },
+        });
+      } else if (targetMode === 'delete') {
+        await api.createCivitaiShowcaseSchedule({
+          actionType: 'delete_section',
+          scheduledAt: startIso,
+          payload: {
+            sectionId: selectedSection.id,
+            sectionTitle,
           },
         });
       } else {
         await api.createCivitaiShowcaseSchedule({
           actionType: 'upsert_section',
           scheduledAt: startIso,
-          autoHideAt: autoHideIso,
+          autoHideAt: pairedFinishIso,
+          autoFinishAction: pairedFinishAction,
           payload: {
             section: selectedSection,
             setting: {
@@ -156,12 +203,18 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
       notifyCivitaiShowcaseSchedulesChanged();
       await onSchedulesChanged();
       const when = formatDateTimeLabel(startIso) ?? startIso;
-      onPushToast?.(
-        autoHideIso
-          ? `Scheduled "${selectedSection.title}" for ${when} (with auto-hide).`
-          : `Scheduled "${selectedSection.title}" for ${when}.`,
-        'success'
-      );
+      if (targetMode === 'delete') {
+        onPushToast?.(`Scheduled deletion of "${sectionTitle}" for ${when}.`, 'success');
+      } else if (targetMode === 'hide') {
+        onPushToast?.(`Scheduled hiding "${sectionTitle}" for ${when}.`, 'success');
+      } else if (pairedFinishIso) {
+        onPushToast?.(
+          `Scheduled "${sectionTitle}" for ${when} (auto-${pairedFinishAction} enabled).`,
+          'success'
+        );
+      } else {
+        onPushToast?.(`Scheduled "${sectionTitle}" for ${when}.`, 'success');
+      }
     } catch (err: unknown) {
       const msg = getErrorMessage(err, 'Failed to schedule showcase update.');
       setLocalError(msg);
@@ -189,16 +242,23 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
       return;
     }
 
-    let autoHideIso: string | null = null;
-    if (mode === 'publish' && enableAutoHide) {
-      autoHideIso = localDateTimeToIso(autoHideLocal);
-      if (!autoHideIso || Date.parse(autoHideIso) <= Date.parse(startIso)) {
-        setLocalError('Auto-hide time must be after the publish time.');
+    if ((mode === 'hide' || mode === 'delete') && minFinishModeMs && Date.parse(startIso) < minFinishModeMs) {
+      setLocalError(
+        `${mode === 'delete' ? 'Delete' : 'Hide'} time must be after the queued publish time (${formatShortScheduleBadge(pendingPublishForSelected?.scheduledAt)}).`
+      );
+      return;
+    }
+
+    let pairedFinishIso: string | null = null;
+    if (mode === 'publish' && enableFinish) {
+      pairedFinishIso = localDateTimeToIso(finishLocal);
+      if (!pairedFinishIso || Date.parse(pairedFinishIso) <= Date.parse(startIso)) {
+        setLocalError('Finish time must be after the start time.');
         return;
       }
     }
 
-    await submitSectionSchedule(mode, startIso, autoHideIso);
+    await submitSectionSchedule(mode, startIso, pairedFinishIso, finishAction);
   };
 
   /** One-click publish sync: queues the section 2 minutes after its latest scheduled item. */
@@ -209,18 +269,83 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
     setStartLocal(snappedLocal);
 
-    let autoHideIso: string | null = null;
-    if (enableAutoHide) {
-      const candidate = localDateTimeToIso(autoHideLocal);
+    let pairedFinishIso: string | null = null;
+    if (enableFinish) {
+      const candidate = localDateTimeToIso(finishLocal);
       if (candidate && Date.parse(candidate) > releaseLock.earliestAllowedMs) {
-        autoHideIso = candidate;
+        pairedFinishIso = candidate;
       } else {
-        setLocalError('Auto-hide time must be after the synced release time.');
+        setLocalError('Finish time must be after the synced start time.');
         return;
       }
     }
 
-    await submitSectionSchedule('publish', releaseLock.earliestAllowedIso, autoHideIso);
+    await submitSectionSchedule(
+      'publish',
+      releaseLock.earliestAllowedIso,
+      pairedFinishIso,
+      finishAction
+    );
+  };
+
+  const handleReschedule = async (item: CivitaiShowcaseScheduleRecord, newIso: string) => {
+    if (busyId !== null) return;
+    setBusyId(item.id);
+    setLocalError(null);
+    try {
+      await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: newIso });
+      notifyCivitaiShowcaseSchedulesChanged();
+      await onSchedulesChanged();
+      onPushToast?.(
+        `Rescheduled "${item.title}" to ${formatDateTimeLabel(newIso) ?? newIso}.`,
+        'success'
+      );
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to reschedule showcase job.');
+      setLocalError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddFinishForQueued = async (
+    publishItem: CivitaiShowcaseScheduleRecord,
+    action: 'hide' | 'delete',
+    finishIso: string
+  ) => {
+    const sectionId = publishItem.payload.section?.id;
+    if (!sectionId || busyId !== null) return;
+    const sectionTitle = publishItem.payload.section?.title?.trim() || sectionId;
+    setBusyId(publishItem.id);
+    setLocalError(null);
+    try {
+      if (action === 'delete') {
+        await api.createCivitaiShowcaseSchedule({
+          actionType: 'delete_section',
+          scheduledAt: finishIso,
+          payload: { sectionId, sectionTitle },
+        });
+      } else {
+        await api.createCivitaiShowcaseSchedule({
+          actionType: 'set_visibility',
+          scheduledAt: finishIso,
+          payload: { sectionId, sectionTitle, enabled: false },
+        });
+      }
+      notifyCivitaiShowcaseSchedulesChanged();
+      await onSchedulesChanged();
+      onPushToast?.(
+        `Scheduled ${action === 'delete' ? 'deletion' : 'hide'} of "${sectionTitle}" for ${formatDateTimeLabel(finishIso) ?? finishIso}.`,
+        'success'
+      );
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to schedule finish action.');
+      setLocalError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleRunNow = async (item: CivitaiShowcaseScheduleRecord) => {
@@ -259,17 +384,18 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     }
   };
 
+  const finishDisabledTooltip =
+    'Save this section to Civitai or queue a Publish schedule first before scheduling Hide/Delete';
+
   return (
     <div className="bg-zinc-900 border border-violet-500/35 rounded-xl p-4 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-zinc-800">
         <div className="flex items-center gap-2">
           <CalendarClock className="w-4 h-4 text-violet-400 shrink-0" />
           <div>
-            <h3 className="text-xs font-semibold text-zinc-100">
-              Couchy Showcase Scheduler
-            </h3>
+            <h3 className="text-xs font-semibold text-zinc-100">Couchy Showcase Scheduler</h3>
             <p className="text-[11px] text-zinc-400">
-              Runs automatically while Couchy is online (and catches up missed jobs on startup).
+              Schedule start &amp; finish times (hide or permanently delete) while Couchy is online.
             </p>
           </div>
         </div>
@@ -298,7 +424,10 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-0.5 text-[11px]">
               <button
                 type="button"
-                onClick={() => setMode('publish')}
+                onClick={() => {
+                  setMode('publish');
+                  setLocalError(null);
+                }}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
                   mode === 'publish'
                     ? 'bg-violet-600 text-white font-medium'
@@ -310,21 +439,41 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
               </button>
               <button
                 type="button"
-                disabled={!sectionExistsOnCivitai}
-                title={
-                  sectionExistsOnCivitai
-                    ? 'Hide this showcase section at the scheduled time'
-                    : 'Save section to Civitai first before scheduling a hide action'
-                }
-                onClick={() => setMode('hide')}
+                disabled={!canScheduleFinishMode}
+                title={canScheduleFinishMode ? 'Hide this showcase section at the scheduled time' : finishDisabledTooltip}
+                onClick={() => {
+                  setMode('hide');
+                  setLocalError(null);
+                }}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-40 transition-colors ${
                   mode === 'hide'
-                    ? 'bg-violet-600 text-white font-medium'
+                    ? 'bg-amber-600 text-white font-medium'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <EyeOff className="w-3 h-3" />
                 <span>Hide Section</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canScheduleFinishMode}
+                title={
+                  canScheduleFinishMode
+                    ? 'Permanently delete this showcase section from Civitai at the scheduled time'
+                    : finishDisabledTooltip
+                }
+                onClick={() => {
+                  setMode('delete');
+                  setLocalError(null);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-40 transition-colors ${
+                  mode === 'delete'
+                    ? 'bg-rose-600 text-white font-medium'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Delete Section</span>
               </button>
             </div>
           </div>
@@ -346,7 +495,7 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
                     ({releaseLock.latestItem.title}).
                   </div>
                   <div className="text-[10px] text-violet-300/90 mt-0.5">
-                    Publish time is locked until{' '}
+                    Start time is locked until{' '}
                     <span className="font-mono text-violet-100">
                       {formatShortScheduleBadge(releaseLock.earliestAllowedIso)}
                     </span>{' '}
@@ -370,15 +519,22 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             </div>
           )}
 
+          {mode === 'delete' && (
+            <div className="px-3 py-2 rounded-lg bg-rose-950/25 border border-rose-500/35 text-[11px] text-rose-200">
+              Permanently removes this section from your Civitai profile at the scheduled time,
+              freeing up its slot in your 10-section limit.
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label className="block text-[10px] font-medium text-zinc-400 mb-1">
-                {mode === 'publish' ? 'Go Live At' : 'Hide At'}
+                {mode === 'publish' ? 'Start (Go Live At)' : mode === 'hide' ? 'Hide At' : 'Delete At'}
               </label>
               <input
                 type="datetime-local"
                 value={startLocal}
-                min={mode === 'publish' ? minPublishLocal : undefined}
+                min={minStartLocal}
                 onChange={(e) => {
                   setStartLocal(e.target.value);
                   setLocalError(null);
@@ -388,36 +544,69 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             </div>
 
             {mode === 'publish' && (
-              <div className="flex flex-wrap items-end gap-2">
+              <div className="flex flex-wrap items-end gap-2.5">
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer pb-2">
                   <input
                     type="checkbox"
-                    checked={enableAutoHide}
+                    checked={enableFinish}
                     onChange={(e) => {
                       const next = e.target.checked;
-                      setEnableAutoHide(next);
-                      if (next) setAutoHideLocal(getDefaultAutoHideLocalValue(startLocal));
+                      setEnableFinish(next);
+                      if (next) setFinishLocal(getDefaultFinishLocalValue(startLocal));
                     }}
                     className="rounded border-zinc-700 bg-zinc-900 text-violet-500"
                   />
-                  <span>Auto-hide later</span>
+                  <span>Schedule finish</span>
                 </label>
 
-                {enableAutoHide && (
-                  <div>
-                    <label className="block text-[10px] font-medium text-zinc-400 mb-1">
-                      Hide At
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={autoHideLocal}
-                      onChange={(e) => {
-                        setAutoHideLocal(e.target.value);
-                        setLocalError(null);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                    />
-                  </div>
+                {enableFinish && (
+                  <>
+                    <div>
+                      <label className="block text-[10px] font-medium text-zinc-400 mb-1">
+                        Finish Action
+                      </label>
+                      <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-700 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setFinishAction('hide')}
+                          className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                            finishAction === 'hide'
+                              ? 'bg-amber-600 text-white font-medium'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          Hide
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFinishAction('delete')}
+                          className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                            finishAction === 'delete'
+                              ? 'bg-rose-600 text-white font-medium'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-medium text-zinc-400 mb-1">
+                        {finishAction === 'delete' ? 'Delete At' : 'Hide At'}
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={finishLocal}
+                        min={startLocal}
+                        onChange={(e) => {
+                          setFinishLocal(e.target.value);
+                          setLocalError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
+                      />
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -425,20 +614,36 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium disabled:opacity-50 cursor-pointer transition-colors"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-white text-xs font-medium disabled:opacity-50 cursor-pointer transition-colors ${
+                mode === 'delete'
+                  ? 'bg-rose-600 hover:bg-rose-500'
+                  : mode === 'hide'
+                  ? 'bg-amber-600 hover:bg-amber-500'
+                  : 'bg-violet-600 hover:bg-violet-500'
+              }`}
             >
               {isSubmitting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : mode === 'delete' ? (
+                <Trash2 className="w-3.5 h-3.5" />
               ) : (
                 <CalendarClock className="w-3.5 h-3.5" />
               )}
-              <span>Queue Schedule</span>
+              <span>
+                {mode === 'delete'
+                  ? 'Queue Delete'
+                  : mode === 'hide'
+                  ? 'Queue Hide'
+                  : enableFinish
+                  ? 'Queue Start & Finish'
+                  : 'Queue Schedule'}
+              </span>
             </button>
           </div>
         </form>
       ) : (
         <div className="text-[11px] text-zinc-500">
-          Select a showcase section below to schedule when it publishes or hides.
+          Select a showcase section below to schedule when it publishes, hides, or deletes.
         </div>
       )}
 
@@ -449,122 +654,16 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
         </div>
       )}
 
-      {/* Active & Recent Queue */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="font-semibold uppercase tracking-wider text-zinc-400">
-            Scheduled Queue ({pendingOrFailed.length})
-          </span>
-          {isLoading && <Loader2 className="w-3.5 h-3.5 text-violet-400 animate-spin" />}
-        </div>
-
-        {pendingOrFailed.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-3 text-[11px] text-zinc-500">
-            No pending showcase schedules. Queue a section drop above or use “Schedule for later”
-            inside any item’s Showcase popover.
-          </div>
-        ) : (
-          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-            {pendingOrFailed.map((item) => {
-              const isFailed = item.status === 'failed';
-              const isBusy = busyId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border ${
-                    isFailed
-                      ? 'bg-rose-950/20 border-rose-800/50'
-                      : 'bg-zinc-950/75 border-zinc-800'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {isFailed ? (
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      ) : (
-                        <Clock className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                      )}
-                      <span className="text-xs font-medium text-zinc-100 truncate">
-                        {item.title}
-                      </span>
-                    </div>
-                    <div className="text-[10px] font-mono text-zinc-400 mt-0.5">
-                      {formatDateTimeLabel(item.scheduledAt) ?? item.scheduledAt}
-                      {item.lastError ? (
-                        <span
-                          className={`font-sans ${isFailed ? 'text-rose-300' : 'text-amber-300'}`}
-                        >
-                          {' '}
-                          · {item.lastError}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleRunNow(item)}
-                      title="Run immediately on Civitai"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-emerald-600/25 border border-zinc-800 hover:border-emerald-500/50 text-[11px] text-emerald-300 cursor-pointer disabled:opacity-40 transition-colors"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Play className="w-3 h-3" />
-                      )}
-                      <span>Run Now</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleDelete(item)}
-                      title="Cancel scheduled job"
-                      className="p-1.5 rounded-md text-zinc-400 hover:text-rose-300 hover:bg-rose-950/40 cursor-pointer disabled:opacity-40 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {completed.length > 0 && (
-          <div className="pt-2 border-t border-zinc-800/70 space-y-1">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Recently Executed
-            </div>
-            {completed.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-zinc-950/40 border border-zinc-800/60 text-[11px] text-zinc-400"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-500/80 shrink-0" />
-                  <span className="truncate">{item.title}</span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[10px] text-zinc-500">
-                    {formatDateTimeLabel(item.executedAt ?? item.scheduledAt)}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busyId === item.id}
-                    onClick={() => void handleDelete(item)}
-                    title="Dismiss from history"
-                    className="text-zinc-600 hover:text-zinc-300 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Active & Recent Queue with inline time editing & quick +Finish */}
+      <CivitaiShowcaseScheduleQueueList
+        schedules={schedules}
+        isLoading={isLoading}
+        busyId={busyId}
+        onReschedule={handleReschedule}
+        onAddFinish={handleAddFinishForQueued}
+        onRunNow={handleRunNow}
+        onDelete={handleDelete}
+      />
     </div>
   );
 };

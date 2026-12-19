@@ -86,6 +86,7 @@ civitaiShowcaseRouter.post('/schedules', (req, res) => {
       scheduledAt: req.body?.scheduledAt,
       payload: req.body?.payload,
       autoHideAt: req.body?.autoHideAt ?? null,
+      autoFinishAction: req.body?.autoFinishAction === 'delete' ? 'delete' : 'hide',
     });
     res.status(201).json(result);
   } catch (err: unknown) {
