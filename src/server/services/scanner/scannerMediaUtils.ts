@@ -8,10 +8,25 @@ import { pathExistsAsync } from '../fsWalkService.ts';
 import { getBoolSetting, setBoolSetting } from '../settingsService.ts';
 import { invalidateStorageUsageStatsCache } from '../storageStatsService.ts';
 import { normalizeHttpUrl } from '../../../shared/utils.ts';
+import {
+  cleanupStaleThumbnailTempFiles,
+  isValidWebpThumbnail,
+} from './thumbnailHealthService.ts';
 
 export const SUPPORTED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
 let isThumbnailMigrationRunning = false;
+let tempFileCounter = 0;
+
+interface ThumbnailBuildResult {
+  thumbPath: string | null;
+  width: number;
+  height: number;
+  format: string;
+}
+
+// Coalesces concurrent thumbnail builds for the same content hash so watcher, poller, and HTTP requests never race
+const inflightThumbnailBuilds = new Map<string, Promise<ThumbnailBuildResult>>();
 
 /**
  * Computes SHA-256 hash of a file without modifying it.
@@ -24,41 +39,66 @@ export function computeFileSha256(filePath: string): string {
 }
 
 /**
- * Generates a WebP thumbnail (384px max on the long side) in data/thumbnails.
+ * Generates a WebP thumbnail (384px max on the long side) in data/thumbnails using
+ * atomic temp-file replacement and in-flight deduplication to prevent partial reads.
  */
 export async function ensureWebpThumbnail(
   sourceFile: string,
   contentHash: string,
   forceOverwrite = false
-): Promise<{
-  thumbPath: string | null;
-  width: number;
-  height: number;
-  format: string;
-}> {
-  fs.mkdirSync(appConfig.thumbnailPath, { recursive: true });
-  const thumbFile = path.join(appConfig.thumbnailPath, `${contentHash}.webp`);
-  try {
-    const metadata = await sharp(sourceFile).metadata();
-    const width = metadata.width || 0;
-    const height = metadata.height || 0;
-    if (width <= 0 || height <= 0) {
+): Promise<ThumbnailBuildResult> {
+  const existingBuild = inflightThumbnailBuilds.get(contentHash);
+  if (existingBuild && !forceOverwrite) {
+    return existingBuild;
+  }
+
+  const runBuild = async (): Promise<ThumbnailBuildResult> => {
+    fs.mkdirSync(appConfig.thumbnailPath, { recursive: true });
+    const thumbFile = path.join(appConfig.thumbnailPath, `${contentHash}.webp`);
+    const tmpFile = path.join(
+      appConfig.thumbnailPath,
+      `${contentHash}.webp.${process.pid}.${++tempFileCounter}.tmp`
+    );
+
+    try {
+      const metadata = await sharp(sourceFile).metadata();
+      const width = metadata.width || 0;
+      const height = metadata.height || 0;
+      if (width <= 0 || height <= 0) {
+        return { thumbPath: null, width: 0, height: 0, format: 'PNG' };
+      }
+      const format = (metadata.format || path.extname(sourceFile).slice(1)).toUpperCase();
+
+      const thumbHealthy = !forceOverwrite && (await isValidWebpThumbnail(thumbFile));
+      if (!thumbHealthy) {
+        await sharp(sourceFile)
+          .resize({ width: 384, height: 384, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 80 })
+          .toFile(tmpFile);
+
+        if (!(await isValidWebpThumbnail(tmpFile))) {
+          await fs.promises.unlink(tmpFile).catch(() => {});
+          return { thumbPath: null, width, height, format };
+        }
+
+        // Atomic swap ensures HTTP readers never observe a half-written WebP file
+        await fs.promises.rename(tmpFile, thumbFile);
+        invalidateStorageUsageStatsCache();
+      }
+      return { thumbPath: thumbFile, width, height, format };
+    } catch {
+      await fs.promises.unlink(tmpFile).catch(() => {});
       return { thumbPath: null, width: 0, height: 0, format: 'PNG' };
     }
-    const format = (metadata.format || path.extname(sourceFile).slice(1)).toUpperCase();
+  };
 
-    const thumbExisted = await pathExistsAsync(thumbFile);
-    if (forceOverwrite || !thumbExisted) {
-      await sharp(sourceFile)
-        .resize({ width: 384, height: 384, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 80 })
-        .toFile(thumbFile);
-      invalidateStorageUsageStatsCache();
+  const promise = runBuild().finally(() => {
+    if (inflightThumbnailBuilds.get(contentHash) === promise) {
+      inflightThumbnailBuilds.delete(contentHash);
     }
-    return { thumbPath: thumbFile, width, height, format };
-  } catch {
-    return { thumbPath: null, width: 0, height: 0, format: 'PNG' };
-  }
+  });
+  inflightThumbnailBuilds.set(contentHash, promise);
+  return promise;
 }
 
 /**
@@ -276,6 +316,7 @@ export async function runBackgroundThumbnailMigration(): Promise<void> {
   isThumbnailMigrationRunning = true;
 
   try {
+    await cleanupStaleThumbnailTempFiles();
     const forceRebuildAll = !getBoolSetting('thumb_migration_384_v1', false);
 
     const rows = db
@@ -298,12 +339,16 @@ export async function runBackgroundThumbnailMigration(): Promise<void> {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const expectedThumb = path.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
-      const thumbExists = fs.existsSync(expectedThumb);
+      const thumbHealthy = !forceRebuildAll && (await isValidWebpThumbnail(expectedThumb));
 
-      if (forceRebuildAll || !thumbExists || row.thumbnail_path !== expectedThumb) {
+      if (forceRebuildAll || !thumbHealthy || row.thumbnail_path !== expectedThumb) {
         const origPath = resolveImageDiskPath(row);
         if (fs.existsSync(origPath)) {
-          const { thumbPath } = await ensureWebpThumbnail(origPath, row.content_hash, forceRebuildAll);
+          const { thumbPath } = await ensureWebpThumbnail(
+            origPath,
+            row.content_hash,
+            forceRebuildAll || !thumbHealthy
+          );
           if (thumbPath && row.thumbnail_path !== thumbPath) {
             updateStmt.run(thumbPath, row.id);
           }

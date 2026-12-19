@@ -17,6 +17,15 @@ export {
   runBackgroundThumbnailMigration,
 } from './scanner/scannerMediaUtils.ts';
 
+export type { ThumbnailVerifyResult } from './scanner/thumbnailHealthService.ts';
+export {
+  isValidWebpThumbnail,
+  isValidWebpThumbnailSync,
+  startThumbnailHealthScheduler,
+  stopThumbnailHealthScheduler,
+  verifyAndRepairThumbnails,
+} from './scanner/thumbnailHealthService.ts';
+
 export {
   recomputeImageDependencyStatus,
   resolveAppearanceForCharacter,

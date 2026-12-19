@@ -7,6 +7,7 @@ import {
   getActiveScanStatus,
   runDirectoryScan,
   startFilesystemWatcher,
+  verifyAndRepairThumbnails,
 } from '../services/scannerService.ts';
 import {
   scheduleDebouncedModelSync,
@@ -349,6 +350,24 @@ systemRouter.post('/scans/trigger', async (req, res) => {
 systemRouter.get('/scans', (_req, res) => {
   const history = db.prepare('SELECT * FROM scan_jobs ORDER BY id DESC LIMIT 20').all();
   res.json({ active: getActiveScanStatus(), history });
+});
+
+/**
+ * POST /api/thumbnails/verify
+ * Verifies WebP thumbnail headers/sizes and atomically repairs missing or corrupt files.
+ */
+systemRouter.post('/thumbnails/verify', async (req, res) => {
+  try {
+    const mode = req.body?.mode === 'recent' ? 'recent' : 'full';
+    const recentHours =
+      typeof req.body?.recentHours === 'number' && Number.isFinite(req.body.recentHours)
+        ? req.body.recentHours
+        : undefined;
+    const result = await verifyAndRepairThumbnails({ mode, recentHours });
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to verify thumbnails') });
+  }
 });
 
 /**

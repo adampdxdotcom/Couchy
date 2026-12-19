@@ -23,6 +23,7 @@ import type {
 import { formatImageAspectRatio } from '../../shared/utils.ts';
 import type { GalleryViewLayout } from '../GalleryFilterBar.tsx';
 import { PendingGhostOverlay } from './PendingGhostOverlay.tsx';
+import { handleThumbnailError } from '../../utils/thumbnailRetry.ts';
 import { GalleryModelLoraPills } from './GalleryModelLoraPills.tsx';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 
@@ -190,6 +191,7 @@ export const GalleryImageCard: React.FC<GalleryImageCardProps> = React.memo(
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={(e) => handleThumbnailError(e, img.originalUrl)}
             className={`w-full ${
               layout === 'masonry' ? 'h-auto object-contain' : 'h-full object-cover'
             } transition-transform duration-200 group-hover:scale-[1.02]`}

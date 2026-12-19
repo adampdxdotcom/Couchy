@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   Layers,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ interface StorageRowProps {
   barColorClass: string;
   unitSingular: string;
   unitPlural: string;
+  action?: React.ReactNode;
 }
 
 const StorageMetricRow: React.FC<StorageRowProps> = ({
@@ -34,6 +36,7 @@ const StorageMetricRow: React.FC<StorageRowProps> = ({
   barColorClass,
   unitSingular,
   unitPlural,
+  action,
 }) => {
   const count = stat?.count ?? 0;
   const sizeBytes = stat?.sizeBytes ?? 0;
@@ -81,6 +84,8 @@ const StorageMetricRow: React.FC<StorageRowProps> = ({
           style={{ width: `${pct}%` }}
         />
       </div>
+
+      {action && <div className="pt-0.5">{action}</div>}
     </div>
   );
 };
@@ -93,6 +98,8 @@ export const StorageUsageCard: React.FC = () => {
   const [data, setData] = useState<StorageUsageStatsResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [isVerifyingThumbs, setIsVerifyingThumbs] = useState<boolean>(false);
+  const [thumbVerifyNote, setThumbVerifyNote] = useState<string | null>(null);
 
   const fetchStorageStats = useCallback(async () => {
     setIsLoading(true);
@@ -106,6 +113,32 @@ export const StorageUsageCard: React.FC = () => {
       setIsLoading(false);
     }
   }, []);
+
+  const handleVerifyThumbnails = useCallback(async () => {
+    if (isVerifyingThumbs) return;
+    setIsVerifyingThumbs(true);
+    setThumbVerifyNote(null);
+    try {
+      const res = await api.verifyThumbnails('full');
+      if (res.skippedAlreadyRunning) {
+        setThumbVerifyNote('A thumbnail verification pass is already running.');
+      } else {
+        const repairedText =
+          res.repaired > 0 ? `repaired ${res.repaired.toLocaleString()}` : 'all healthy';
+        const failedText = res.failed > 0 ? ` · ${res.failed} failed` : '';
+        setThumbVerifyNote(
+          `Checked ${res.scanned.toLocaleString()} (${repairedText}${failedText})`
+        );
+        if (res.repaired > 0) {
+          void fetchStorageStats();
+        }
+      }
+    } catch (err: unknown) {
+      setThumbVerifyNote(getErrorMessage(err, 'Thumbnail verification failed.'));
+    } finally {
+      setIsVerifyingThumbs(false);
+    }
+  }, [fetchStorageStats, isVerifyingThumbs]);
 
   useEffect(() => {
     fetchStorageStats();
@@ -231,11 +264,30 @@ export const StorageUsageCard: React.FC = () => {
           <StorageMetricRow
             icon={<Layers className="w-3.5 h-3.5 text-teal-400" />}
             label="Thumbnails"
+            sublabel="Auto-checked every 30m (recent) & on startup"
             stat={data?.local.thumbnails}
             totalBytes={totalTracked}
             barColorClass="bg-teal-400"
             unitSingular="thumbnail"
             unitPlural="thumbnails"
+            action={
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-zinc-400 truncate">
+                  {thumbVerifyNote ?? 'Run a full-library integrity check anytime'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleVerifyThumbnails()}
+                  disabled={isVerifyingThumbs}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-200 text-[11px] font-medium cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <ShieldCheck
+                    className={`w-3 h-3 text-teal-400 ${isVerifyingThumbs ? 'animate-pulse' : ''}`}
+                  />
+                  <span>{isVerifyingThumbs ? 'Verifying…' : 'Verify Thumbnails'}</span>
+                </button>
+              </div>
+            }
           />
 
           <StorageMetricRow

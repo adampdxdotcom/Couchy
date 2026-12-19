@@ -17,6 +17,7 @@ import {
   computeFileSha256,
   ensureWebpThumbnail,
 } from './scannerMediaUtils.ts';
+import { isValidWebpThumbnail } from './thumbnailHealthService.ts';
 import {
   confirmImageCharacterLink,
   recomputeImageDependencyStatus,
@@ -78,8 +79,13 @@ export async function indexSingleImageFile(
       existingByPath.is_missing === 0
     ) {
       const expectedThumb = path.join(appConfig.thumbnailPath, `${existingByPath.content_hash}.webp`);
-      if (!(await pathExistsAsync(expectedThumb)) || existingByPath.thumbnail_path !== expectedThumb) {
-        const { thumbPath } = await ensureWebpThumbnail(fullPath, existingByPath.content_hash);
+      const thumbHealthy = await isValidWebpThumbnail(expectedThumb);
+      if (!thumbHealthy || existingByPath.thumbnail_path !== expectedThumb) {
+        const { thumbPath } = await ensureWebpThumbnail(
+          fullPath,
+          existingByPath.content_hash,
+          !thumbHealthy
+        );
         if (thumbPath) {
           db.prepare('UPDATE images SET thumbnail_path = ? WHERE id = ?').run(
             thumbPath,

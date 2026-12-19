@@ -88,6 +88,21 @@ export const systemApi = {
   getScans: () =>
     requestJson<{ active: ScanJobRecord | null; history: ScanJobRecord[] }>('/api/scans'),
 
+  verifyThumbnails: (mode: 'full' | 'recent' = 'full') =>
+    requestJson<{
+      mode: 'full' | 'recent';
+      scanned: number;
+      valid: number;
+      repaired: number;
+      missingOriginal: number;
+      failed: number;
+      skippedAlreadyRunning?: boolean;
+      durationMs: number;
+    }>('/api/thumbnails/verify', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+
   // Backups
   getBackups: () =>
     requestJson<{ integrityOk: boolean; backups: DatabaseBackupEntry[] }>('/api/backups'),

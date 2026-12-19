@@ -199,6 +199,7 @@ async function startServer() {
                 runBackgroundThumbnailMigration,
                 runDirectoryScan,
                 startFilesystemWatcher,
+                startThumbnailHealthScheduler,
               },
               { syncModelInventory },
               { startModelFilesystemWatcher },
@@ -230,6 +231,7 @@ async function startServer() {
             startCivitaiActivityScheduler();
 
             await runBackgroundThumbnailMigration();
+            startThumbnailHealthScheduler();
             await syncModelInventory();
             await scanAndCleanCopiedDownloads().catch(() => {});
             await runDirectoryScan('incremental');
@@ -278,7 +280,10 @@ async function startServer() {
         .then((m) => m.stopComfyUiWsMonitor())
         .catch(() => {}),
       import('./src/server/services/scannerService.ts')
-        .then((m) => m.stopFilesystemWatcher())
+        .then((m) => {
+          m.stopThumbnailHealthScheduler();
+          return m.stopFilesystemWatcher();
+        })
         .catch(() => {}),
       import('./src/server/services/downloadSchedulerService.ts')
         .then((m) => m.stopDownloadScheduler())

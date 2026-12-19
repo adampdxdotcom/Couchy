@@ -7,6 +7,7 @@ import type {
   QueuedGhostCardItem,
 } from '../../shared/types.ts';
 import { GhostCancelButton } from '../gallery/GhostCancelButton.tsx';
+import { handleThumbnailError } from '../../utils/thumbnailRetry.ts';
 
 interface SeriesIterationsStripProps {
   items: ImageSeriesItem[];
@@ -170,6 +171,7 @@ export const SeriesIterationsStrip: React.FC<SeriesIterationsStripProps> = ({
                 src={item.thumbnailUrl}
                 alt={item.filename}
                 referrerPolicy="no-referrer"
+                onError={(e) => handleThumbnailError(e, item.originalUrl)}
                 className="w-full h-full object-cover"
               />
               <span

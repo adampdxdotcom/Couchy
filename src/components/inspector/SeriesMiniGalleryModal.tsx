@@ -17,6 +17,7 @@ import type {
 import { normalizeHttpUrl } from '../../shared/utils.ts';
 import { GhostCancelButton } from '../gallery/GhostCancelButton.tsx';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
+import { handleThumbnailError } from '../../utils/thumbnailRetry.ts';
 
 interface SeriesMiniGalleryModalProps {
   items: ImageSeriesItem[];
@@ -140,6 +141,7 @@ export const SeriesMiniGalleryModal: React.FC<SeriesMiniGalleryModalProps> = ({
                         src={item.thumbnailUrl}
                         alt={item.filename}
                         referrerPolicy="no-referrer"
+                        onError={(e) => handleThumbnailError(e, item.originalUrl)}
                         className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                       />
                     </button>

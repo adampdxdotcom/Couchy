@@ -20,7 +20,11 @@ import {
   setExclusiveSeriesFavorite,
 } from '../services/seriesService.ts';
 import { ensureCharacterPortraitIfUnset } from '../services/characterService.ts';
-import { ensureWebpThumbnail, resolveImageDiskPath } from '../services/scannerService.ts';
+import {
+  ensureWebpThumbnail,
+  isValidWebpThumbnailSync,
+  resolveImageDiskPath,
+} from '../services/scannerService.ts';
 import { submitImageUpscale } from '../services/comfyuiService.ts';
 import {
   listUnseenCivitaiActivity,
@@ -213,8 +217,9 @@ imagesRouter.get('/:id/thumbnail', async (req, res) => {
   }
 
   const expectedThumbPath = path.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
+  const forceRebuild = req.query.retry === '1' || req.query.rebuild === '1';
 
-  if (fs.existsSync(expectedThumbPath)) {
+  if (!forceRebuild && isValidWebpThumbnailSync(expectedThumbPath)) {
     if (row.thumbnail_path !== expectedThumbPath) {
       db.prepare('UPDATE images SET thumbnail_path = ? WHERE id = ?').run(expectedThumbPath, row.id);
     }
@@ -226,17 +231,23 @@ imagesRouter.get('/:id/thumbnail', async (req, res) => {
 
   const origPath = resolveImageDiskPath(row);
   if (fs.existsSync(origPath)) {
-    const { thumbPath } = await ensureWebpThumbnail(origPath, row.content_hash);
-    if (thumbPath && fs.existsSync(thumbPath)) {
+    const { thumbPath } = await ensureWebpThumbnail(origPath, row.content_hash, true);
+    if (thumbPath && isValidWebpThumbnailSync(thumbPath)) {
       db.prepare('UPDATE images SET thumbnail_path = ? WHERE id = ?').run(thumbPath, row.id);
       res.setHeader('Content-Type', 'image/webp');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader(
+        'Cache-Control',
+        forceRebuild ? 'public, max-age=86400' : 'public, max-age=31536000, immutable'
+      );
       res.sendFile(path.resolve(thumbPath));
       return;
     }
+    // Never pin a fallback response with immutable browser caching
+    res.setHeader('Cache-Control', 'no-store');
     res.sendFile(origPath);
     return;
   }
+  res.setHeader('Cache-Control', 'no-store');
   res.status(404).end();
 });
 
