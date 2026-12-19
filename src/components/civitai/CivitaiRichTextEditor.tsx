@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
@@ -70,6 +70,11 @@ function sanitizeLinkUrl(raw: string): string | null {
   }
 }
 
+/** TipTap v3 sets `editor.schema = null` on destroy; guard every access against stale destroyed instances. */
+function isLiveEditor(instance: Editor | null | undefined): instance is Editor {
+  return Boolean(instance && !instance.isDestroyed && instance.schema);
+}
+
 /**
  * TipTap-based WYSIWYG rich-text editor producing Civitai-compatible sanitized HTML
  * (headings, inline emphasis, code blocks, text color, lists, alignment, rules, and links).
@@ -89,7 +94,11 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
   const [linkUrl, setLinkUrl] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
 
+  const normalizedValue = typeof value === 'string' ? value : '';
+
   const editor = useEditor({
+    // Defer instance creation to mount effect to avoid TipTap v3's 1ms pre-mount destroy race under Suspense
+    immediatelyRender: false,
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
@@ -116,32 +125,35 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       }),
       CivitaiPreservedBlock,
     ],
-    content: value || '',
+    content: normalizedValue,
     editable: !disabled,
     onUpdate: ({ editor: instance }) => {
+      if (!isLiveEditor(instance)) return;
       onChange(instance.isEmpty ? '' : instance.getHTML());
     },
   });
 
+  const liveEditor = isLiveEditor(editor) ? editor : null;
+
   // Sync editable flag when submission starts/ends without firing a spurious onUpdate
   useEffect(() => {
-    if (editor && editor.isEditable !== !disabled) {
+    if (isLiveEditor(editor) && editor.isEditable !== !disabled) {
       editor.setEditable(!disabled, false);
     }
   }, [editor, disabled]);
 
-  // Sync external clears/resets (e.g. switching LoRA or loading an existing article)
+  // Sync external clears/resets (e.g. switching LoRA or loading an existing article/model post)
   useEffect(() => {
-    if (!editor) return;
+    if (!isLiveEditor(editor)) return;
     const currentHtml = editor.isEmpty ? '' : editor.getHTML();
-    if (value !== currentHtml) {
-      editor.commands.setContent(value || '', { emitUpdate: false });
+    if (normalizedValue !== currentHtml) {
+      editor.commands.setContent(normalizedValue, { emitUpdate: false });
     }
-  }, [editor, value]);
+  }, [editor, normalizedValue]);
 
   // Insert uploaded gallery images when parent dispatches a new insertImageSignal
   useEffect(() => {
-    if (!editor || !insertImageSignal?.url) return;
+    if (!isLiveEditor(editor) || !insertImageSignal?.url) return;
     if (!/^https:\/\//i.test(insertImageSignal.url)) return;
     editor
       .chain()
@@ -154,8 +166,8 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
   }, [editor, insertImageSignal?.nonce]);
 
   const openLinkPopover = () => {
-    if (!editor || disabled) return;
-    const existingHref = String(editor.getAttributes('link').href || '');
+    if (!liveEditor || disabled) return;
+    const existingHref = String(liveEditor.getAttributes('link').href || '');
     setLinkUrl(existingHref);
     setLinkError(null);
     setShowColorMenu(false);
@@ -163,9 +175,9 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
   };
 
   const applyLink = () => {
-    if (!editor) return;
+    if (!liveEditor) return;
     if (!linkUrl.trim()) {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      liveEditor.chain().focus().extendMarkRange('link').unsetLink().run();
       setShowLinkInput(false);
       setLinkError(null);
       return;
@@ -175,7 +187,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
       setLinkError('Enter a valid http(s) or mailto URL.');
       return;
     }
-    editor.chain().focus().extendMarkRange('link').setLink({ href: safeUrl }).run();
+    liveEditor.chain().focus().extendMarkRange('link').setLink({ href: safeUrl }).run();
     setShowLinkInput(false);
     setLinkError(null);
   };
@@ -189,7 +201,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
 
   const groupClass = 'inline-flex items-center gap-0.5 p-0.5 rounded-md bg-zinc-950 border border-zinc-800/90';
 
-  const activeColor = (editor?.getAttributes('textStyle')?.color as string | undefined) || null;
+  const activeColor = (liveEditor?.getAttributes('textStyle')?.color as string | undefined) || null;
 
   return (
     <div
@@ -205,10 +217,10 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
             <button
               key={level}
               type="button"
-              disabled={!editor || disabled}
+              disabled={!liveEditor || disabled}
               title={`Heading ${level}`}
-              onClick={() => editor?.chain().focus().toggleHeading({ level }).run()}
-              className={btnClass(editor?.isActive('heading', { level }))}
+              onClick={() => liveEditor?.chain().focus().toggleHeading({ level }).run()}
+              className={btnClass(liveEditor?.isActive('heading', { level }))}
             >
               <span className="font-mono text-[11px] font-semibold">H{level}</span>
             </button>
@@ -219,64 +231,64 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
         <div className={groupClass}>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Bold"
-            onClick={() => editor?.chain().focus().toggleBold().run()}
-            className={btnClass(editor?.isActive('bold'))}
+            onClick={() => liveEditor?.chain().focus().toggleBold().run()}
+            className={btnClass(liveEditor?.isActive('bold'))}
           >
             <Bold className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Italic"
-            onClick={() => editor?.chain().focus().toggleItalic().run()}
-            className={btnClass(editor?.isActive('italic'))}
+            onClick={() => liveEditor?.chain().focus().toggleItalic().run()}
+            className={btnClass(liveEditor?.isActive('italic'))}
           >
             <Italic className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Underline"
-            onClick={() => editor?.chain().focus().toggleUnderline().run()}
-            className={btnClass(editor?.isActive('underline'))}
+            onClick={() => liveEditor?.chain().focus().toggleUnderline().run()}
+            className={btnClass(liveEditor?.isActive('underline'))}
           >
             <UnderlineIcon className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Strikethrough"
-            onClick={() => editor?.chain().focus().toggleStrike().run()}
-            className={btnClass(editor?.isActive('strike'))}
+            onClick={() => liveEditor?.chain().focus().toggleStrike().run()}
+            className={btnClass(liveEditor?.isActive('strike'))}
           >
             <Strikethrough className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Clear formatting"
-            onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}
+            onClick={() => liveEditor?.chain().focus().unsetAllMarks().clearNodes().run()}
             className={btnClass(false)}
           >
             <RemoveFormatting className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Inline code"
-            onClick={() => editor?.chain().focus().toggleCode().run()}
-            className={btnClass(editor?.isActive('code'))}
+            onClick={() => liveEditor?.chain().focus().toggleCode().run()}
+            className={btnClass(liveEditor?.isActive('code'))}
           >
             <Code className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Code block"
-            onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
-            className={btnClass(editor?.isActive('codeBlock'))}
+            onClick={() => liveEditor?.chain().focus().toggleCodeBlock().run()}
+            className={btnClass(liveEditor?.isActive('codeBlock'))}
           >
             <Code2 className="w-3.5 h-3.5" />
           </button>
@@ -285,7 +297,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
           <div className="relative">
             <button
               type="button"
-              disabled={!editor || disabled}
+              disabled={!liveEditor || disabled}
               title="Text color"
               onClick={() => {
                 setShowLinkInput(false);
@@ -303,7 +315,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
                     type="button"
                     title={swatch.label}
                     onClick={() => {
-                      editor?.chain().focus().setColor(swatch.value).run();
+                      liveEditor?.chain().focus().setColor(swatch.value).run();
                       setShowColorMenu(false);
                     }}
                     className="w-5 h-5 rounded border border-zinc-700 hover:scale-110 transition-transform cursor-pointer"
@@ -313,7 +325,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    editor?.chain().focus().unsetColor().run();
+                    liveEditor?.chain().focus().unsetColor().run();
                     setShowColorMenu(false);
                   }}
                   className="px-1.5 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
@@ -329,36 +341,36 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
         <div className={groupClass}>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Bullet list"
-            onClick={() => editor?.chain().focus().toggleBulletList().run()}
-            className={btnClass(editor?.isActive('bulletList'))}
+            onClick={() => liveEditor?.chain().focus().toggleBulletList().run()}
+            className={btnClass(liveEditor?.isActive('bulletList'))}
           >
             <List className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Numbered list"
-            onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-            className={btnClass(editor?.isActive('orderedList'))}
+            onClick={() => liveEditor?.chain().focus().toggleOrderedList().run()}
+            className={btnClass(liveEditor?.isActive('orderedList'))}
           >
             <ListOrdered className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Quote"
-            onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-            className={btnClass(editor?.isActive('blockquote'))}
+            onClick={() => liveEditor?.chain().focus().toggleBlockquote().run()}
+            className={btnClass(liveEditor?.isActive('blockquote'))}
           >
             <Quote className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Horizontal divider"
-            onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+            onClick={() => liveEditor?.chain().focus().setHorizontalRule().run()}
             className={btnClass(false)}
           >
             <Minus className="w-3.5 h-3.5" />
@@ -369,28 +381,28 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
         <div className={groupClass}>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Align left"
-            onClick={() => editor?.chain().focus().setTextAlign('left').run()}
-            className={btnClass(editor?.isActive({ textAlign: 'left' }))}
+            onClick={() => liveEditor?.chain().focus().setTextAlign('left').run()}
+            className={btnClass(liveEditor?.isActive({ textAlign: 'left' }))}
           >
             <AlignLeft className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Align center"
-            onClick={() => editor?.chain().focus().setTextAlign('center').run()}
-            className={btnClass(editor?.isActive({ textAlign: 'center' }))}
+            onClick={() => liveEditor?.chain().focus().setTextAlign('center').run()}
+            className={btnClass(liveEditor?.isActive({ textAlign: 'center' }))}
           >
             <AlignCenter className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Align right"
-            onClick={() => editor?.chain().focus().setTextAlign('right').run()}
-            className={btnClass(editor?.isActive({ textAlign: 'right' }))}
+            onClick={() => liveEditor?.chain().focus().setTextAlign('right').run()}
+            className={btnClass(liveEditor?.isActive({ textAlign: 'right' }))}
           >
             <AlignRight className="w-3.5 h-3.5" />
           </button>
@@ -400,18 +412,18 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
         <div className={groupClass}>
           <button
             type="button"
-            disabled={!editor || disabled}
+            disabled={!liveEditor || disabled}
             title="Insert or edit link"
             onClick={openLinkPopover}
-            className={btnClass(editor?.isActive('link') || showLinkInput)}
+            className={btnClass(liveEditor?.isActive('link') || showLinkInput)}
           >
             <Link2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!editor || disabled || !editor?.isActive('link')}
+            disabled={!liveEditor || disabled || !liveEditor?.isActive('link')}
             title="Remove link"
-            onClick={() => editor?.chain().focus().unsetLink().run()}
+            onClick={() => liveEditor?.chain().focus().unsetLink().run()}
             className={btnClass(false)}
           >
             <Link2Off className="w-3.5 h-3.5" />
@@ -423,7 +435,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
           <div className={groupClass}>
             <button
               type="button"
-              disabled={!editor || disabled || isUploadingImage}
+              disabled={!liveEditor || disabled || isUploadingImage}
               title="Upload and insert an image from your Couchy gallery"
               onClick={onRequestInsertImage}
               className="inline-flex items-center gap-1.5 h-7 px-2 rounded text-[11px] font-medium text-indigo-200 hover:bg-indigo-600/25 border border-transparent hover:border-indigo-500/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -484,7 +496,7 @@ export const CivitaiRichTextEditor: React.FC<CivitaiRichTextEditorProps> = ({
 
       {/* Rich text surface */}
       <EditorContent
-        editor={editor}
+        editor={liveEditor}
         className={`civitai-rich-editor ${editorClassName}`.trim()}
       />
     </div>
