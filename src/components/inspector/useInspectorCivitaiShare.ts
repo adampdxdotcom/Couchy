@@ -16,6 +16,7 @@ export interface InspectorCivitaiVisualState {
   hasShare: boolean;
   status: 'draft' | 'scheduled' | 'published' | null;
   primaryPostId: number | null;
+  primaryCivitaiImageId: number | null;
   scheduledAt: string | null;
   nsfwLevel: number | null;
   totalDrafts: number;
@@ -198,9 +199,14 @@ export function useInspectorCivitaiShare({
         }
       }
       const primary = publishedDrafts[0] || scheduledDrafts[0] || drafts[0];
-      const matchedImageRating = primary.postImages?.find(
+      const matchedPostImage = primary.postImages?.find(
         (pi) => pi.localImageId === activeImage.id || pi.civitaiImageId === primary.civitaiImageId
-      )?.nsfwLevel;
+      );
+      const primaryCivitaiImageId =
+        resolvedStatus === 'published'
+          ? matchedPostImage?.civitaiImageId ?? primary.civitaiImageId ?? null
+          : null;
+      const matchedImageRating = matchedPostImage?.nsfwLevel;
       const resolvedNsfwLevel =
         normalizeCivitaiNsfwLevel(primary.nsfwLevel) ??
         normalizeCivitaiNsfwLevel(matchedImageRating) ??
@@ -211,6 +217,7 @@ export function useInspectorCivitaiShare({
         hasShare: true,
         status: resolvedStatus,
         primaryPostId: primary.civitaiPostId ?? null,
+        primaryCivitaiImageId,
         scheduledAt: resolvedStatus === 'scheduled' ? primary.scheduledAt ?? null : null,
         nsfwLevel: resolvedNsfwLevel,
         totalDrafts: drafts.length,
@@ -228,6 +235,7 @@ export function useInspectorCivitaiShare({
         hasShare: true,
         status: summary.status,
         primaryPostId: null,
+        primaryCivitaiImageId: null,
         scheduledAt: summary.scheduledAt ?? null,
         nsfwLevel: normalizeCivitaiNsfwLevel(summary.nsfwLevel),
         totalDrafts: summary.totalDrafts,
@@ -244,6 +252,7 @@ export function useInspectorCivitaiShare({
       hasShare: false,
       status: null,
       primaryPostId: null,
+      primaryCivitaiImageId: null,
       scheduledAt: null,
       nsfwLevel: null,
       totalDrafts: 0,

@@ -11,6 +11,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { CivitaiArticleSummary } from '../../shared/apiTypes.ts';
+import type { AppToastMessage } from '../../shared/types.ts';
+import { CivitaiAddToShowcaseButton } from './CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 type ArticleStatusFilter = 'all' | 'Published' | 'Draft';
@@ -20,6 +22,7 @@ interface CivitaiArticleGalleryGridProps {
   isLoading: boolean;
   onEditArticle: (articleId: number) => void;
   onNewArticle: () => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 function formatCompactCount(val: number): string {
@@ -49,6 +52,7 @@ export const CivitaiArticleGalleryGrid: React.FC<CivitaiArticleGalleryGridProps>
   isLoading,
   onEditArticle,
   onNewArticle,
+  onPushToast,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [statusFilter, setStatusFilter] = useState<ArticleStatusFilter>('all');
@@ -251,14 +255,25 @@ export const CivitaiArticleGalleryGrid: React.FC<CivitaiArticleGalleryGridProps>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onEditArticle(art.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-indigo-600 border border-zinc-800 hover:border-indigo-500 text-zinc-200 hover:text-white text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      <span>Edit</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onEditArticle(art.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-indigo-600 border border-zinc-800 hover:border-indigo-500 text-zinc-200 hover:text-white text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+
+                      {art.status === 'Published' && (
+                        <CivitaiAddToShowcaseButton
+                          entityType="Article"
+                          entityId={art.id}
+                          size="compact"
+                          onPushToast={onPushToast}
+                        />
+                      )}
+                    </div>
 
                     <div className="flex items-center gap-2 text-[11px]">
                       <a

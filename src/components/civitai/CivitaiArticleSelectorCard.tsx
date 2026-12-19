@@ -10,6 +10,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { CivitaiArticleDetail, CivitaiArticleSummary } from '../../shared/apiTypes.ts';
+import type { AppToastMessage } from '../../shared/types.ts';
+import { CivitaiAddToShowcaseButton } from './CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 interface CivitaiArticleSelectorCardProps {
@@ -21,6 +23,7 @@ interface CivitaiArticleSelectorCardProps {
   isLoadingDetail: boolean;
   detailError: string | null;
   onSelectArticle: (articleId: number | null) => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 function formatCompact(val: number): string {
@@ -42,6 +45,7 @@ export const CivitaiArticleSelectorCard: React.FC<CivitaiArticleSelectorCardProp
   isLoadingDetail,
   detailError,
   onSelectArticle,
+  onPushToast,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   return (
@@ -128,6 +132,14 @@ export const CivitaiArticleSelectorCard: React.FC<CivitaiArticleSelectorCardProp
           </div>
 
           <div className="flex items-center gap-2">
+            {loadedArticle.status === 'Published' && (
+              <CivitaiAddToShowcaseButton
+                entityType="Article"
+                entityId={loadedArticle.id}
+                size="compact"
+                onPushToast={onPushToast}
+              />
+            )}
             <a
               href={resolveUrl(loadedArticle.url)}
               target="_blank"

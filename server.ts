@@ -75,6 +75,7 @@ async function startServer() {
         { civitaiModelsRouter },
         { civitaiArticlesRouter },
         { civitaiBuzzRouter },
+        { civitaiShowcaseRouter },
         { notifyWorkspaceDataChanged },
         { restoreScheduledBackupsFromSettings },
       ] = await Promise.all([
@@ -91,6 +92,7 @@ async function startServer() {
         import('./src/server/routes/civitaiModelsRoutes.ts'),
         import('./src/server/routes/civitaiArticlesRoutes.ts'),
         import('./src/server/routes/civitaiBuzzRoutes.ts'),
+        import('./src/server/routes/civitaiShowcaseRoutes.ts'),
         import('./src/server/services/comfyuiLiveMonitor.ts'),
         import('./src/server/services/backupService.ts'),
       ]);
@@ -146,6 +148,7 @@ async function startServer() {
       apiApp.use('/api/civitai/models', civitaiModelsRouter);
       apiApp.use('/api/civitai/articles', civitaiArticlesRouter);
       apiApp.use('/api/civitai/buzz', civitaiBuzzRouter);
+      apiApp.use('/api/civitai/showcase', civitaiShowcaseRouter);
       apiApp.use('/api', modelsAndWorkflowsRouter);
       apiApp.use('/api', systemRouter);
 

@@ -38,6 +38,12 @@ import type {
   CivitaiBuzzSyncResponse,
   CivitaiBuzzTransactionsResponse,
 } from '../shared/civitaiBuzzTypes.ts';
+import type {
+  AddItemToCivitaiShowcaseRequest,
+  AddItemToCivitaiShowcaseResponse,
+  CivitaiShowcaseStateResponse,
+  SaveCivitaiShowcaseSectionsRequest,
+} from '../shared/civitaiShowcaseTypes.ts';
 import { requestJson } from './http.ts';
 
 /**
@@ -255,4 +261,20 @@ export const civitaiApi = {
       `/api/civitai/buzz/transactions?${qs.toString()}`
     );
   },
+
+  // Civitai Profile Showcase Sections
+  getCivitaiShowcase: () =>
+    requestJson<CivitaiShowcaseStateResponse>('/api/civitai/showcase'),
+
+  saveCivitaiShowcaseSections: (payload: SaveCivitaiShowcaseSectionsRequest) =>
+    requestJson<CivitaiShowcaseStateResponse>('/api/civitai/showcase/sections', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  addItemToCivitaiShowcase: (payload: AddItemToCivitaiShowcaseRequest) =>
+    requestJson<AddItemToCivitaiShowcaseResponse>('/api/civitai/showcase/add-item', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

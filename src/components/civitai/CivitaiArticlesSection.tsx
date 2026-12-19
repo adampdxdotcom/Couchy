@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, ArrowLeft, FileText, Plus, RefreshCw } from 'lucide-react';
-import type { CharacterProfile } from '../../shared/types.ts';
+import type { AppToastMessage, CharacterProfile } from '../../shared/types.ts';
 import { CivitaiArticleGalleryGrid } from './CivitaiArticleGalleryGrid.tsx';
 import { CivitaiArticleGalleryPickerModal } from './CivitaiArticleGalleryPickerModal.tsx';
 import { CivitaiArticleSelectorCard } from './CivitaiArticleSelectorCard.tsx';
@@ -9,13 +9,17 @@ import { useCivitaiArticlesEditor } from './useCivitaiArticlesEditor.ts';
 
 interface CivitaiArticlesSectionProps {
   characters: CharacterProfile[];
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 /**
  * Civitai Articles workspace defaulting to a visual card gallery of existing
  * Draft and Published articles, with New Article creation and rich-text editing.
  */
-export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ characters }) => {
+export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({
+  characters,
+  onPushToast,
+}) => {
   const editor = useCivitaiArticlesEditor();
   const isGallery = editor.mode === 'gallery';
 
@@ -95,6 +99,7 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
             isLoading={editor.isLoadingList}
             onEditArticle={(id) => editor.selectArticleToEdit(id)}
             onNewArticle={editor.openNewArticle}
+            onPushToast={onPushToast}
           />
         )}
 
@@ -108,6 +113,7 @@ export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({ 
             isLoadingDetail={editor.isLoadingDetail}
             detailError={editor.detailError}
             onSelectArticle={editor.selectArticleToEdit}
+            onPushToast={onPushToast}
           />
         )}
 

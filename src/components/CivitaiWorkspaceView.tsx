@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   FileText,
+  LayoutGrid,
   Lightbulb,
   Loader2,
   TrendingUp,
@@ -56,6 +57,10 @@ const CivitaiBuzzTab = lazyNamed(
   () => import('./civitai/CivitaiBuzzTab.tsx'),
   'CivitaiBuzzTab'
 );
+const CivitaiShowcaseManagerTab = lazyNamed(
+  () => import('./civitai/CivitaiShowcaseManagerTab.tsx'),
+  'CivitaiShowcaseManagerTab'
+);
 
 const CivitaiSubTabFallback: React.FC = () => (
   <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-10 flex items-center justify-center gap-2.5 text-zinc-400 text-xs">
@@ -71,7 +76,8 @@ type CivitaiWorkspaceSubTab =
   | 'growth'
   | 'buzz'
   | 'insights'
-  | 'articles';
+  | 'articles'
+  | 'showcase';
 
 const ACTIVE_TAB_STORAGE_KEY = 'couchy.civitai.activeTab';
 const PROFILE_RAIL_EXPANDED_STORAGE_KEY = 'couchy.civitai.profileRailExpanded';
@@ -89,6 +95,7 @@ const WORKSPACE_TABS: Array<{
   { id: 'buzz', label: 'Buzz', Icon: Zap },
   { id: 'insights', label: 'Insights', Icon: Lightbulb },
   { id: 'articles', label: 'Articles', Icon: FileText },
+  { id: 'showcase', label: 'Showcase', Icon: LayoutGrid },
 ];
 
 function readInitialTab(): CivitaiWorkspaceSubTab {
@@ -101,7 +108,8 @@ function readInitialTab(): CivitaiWorkspaceSubTab {
       saved === 'growth' ||
       saved === 'buzz' ||
       saved === 'insights' ||
-      saved === 'articles'
+      saved === 'articles' ||
+      saved === 'showcase'
     ) {
       return saved;
     }
@@ -466,6 +474,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                     refreshToken={performanceRefreshToken}
                     silentRefreshToken={silentStatsRefreshToken}
                     onOpenCharacter={onOpenCharacter}
+                    onPushToast={onPushToast}
                   />
                 </Suspense>
               </div>
@@ -508,7 +517,15 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             {visitedTabs.has('articles') && (
               <div className={activeTab === 'articles' ? 'block' : 'hidden'}>
                 <Suspense fallback={<CivitaiSubTabFallback />}>
-                  <CivitaiArticlesSection characters={characters} />
+                  <CivitaiArticlesSection characters={characters} onPushToast={onPushToast} />
+                </Suspense>
+              </div>
+            )}
+
+            {visitedTabs.has('showcase') && (
+              <div className={activeTab === 'showcase' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiShowcaseManagerTab onPushToast={onPushToast} />
                 </Suspense>
               </div>
             )}

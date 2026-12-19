@@ -19,10 +19,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
-import type { CharacterProfile } from '../../shared/types.ts';
+import type { AppToastMessage, CharacterProfile } from '../../shared/types.ts';
 import type { CivitaiUploadedModelPerformanceItem } from '../../shared/apiTypes.ts';
 import { CharacterPortraitImage } from '../character/CharacterPortraitImage.tsx';
 import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx';
+import { CivitaiAddToShowcaseButton } from './CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
@@ -31,6 +32,7 @@ interface CivitaiUploadedModelsPerformanceSectionProps {
   refreshToken: number;
   silentRefreshToken?: number;
   onOpenCharacter: (characterId: number) => void;
+  onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 function formatCompact(val: number): string {
@@ -46,7 +48,7 @@ function formatCompact(val: number): string {
  */
 export const CivitaiUploadedModelsPerformanceSection: React.FC<
   CivitaiUploadedModelsPerformanceSectionProps
-> = ({ characters, refreshToken, silentRefreshToken = 0, onOpenCharacter }) => {
+> = ({ characters, refreshToken, silentRefreshToken = 0, onOpenCharacter, onPushToast }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [items, setItems] = useState<CivitaiUploadedModelPerformanceItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -330,6 +332,15 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
                   <span>Character</span>
                 </button>
               )}
+
+              {Number.isInteger(Number(selectedModel.civitaiId)) &&
+                Number(selectedModel.civitaiId) > 0 && (
+                  <CivitaiAddToShowcaseButton
+                    entityType="Model"
+                    entityId={Number(selectedModel.civitaiId)}
+                    onPushToast={onPushToast}
+                  />
+                )}
 
               <a
                 href={resolveUrl(selectedModel.civitaiUrl)}

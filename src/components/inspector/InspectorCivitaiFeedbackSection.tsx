@@ -18,6 +18,7 @@ import {
 import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import { CivitaiNsfwRatingBadge } from '../civitai/CivitaiNsfwRatingBadge.tsx';
+import { CivitaiAddToShowcaseButton } from '../civitai/CivitaiAddToShowcaseButton.tsx';
 import type {
   CivitaiCommentRecord,
   CivitaiPostStatus,
@@ -29,6 +30,7 @@ interface InspectorCivitaiFeedbackSectionProps {
   activeImageId: number;
   status: CivitaiPostStatus;
   primaryPostId?: number | null;
+  primaryCivitaiImageId?: number | null;
   scheduledAt?: string | null;
   nsfwLevel?: number | null;
   primaryUrl: string;
@@ -66,6 +68,7 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
   activeImageId,
   status,
   primaryPostId = null,
+  primaryCivitaiImageId = null,
   scheduledAt = null,
   nsfwLevel = null,
   primaryUrl,
@@ -197,6 +200,15 @@ export const InspectorCivitaiFeedbackSection: React.FC<InspectorCivitaiFeedbackS
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {!isUnpublished && primaryCivitaiImageId != null && hasCivitaiKey && (
+            <CivitaiAddToShowcaseButton
+              entityType="Image"
+              entityId={primaryCivitaiImageId}
+              size="compact"
+              onPushToast={onPushToast}
+            />
+          )}
+
           {!isUnpublished && primaryPostId != null && hasCivitaiKey && onEditPost && (
             <button
               type="button"

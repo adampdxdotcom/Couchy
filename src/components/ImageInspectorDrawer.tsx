@@ -352,6 +352,7 @@ export const ImageInspectorDrawer: React.FC<ImageInspectorDrawerProps> = ({
                     activeImageId={activeImage.id}
                     status={civitaiVisualState.status}
                     primaryPostId={civitaiVisualState.primaryPostId}
+                    primaryCivitaiImageId={civitaiVisualState.primaryCivitaiImageId}
                     scheduledAt={civitaiVisualState.scheduledAt}
                     nsfwLevel={civitaiVisualState.nsfwLevel}
                     primaryUrl={civitaiVisualState.primaryUrl}
