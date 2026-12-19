@@ -97,14 +97,14 @@ const WORKSPACE_TABS: Array<{
   Icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'upload', label: 'Model Upload', Icon: Upload },
-  { id: 'schedule', label: 'Schedule', Icon: CalendarDays },
-  { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
-  { id: 'growth', label: 'Growth', Icon: TrendingUp },
-  { id: 'buzz', label: 'Buzz', Icon: Zap },
-  { id: 'insights', label: 'Insights', Icon: Lightbulb },
-  { id: 'advisor', label: 'Advisor', Icon: Bot },
   { id: 'articles', label: 'Articles', Icon: FileText },
   { id: 'showcase', label: 'Showcase', Icon: LayoutGrid },
+  { id: 'buzz', label: 'Buzz', Icon: Zap },
+  { id: 'schedule', label: 'Schedule', Icon: CalendarDays },
+  { id: 'growth', label: 'Growth', Icon: TrendingUp },
+  { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
+  { id: 'insights', label: 'Insights', Icon: Lightbulb },
+  { id: 'advisor', label: 'Advisor', Icon: Bot },
 ];
 
 function readInitialTab(): CivitaiWorkspaceSubTab {
