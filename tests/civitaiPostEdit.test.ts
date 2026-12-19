@@ -483,5 +483,38 @@ describe('Civitai Post Edit Service', () => {
       [201]
     );
   });
+
+  it('merges split .com and .red images even when no local draft rows exist for the post', async () => {
+    const untrackedPostId = 999111;
+    const splitFetch: typeof fetch = async (url) => {
+      const isRed = String(url).startsWith('https://civitai.red/');
+      const images = isRed
+        ? [
+            { id: 301, url: 'uuid-301', name: 'img1.png', width: 64, height: 64, index: 0 },
+            { id: 303, url: 'uuid-303', name: 'img3.png', width: 64, height: 64, index: 2 },
+          ]
+        : [
+            { id: 301, url: 'uuid-301', name: 'img1.png', width: 64, height: 64, index: 0 },
+            { id: 302, url: 'uuid-302', name: 'img2.png', width: 64, height: 64, index: 1 },
+          ];
+      return new Response(
+        JSON.stringify({
+          result: {
+            data: {
+              json: { id: untrackedPostId, title: 'Untracked Mixed Post', detail: '', publishedAt: null, tags: [], images },
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    };
+
+    const loaded = await getCivitaiPostEditDetails(untrackedPostId, { fetchFn: splitFetch });
+    assert.deepEqual(
+      loaded.images.map((i) => i.id),
+      [301, 302, 303]
+    );
+  });
 });
+
 

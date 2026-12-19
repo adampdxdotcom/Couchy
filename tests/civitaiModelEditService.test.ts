@@ -396,5 +396,61 @@ describe('civitaiModelEditService', () => {
     assert.equal(fallbackModelCall?.body.status, 'Draft');
     assert.equal(calls.some((c) => c.procedure === 'post.update'), false);
   });
+
+  it('merges all model post images across civitai.com and civitai.red without domain filtering', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/api/trpc/model.getById')) {
+        return jsonRes({
+          result: {
+            data: {
+              json: {
+                id: 4100,
+                name: 'Nova Mixed',
+                type: 'LORA',
+                status: 'Scheduled',
+                description: '',
+                tagsOnModels: [],
+                modelVersions: [
+                  { id: 5100, name: 'v1.0', baseModel: 'Krea 2', status: 'Scheduled', posts: [{ id: 8801 }] },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (url.includes('/api/trpc/post.getEdit')) {
+        const isRed = url.startsWith('https://civitai.red/');
+        const images = isRed
+          ? [
+              { id: 901, url: 'uuid-1', width: 512, height: 768, index: 0 },
+              { id: 903, url: 'uuid-3', width: 512, height: 768, index: 2 },
+            ]
+          : [
+              { id: 901, url: 'uuid-1', width: 512, height: 768, index: 0 },
+              { id: 902, url: 'uuid-2', width: 512, height: 768, index: 1 },
+            ];
+        return jsonRes({
+          result: {
+            data: {
+              json: { id: 8801, title: 'Mixed Samples', detail: '', publishedAt: null, images },
+            },
+          },
+        });
+      }
+      return jsonRes({ error: { message: `Unexpected URL ${url}` } }, 404);
+    };
+
+    const details = await getCivitaiModelEditDetails(4100, 5100, {
+      apiKey: 'test-key',
+      fetchFn: mockFetch,
+    });
+
+    assert.deepEqual(
+      details.post?.images.map((img) => img.id),
+      [901, 902, 903]
+    );
+  });
 });
+
 

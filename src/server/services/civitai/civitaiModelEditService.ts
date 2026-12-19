@@ -13,6 +13,10 @@ import {
   CivitaiTrpcError,
   type CivitaiTrpcClientDeps,
 } from './civitaiTrpcClient.ts';
+import {
+  fetchCivitaiModelByIdWithDomainFallback,
+  fetchCivitaiPostEditUnfiltered,
+} from './civitaiDualDomainPostFetch.ts';
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { recordCivitaiModelStatusChange } from './civitaiAutoShareService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
@@ -176,11 +180,11 @@ export async function getCivitaiModelEditDetails(
     throw new CivitaiModelEditValidationError('CIVITAI_API_KEY is not configured.');
   }
 
-  const trpc = new CivitaiTrpcClient(apiKey, deps);
-  const rawModel = await trpc.query<any>('model.getById', { id: civitaiModelId });
-  if (!rawModel || !rawModel.id) {
+  const modelResult = await fetchCivitaiModelByIdWithDomainFallback(apiKey, civitaiModelId, deps);
+  if (!modelResult || !modelResult.rawModel?.id) {
     throw new CivitaiModelEditValidationError(`Civitai model #${civitaiModelId} was not found.`);
   }
+  const { rawModel, trpc } = modelResult;
 
   const rawVersions: any[] = Array.isArray(rawModel.modelVersions) ? rawModel.modelVersions : [];
   const versions: CivitaiEditableVersionDetails[] = rawVersions.map((v) => {
@@ -257,7 +261,9 @@ export async function getCivitaiModelEditDetails(
 
   let post: CivitaiModelEditDetailsResponse['post'] = null;
   if (postId) {
-    const rawPost = await trpc.query<any>('post.getEdit', { id: postId }).catch(() => null);
+    // Query both civitai.red and civitai.com so mature & SFW sample images are all shown while editing
+    const fetchedPost = await fetchCivitaiPostEditUnfiltered(apiKey, postId, deps).catch(() => null);
+    const rawPost = fetchedPost?.rawPost ?? null;
     if (rawPost && rawPost.id) {
       const images: CivitaiEditablePostImage[] = Array.isArray(rawPost.images)
         ? rawPost.images
@@ -425,11 +431,14 @@ export async function updateCivitaiExistingModel(
       ? raw.modelStatus.trim()
       : '';
   if (!resolvedModelStatus) {
-    // Look up current status from Civitai if caller omitted it so we never downgrade a Published model
-    const currentModel = await trpc
-      .query<any>('model.getById', { id: modelId })
-      .catch(() => null);
-    const liveStatus = typeof currentModel?.status === 'string' ? currentModel.status.trim() : '';
+    // Look up current status from Civitai (with .red fallback) if caller omitted it so we never downgrade a Published model
+    const currentModelRes = await fetchCivitaiModelByIdWithDomainFallback(apiKey, modelId, deps).catch(
+      () => null
+    );
+    const liveStatus =
+      typeof currentModelRes?.rawModel?.status === 'string'
+        ? currentModelRes.rawModel.status.trim()
+        : '';
     resolvedModelStatus = ALLOWED_MODEL_STATUSES.has(liveStatus) ? liveStatus : 'Draft';
   }
   const resolvedVersionStatus =
@@ -587,9 +596,11 @@ export async function updateCivitaiExistingModel(
     }
 
     if (postId) {
-      // Append uploaded images after existing post images
-      const existingPost = await trpc.query<any>('post.getEdit', { id: postId }).catch(() => null);
-      let nextIndex = Array.isArray(existingPost?.images) ? existingPost.images.length : 0;
+      // Append uploaded images after ALL existing post images across both .red and .com
+      const existing = await fetchCivitaiPostEditUnfiltered(apiKey, postId, deps).catch(() => null);
+      let nextIndex = Array.isArray(existing?.rawPost?.images)
+        ? existing.rawPost.images.length
+        : 0;
       for (const img of uploadedImages) {
         await trpc.mutate('post.addImage', {
           postId,
