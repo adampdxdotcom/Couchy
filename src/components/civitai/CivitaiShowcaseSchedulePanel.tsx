@@ -30,7 +30,10 @@ import {
   formatShortScheduleBadge,
   getShowcaseReleaseLock,
 } from './civitaiShowcaseReleaseUtils.ts';
-import { CivitaiShowcaseScheduleQueueList } from './CivitaiShowcaseScheduleQueueList.tsx';
+import {
+  CivitaiShowcaseScheduleQueueList,
+  type UnifiedScheduleEditPayload,
+} from './CivitaiShowcaseScheduleQueueList.tsx';
 
 type ScheduleMode = 'publish' | 'hide' | 'delete';
 
@@ -288,59 +291,80 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     );
   };
 
-  const handleReschedule = async (item: CivitaiShowcaseScheduleRecord, newIso: string) => {
+  const handleSaveQueueEdit = async (
+    item: CivitaiShowcaseScheduleRecord,
+    edit: UnifiedScheduleEditPayload
+  ) => {
     if (busyId !== null) return;
     setBusyId(item.id);
     setLocalError(null);
     try {
-      await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: newIso });
-      notifyCivitaiShowcaseSchedulesChanged();
-      await onSchedulesChanged();
-      onPushToast?.(
-        `Rescheduled "${item.title}" to ${formatDateTimeLabel(newIso) ?? newIso}.`,
-        'success'
-      );
-    } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to reschedule showcase job.');
-      setLocalError(msg);
-      onPushToast?.(msg, 'error');
-    } finally {
-      setBusyId(null);
-    }
-  };
+      const createFinishJob = async (
+        sectionId: string,
+        sectionTitle: string,
+        action: 'hide' | 'delete',
+        finishIso: string
+      ) => {
+        if (action === 'delete') {
+          await api.createCivitaiShowcaseSchedule({
+            actionType: 'delete_section',
+            scheduledAt: finishIso,
+            payload: { sectionId, sectionTitle },
+          });
+        } else {
+          await api.createCivitaiShowcaseSchedule({
+            actionType: 'set_visibility',
+            scheduledAt: finishIso,
+            payload: { sectionId, sectionTitle, enabled: false },
+          });
+        }
+      };
 
-  const handleAddFinishForQueued = async (
-    publishItem: CivitaiShowcaseScheduleRecord,
-    action: 'hide' | 'delete',
-    finishIso: string
-  ) => {
-    const sectionId = publishItem.payload.section?.id;
-    if (!sectionId || busyId !== null) return;
-    const sectionTitle = publishItem.payload.section?.title?.trim() || sectionId;
-    setBusyId(publishItem.id);
-    setLocalError(null);
-    try {
-      if (action === 'delete') {
-        await api.createCivitaiShowcaseSchedule({
-          actionType: 'delete_section',
-          scheduledAt: finishIso,
-          payload: { sectionId, sectionTitle },
-        });
+      if (item.actionType === 'upsert_section') {
+        await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
+        const sectionId = item.payload.section?.id;
+        const sectionTitle = item.payload.section?.title?.trim() || sectionId || 'Showcase';
+        const paired = edit.pairedFinishJob ?? null;
+
+        if (edit.finishEnabled && edit.finishAtIso && sectionId) {
+          const desiredAction = edit.finishAction ?? 'hide';
+          if (!paired) {
+            await createFinishJob(sectionId, sectionTitle, desiredAction, edit.finishAtIso);
+          } else {
+            const currentAction = paired.actionType === 'delete_section' ? 'delete' : 'hide';
+            if (currentAction === desiredAction) {
+              await api.updateCivitaiShowcaseSchedule(paired.id, { scheduledAt: edit.finishAtIso });
+            } else {
+              await api.deleteCivitaiShowcaseSchedule(paired.id);
+              await createFinishJob(sectionId, sectionTitle, desiredAction, edit.finishAtIso);
+            }
+          }
+        } else if (!edit.finishEnabled && paired) {
+          await api.deleteCivitaiShowcaseSchedule(paired.id);
+        }
+      } else if (edit.standaloneFinishAction && item.payload.sectionId) {
+        const currentAction = item.actionType === 'delete_section' ? 'delete' : 'hide';
+        if (currentAction === edit.standaloneFinishAction) {
+          await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
+        } else {
+          const sectionTitle = item.payload.sectionTitle?.trim() || item.payload.sectionId;
+          await api.deleteCivitaiShowcaseSchedule(item.id);
+          await createFinishJob(
+            item.payload.sectionId,
+            sectionTitle,
+            edit.standaloneFinishAction,
+            edit.scheduledAtIso
+          );
+        }
       } else {
-        await api.createCivitaiShowcaseSchedule({
-          actionType: 'set_visibility',
-          scheduledAt: finishIso,
-          payload: { sectionId, sectionTitle, enabled: false },
-        });
+        await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
       }
+
       notifyCivitaiShowcaseSchedulesChanged();
       await onSchedulesChanged();
-      onPushToast?.(
-        `Scheduled ${action === 'delete' ? 'deletion' : 'hide'} of "${sectionTitle}" for ${formatDateTimeLabel(finishIso) ?? finishIso}.`,
-        'success'
-      );
+      onPushToast?.(`Updated schedule for "${item.title}".`, 'success');
     } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to schedule finish action.');
+      const msg = getErrorMessage(err, 'Failed to update schedule.');
       setLocalError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -654,13 +678,12 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
         </div>
       )}
 
-      {/* Active & Recent Queue with inline time editing & quick +Finish */}
+      {/* Active & Recent Queue with unified Edit control */}
       <CivitaiShowcaseScheduleQueueList
         schedules={schedules}
         isLoading={isLoading}
         busyId={busyId}
-        onReschedule={handleReschedule}
-        onAddFinish={handleAddFinishForQueued}
+        onSaveEdit={handleSaveQueueEdit}
         onRunNow={handleRunNow}
         onDelete={handleDelete}
       />
