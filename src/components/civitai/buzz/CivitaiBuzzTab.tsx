@@ -13,9 +13,11 @@ import { CivitaiBuzzCategoryBreakdown } from './CivitaiBuzzCategoryBreakdown.tsx
 import { CivitaiBuzzLedgerTable } from './CivitaiBuzzLedgerTable.tsx';
 import { CivitaiBuzzTimelineChart } from './CivitaiBuzzTimelineChart.tsx';
 import { formatBuzzAccountLabel, formatBuzzCompact } from './civitaiBuzzVisuals.ts';
+import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiBuzzTabProps {
+  isActive?: boolean;
   refreshToken: number;
   silentRefreshToken?: number;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
@@ -60,6 +62,7 @@ function formatRelativeTime(iso: string | null): string {
  * category-level Buzz income & spending, stacked timeline, and transaction ledger.
  */
 export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
+  isActive = true,
   refreshToken,
   silentRefreshToken = 0,
   onPushToast,
@@ -75,8 +78,6 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [ledgerReloadToken, setLedgerReloadToken] = useState<number>(0);
   const hasAttemptedAutoSyncRef = useRef<boolean>(false);
-  const lastRefreshTokenRef = useRef<number>(refreshToken);
-  const lastSilentRefreshTokenRef = useRef<number>(silentRefreshToken);
 
   const loadDashboard = useCallback(
     async (options?: { silent?: boolean }): Promise<CivitaiBuzzDashboardResponse | null> => {
@@ -138,19 +139,13 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
     });
   }, [loadDashboard, handleSyncBuzz]);
 
-  useEffect(() => {
-    if (refreshToken > 0 && refreshToken !== lastRefreshTokenRef.current) {
-      lastRefreshTokenRef.current = refreshToken;
-      void handleSyncBuzz();
-    }
-  }, [refreshToken, handleSyncBuzz]);
-
-  useEffect(() => {
-    if (silentRefreshToken > 0 && silentRefreshToken !== lastSilentRefreshTokenRef.current) {
-      lastSilentRefreshTokenRef.current = silentRefreshToken;
-      void loadDashboard({ silent: true });
-    }
-  }, [silentRefreshToken, loadDashboard]);
+  useCivitaiTabRefresh({
+    isActive,
+    refreshToken,
+    silentRefreshToken,
+    onRefresh: () => void handleSyncBuzz(),
+    onSilentRefresh: () => void loadDashboard({ silent: true }),
+  });
 
   const handleBackfillYear = async () => {
     setIsBackfilling(true);

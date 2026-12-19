@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api } from '../../../api/client.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
 import {
@@ -7,9 +6,15 @@ import {
   CivitaiAnalyticsToolbar,
   type CivitaiAnalyticsModelOption,
 } from './CivitaiAnalyticsToolbar.tsx';
+import {
+  getCachedCivitaiAnalyticsDigest,
+  invalidateCivitaiAnalyticsDigestCache,
+} from './civitaiAnalyticsDigestCache.ts';
 import { loadCivitaiBriefs } from './civitaiBriefRunStore.ts';
+import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 
 interface CivitaiAdvisorTabProps {
+  isActive?: boolean;
   refreshToken: number;
 }
 
@@ -18,38 +23,52 @@ interface CivitaiAdvisorTabProps {
  * Houses the on-demand Local LLM Performance Brief and follow-up Q&A
  * with independent timeframe and optional single-model scope controls.
  */
-export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({ refreshToken }) => {
+export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
+  isActive = true,
+  refreshToken,
+}) => {
   const [windowDays, setWindowDays] = useState<CivitaiDigestWindowDays>(30);
   const [modelIdFilter, setModelIdFilter] = useState<string>('');
   const [modelOptions, setModelOptions] = useState<CivitaiAnalyticsModelOption[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Load the model list from the local SQLite analytics digest for optional single-model scoping
-  const loadModelOptions = useCallback(async () => {
-    try {
-      const res = await api.getCivitaiAnalyticsDigest({ days: windowDays, modelId: null });
-      setModelOptions(res.models.map((m) => ({ id: m.civitaiModelId, name: m.name })));
-    } catch {
-      // Keep existing model options if refresh fails transiently
-    }
-  }, [windowDays]);
+  // Share the cached local SQLite analytics digest with Insights to populate model scope options
+  const loadModelOptions = useCallback(
+    async (force = false) => {
+      try {
+        const res = await getCachedCivitaiAnalyticsDigest({
+          days: windowDays,
+          modelId: null,
+          force,
+        });
+        setModelOptions(res.models.map((m) => ({ id: m.civitaiModelId, name: m.name })));
+      } catch {
+        // Keep existing model options if refresh fails transiently
+      }
+    },
+    [windowDays]
+  );
 
   useEffect(() => {
-    void loadModelOptions();
+    void loadModelOptions(false);
   }, [loadModelOptions]);
 
-  useEffect(() => {
-    if (refreshToken > 0) {
-      void loadModelOptions();
+  useCivitaiTabRefresh({
+    isActive,
+    refreshToken,
+    onRefresh: () => {
+      invalidateCivitaiAnalyticsDigestCache();
+      void loadModelOptions(true);
       void loadCivitaiBriefs();
-    }
-  }, [refreshToken, loadModelOptions]);
+    },
+  });
 
   const handleRefresh = async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
-      await Promise.all([loadModelOptions(), loadCivitaiBriefs()]);
+      invalidateCivitaiAnalyticsDigestCache();
+      await Promise.all([loadModelOptions(true), loadCivitaiBriefs()]);
     } finally {
       setIsRefreshing(false);
     }

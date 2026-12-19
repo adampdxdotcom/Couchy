@@ -25,9 +25,15 @@ import {
   CIVITAI_DIGEST_WINDOW_OPTIONS,
   CivitaiAnalyticsToolbar,
 } from './CivitaiAnalyticsToolbar.tsx';
+import {
+  getCachedCivitaiAnalyticsDigest,
+  invalidateCivitaiAnalyticsDigestCache,
+} from './civitaiAnalyticsDigestCache.ts';
+import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiInsightsTabProps {
+  isActive?: boolean;
   refreshToken: number;
   silentRefreshToken?: number;
 }
@@ -47,6 +53,7 @@ function fmtCompact(val: number | null): string {
  * from SQLite snapshots and exposes the exact compact JSON digest for Phase 2B LLM briefs.
  */
 export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
+  isActive = true,
   refreshToken,
   silentRefreshToken = 0,
 }) => {
@@ -62,15 +69,18 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
   const [copied, setCopied] = useState(false);
 
   const loadDigest = useCallback(
-    async (silent = false) => {
+    async (options?: { silent?: boolean; force?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const force = Boolean(options?.force);
       if (!silent) {
         setIsLoading((prev) => prev || data === null);
         setError(null);
       }
       try {
-        const res = await api.getCivitaiAnalyticsDigest({
+        const res = await getCachedCivitaiAnalyticsDigest({
           days: windowDays,
           modelId: modelIdFilter || null,
+          force,
         });
         setData(res);
         // Keep full model dropdown populated when unfiltered
@@ -87,16 +97,21 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
   );
 
   useEffect(() => {
-    void loadDigest(false);
+    void loadDigest({ silent: false, force: false });
   }, [loadDigest]);
 
-  useEffect(() => {
-    if (refreshToken > 0) void loadDigest(false);
-  }, [refreshToken]);
-
-  useEffect(() => {
-    if (silentRefreshToken > 0) void loadDigest(true);
-  }, [silentRefreshToken]);
+  useCivitaiTabRefresh({
+    isActive,
+    refreshToken,
+    silentRefreshToken,
+    onRefresh: () => {
+      invalidateCivitaiAnalyticsDigestCache();
+      void loadDigest({ silent: false, force: true });
+    },
+    onSilentRefresh: () => {
+      void loadDigest({ silent: true, force: true });
+    },
+  });
 
   const rawJsonText = useMemo(() => (data ? JSON.stringify(data, null, 2) : ''), [data]);
   const approxTokens = useMemo(() => Math.round(rawJsonText.length / 4), [rawJsonText]);
@@ -117,7 +132,8 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
     setIsSyncingJourney(true);
     try {
       await api.collectCivitaiTelemetryNow();
-      await loadDigest(true);
+      invalidateCivitaiAnalyticsDigestCache();
+      await loadDigest({ silent: true, force: true });
     } catch {
       // swallow transient sync errors; telemetry status panel records details
     } finally {
@@ -151,7 +167,10 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
           ariaLabel: 'Filter analytics by model',
         }}
         refresh={{
-          onClick: () => void loadDigest(false),
+          onClick: () => {
+            invalidateCivitaiAnalyticsDigestCache();
+            void loadDigest({ silent: false, force: true });
+          },
           isLoading,
         }}
       />

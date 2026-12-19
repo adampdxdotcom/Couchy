@@ -221,6 +221,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
               <Suspense fallback={<CivitaiSubTabFallback />}>
                 <CivitaiUploadedModelsPerformanceSection
                   characters={characters}
+                  isActive={ws.activeTab === 'stats'}
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                   onOpenCharacter={onOpenCharacter}
@@ -234,6 +235,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <div className={ws.activeTab === 'growth' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
                 <CivitaiGrowthSection
+                  isActive={ws.activeTab === 'growth'}
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                 />
@@ -245,6 +247,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <div className={ws.activeTab === 'buzz' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
                 <CivitaiBuzzTab
+                  isActive={ws.activeTab === 'buzz'}
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                   onPushToast={onPushToast}
@@ -257,6 +260,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             <div className={ws.activeTab === 'insights' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
                 <CivitaiInsightsTab
+                  isActive={ws.activeTab === 'insights'}
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                 />
@@ -267,7 +271,10 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           {ws.visitedTabs.has('advisor') && (
             <div className={ws.activeTab === 'advisor' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiAdvisorTab refreshToken={ws.performanceRefreshToken} />
+                <CivitaiAdvisorTab
+                  isActive={ws.activeTab === 'advisor'}
+                  refreshToken={ws.performanceRefreshToken}
+                />
               </Suspense>
             </div>
           )}

@@ -25,10 +25,12 @@ import { CharacterPortraitImage } from '../../character/CharacterPortraitImage.t
 import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx';
 import { CivitaiAddToShowcaseButton } from '../showcase/CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from '../civitaiDomainPref.ts';
+import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiUploadedModelsPerformanceSectionProps {
   characters: CharacterProfile[];
+  isActive?: boolean;
   refreshToken: number;
   silentRefreshToken?: number;
   onOpenCharacter: (characterId: number) => void;
@@ -48,7 +50,14 @@ function formatCompact(val: number): string {
  */
 export const CivitaiUploadedModelsPerformanceSection: React.FC<
   CivitaiUploadedModelsPerformanceSectionProps
-> = ({ characters, refreshToken, silentRefreshToken = 0, onOpenCharacter, onPushToast }) => {
+> = ({
+  characters,
+  isActive = true,
+  refreshToken,
+  silentRefreshToken = 0,
+  onOpenCharacter,
+  onPushToast,
+}) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [items, setItems] = useState<CivitaiUploadedModelPerformanceItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -98,13 +107,16 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
   );
 
   useEffect(() => {
-    void loadPerformance(refreshToken > 0);
-  }, [loadPerformance, refreshToken]);
+    void loadPerformance(false);
+  }, [loadPerformance]);
 
-  useEffect(() => {
-    if (silentRefreshToken <= 0) return;
-    void loadPerformance(true, { silent: true });
-  }, [loadPerformance, silentRefreshToken]);
+  useCivitaiTabRefresh({
+    isActive,
+    refreshToken,
+    silentRefreshToken,
+    onRefresh: () => void loadPerformance(true),
+    onSilentRefresh: () => void loadPerformance(false, { silent: true }),
+  });
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

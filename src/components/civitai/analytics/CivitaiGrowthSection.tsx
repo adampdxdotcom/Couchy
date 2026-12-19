@@ -17,9 +17,11 @@ import { CivitaiAnalyticsToolbar } from './CivitaiAnalyticsToolbar.tsx';
 import { CivitaiGrowthChart, GROWTH_METRIC_META } from './CivitaiGrowthChart.tsx';
 import { CivitaiGrowthModelOverlayBar } from './CivitaiGrowthModelOverlayBar.tsx';
 import { CivitaiTelemetryCollectorCard } from './CivitaiTelemetryCollectorCard.tsx';
+import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiGrowthSectionProps {
+  isActive?: boolean;
   refreshToken: number;
   silentRefreshToken?: number;
 }
@@ -38,6 +40,7 @@ function formatCompact(val: number): string {
  * model release drop markers and up to 3 overlaid model download curves.
  */
 export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
+  isActive = true,
   refreshToken,
   silentRefreshToken = 0,
 }) => {
@@ -57,6 +60,7 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [telemetryRefreshToken, setTelemetryRefreshToken] = useState<number>(0);
 
   const loadGrowth = useCallback(
     async (forceRefresh = false, options?: { silent?: boolean }) => {
@@ -95,17 +99,19 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
     void loadGrowth(false);
   }, [loadGrowth]);
 
-  useEffect(() => {
-    if (refreshToken > 0) {
+  useCivitaiTabRefresh({
+    isActive,
+    refreshToken,
+    silentRefreshToken,
+    onRefresh: () => {
       void loadGrowth(true);
-    }
-  }, [refreshToken]);
-
-  useEffect(() => {
-    if (silentRefreshToken > 0) {
+      setTelemetryRefreshToken((t) => t + 1);
+    },
+    onSilentRefresh: () => {
       void loadGrowth(false, { silent: true });
-    }
-  }, [silentRefreshToken]);
+      setTelemetryRefreshToken((t) => t + 1);
+    },
+  });
 
   const toggleMetric = (key: CivitaiGrowthMetricKey) => {
     setVisibleMetrics((prev) => {
@@ -299,7 +305,7 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
       />
 
       {/* Compact collapsed-by-default background telemetry status */}
-      <CivitaiTelemetryCollectorCard refreshToken={refreshToken + silentRefreshToken} />
+      <CivitaiTelemetryCollectorCard refreshToken={telemetryRefreshToken} />
     </div>
   );
 };
