@@ -3,12 +3,10 @@ import {
   AlertTriangle,
   CalendarClock,
   CalendarDays,
-  Eye,
-  EyeOff,
+  Check,
   Loader2,
   Lock,
   Sparkles,
-  Trash2,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
@@ -36,8 +34,6 @@ import {
   type UnifiedScheduleEditPayload,
 } from './CivitaiShowcaseScheduleQueueList.tsx';
 
-type ScheduleMode = 'publish' | 'hide' | 'delete';
-
 interface CivitaiShowcaseSchedulePanelProps {
   selectedSection: CivitaiShowcaseSection | null;
   selectedSetting: CivitaiProfileSectionSetting | null;
@@ -58,10 +54,16 @@ function getDefaultFinishLocalValue(startLocal: string): string {
   return toDateTimeLocalValue(new Date(start + 7 * 24 * 60 * 60 * 1000));
 }
 
+function toSafeLocalInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : toDateTimeLocalValue(d);
+}
+
 /**
- * Scheduling panel inside the Showcase Manager tab.
- * Supports Start & Finish scheduling (Publish/Show paired with Hide or Delete), standalone Hide/Delete
- * for live or queued sections, release-time lockouts, and inline queue rescheduling.
+ * Unified Start & Finish scheduling panel inside the Showcase Manager tab.
+ * Shows Start (disabled when already live & visible on Civitai) alongside the optional
+ * Finish (Hide / Delete) schedule, plus the pending/recent queue below.
  */
 export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanelProps> = ({
   selectedSection,
@@ -76,7 +78,6 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
   onOpenScheduleTab,
   onPushToast,
 }) => {
-  const [mode, setMode] = useState<ScheduleMode>('publish');
   const [startLocal, setStartLocal] = useState<string>(getDefaultScheduleLocalValue);
   const [enableFinish, setEnableFinish] = useState<boolean>(false);
   const [finishAction, setFinishAction] = useState<'hide' | 'delete'>('hide');
@@ -88,148 +89,312 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
   const [localError, setLocalError] = useState<string | null>(null);
 
   const releaseLock = useMemo(
-    () =>
-      selectedSection ? getShowcaseReleaseLock(selectedSection.items, catalogItems) : null,
+    () => (selectedSection ? getShowcaseReleaseLock(selectedSection.items, catalogItems) : null),
     [selectedSection, catalogItems]
   );
 
-  // Detect if the selected section already has a pending Publish job so Hide/Delete can be queued too
-  const pendingPublishForSelected = useMemo(() => {
-    if (!selectedSection) return null;
-    return (
-      schedules.find(
-        (s) =>
-          (s.status === 'pending' || s.status === 'failed') &&
-          s.actionType === 'upsert_section' &&
-          s.payload.section?.id === selectedSection.id
-      ) ?? null
-    );
+  // Inspect existing pending/completed jobs for the selected section so the bar pre-fills & updates in place
+  const { pendingStartJob, pendingFinishJob, completedStartJob } = useMemo(() => {
+    if (!selectedSection) {
+      return { pendingStartJob: null, pendingFinishJob: null, completedStartJob: null };
+    }
+    let pStart: CivitaiShowcaseScheduleRecord | null = null;
+    let pFinish: CivitaiShowcaseScheduleRecord | null = null;
+    let cStart: CivitaiShowcaseScheduleRecord | null = null;
+
+    for (const s of schedules) {
+      const secId = s.payload.section?.id || s.payload.sectionId;
+      if (secId !== selectedSection.id) continue;
+
+      const isStart =
+        s.actionType === 'upsert_section' ||
+        (s.actionType === 'set_visibility' && s.payload.enabled === true);
+      const isFinish =
+        s.actionType === 'delete_section' ||
+        (s.actionType === 'set_visibility' && s.payload.enabled === false);
+
+      if (s.status === 'pending' || s.status === 'failed') {
+        if (isStart && !pStart) pStart = s;
+        if (isFinish && !pFinish) pFinish = s;
+      } else if (s.status === 'completed' && isStart) {
+        if (!cStart || Date.parse(s.executedAt ?? s.scheduledAt) > Date.parse(cStart.executedAt ?? cStart.scheduledAt)) {
+          cStart = s;
+        }
+      }
+    }
+    return { pendingStartJob: pStart, pendingFinishJob: pFinish, completedStartJob: cStart };
   }, [schedules, selectedSection]);
 
-  const canScheduleFinishMode = sectionExistsOnCivitai || Boolean(pendingPublishForSelected);
-
-  // If the section is not yet live on Civitai, a standalone Hide/Delete must happen after its queued Publish
-  const minFinishModeMs = useMemo(() => {
-    if (sectionExistsOnCivitai || !pendingPublishForSelected) return null;
-    const ms = Date.parse(pendingPublishForSelected.scheduledAt);
-    return Number.isFinite(ms) ? ms + 60 * 1000 : null;
-  }, [sectionExistsOnCivitai, pendingPublishForSelected]);
-
-  const minStartLocal = useMemo(() => {
-    if (mode === 'publish' && releaseLock) {
-      return toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
-    }
-    if ((mode === 'hide' || mode === 'delete') && minFinishModeMs) {
-      return toDateTimeLocalValue(new Date(minFinishModeMs));
-    }
-    return undefined;
-  }, [mode, releaseLock, minFinishModeMs]);
-
+  const isLiveAndVisible = sectionExistsOnCivitai && selectedSetting?.enabled !== false;
+  const isStartDisabled = isLiveAndVisible && !pendingStartJob;
+  const hasExistingSchedule = Boolean(pendingStartJob || pendingFinishJob);
   const releaseNounPlural =
     selectedSection?.type === 'Image' ? 'Photos' : `${selectedSection?.type ?? 'Item'}s`;
 
-  // Reset to publish mode if switching to a brand-new section that is neither live nor queued
+  const minStartLocal = useMemo(() => {
+    if (isStartDisabled || !releaseLock) return undefined;
+    return toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
+  }, [isStartDisabled, releaseLock]);
+
+  // Sync form inputs whenever the user selects a different section or its queued jobs change
+  const syncKey = [
+    selectedSection?.id ?? '',
+    isLiveAndVisible ? '1' : '0',
+    pendingStartJob?.id ?? '',
+    pendingStartJob?.scheduledAt ?? '',
+    pendingFinishJob?.id ?? '',
+    pendingFinishJob?.actionType ?? '',
+    pendingFinishJob?.scheduledAt ?? '',
+    completedStartJob?.id ?? '',
+  ].join('|');
+
   useEffect(() => {
-    if (!canScheduleFinishMode && (mode === 'hide' || mode === 'delete')) {
-      setMode('publish');
+    setLocalError(null);
+    let nextStart = getDefaultScheduleLocalValue();
+    if (pendingStartJob) {
+      nextStart = toSafeLocalInput(pendingStartJob.scheduledAt) || nextStart;
+    } else if (isLiveAndVisible) {
+      nextStart = completedStartJob
+        ? toSafeLocalInput(completedStartJob.executedAt ?? completedStartJob.scheduledAt)
+        : '';
+    } else if (releaseLock) {
+      nextStart = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
     }
-  }, [canScheduleFinishMode, mode]);
+    setStartLocal(nextStart);
 
-  // Auto-advance the start picker whenever unreleased items or a queued publish push the floor forward
+    if (pendingFinishJob) {
+      setEnableFinish(true);
+      setFinishAction(pendingFinishJob.actionType === 'delete_section' ? 'delete' : 'hide');
+      setFinishLocal(
+        toSafeLocalInput(pendingFinishJob.scheduledAt) ||
+          getDefaultFinishLocalValue(nextStart || getDefaultScheduleLocalValue())
+      );
+    } else if (isLiveAndVisible) {
+      setEnableFinish(true);
+      setFinishAction('hide');
+      setFinishLocal(getDefaultFinishLocalValue(getDefaultScheduleLocalValue()));
+    } else {
+      setEnableFinish(false);
+      setFinishAction('hide');
+      setFinishLocal(getDefaultFinishLocalValue(nextStart || getDefaultScheduleLocalValue()));
+    }
+  }, [syncKey]);
+
+  // Auto-advance editable start time if unreleased scheduled items push the earliest valid time forward
   useEffect(() => {
-    const floorMs =
-      mode === 'publish' && releaseLock
-        ? releaseLock.earliestAllowedMs
-        : (mode === 'hide' || mode === 'delete') && minFinishModeMs
-        ? minFinishModeMs
-        : null;
-    if (!floorMs) return;
-
+    if (isStartDisabled || !releaseLock) return;
     const currentIso = localDateTimeToIso(startLocal);
     const currentMs = currentIso ? Date.parse(currentIso) : NaN;
-    if (!Number.isFinite(currentMs) || currentMs < floorMs) {
-      const snappedLocal = toDateTimeLocalValue(
-        new Date(mode === 'publish' ? floorMs : floorMs + 7 * 24 * 60 * 60 * 1000)
-      );
+    if (!Number.isFinite(currentMs) || currentMs < releaseLock.earliestAllowedMs) {
+      const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
       setStartLocal(snappedLocal);
-      if (mode === 'publish' && enableFinish) {
+      if (enableFinish) {
         const endIso = localDateTimeToIso(finishLocal);
-        if (!endIso || Date.parse(endIso) <= floorMs) {
+        if (!endIso || Date.parse(endIso) <= releaseLock.earliestAllowedMs) {
           setFinishLocal(getDefaultFinishLocalValue(snappedLocal));
         }
       }
     }
-  }, [mode, releaseLock, minFinishModeMs, startLocal, enableFinish, finishLocal]);
+  }, [isStartDisabled, releaseLock, startLocal, enableFinish, finishLocal]);
 
-  const submitSectionSchedule = async (
-    targetMode: ScheduleMode,
-    startIso: string,
-    pairedFinishIso: string | null,
-    pairedFinishAction: 'hide' | 'delete'
+  /** Creates a standalone Hide or Delete finish job for a section. */
+  const createFinishJob = async (
+    sectionId: string,
+    sectionTitle: string,
+    action: 'hide' | 'delete',
+    finishIso: string
   ) => {
+    if (action === 'delete') {
+      await api.createCivitaiShowcaseSchedule({
+        actionType: 'delete_section',
+        scheduledAt: finishIso,
+        payload: { sectionId, sectionTitle },
+      });
+    } else {
+      await api.createCivitaiShowcaseSchedule({
+        actionType: 'set_visibility',
+        scheduledAt: finishIso,
+        payload: { sectionId, sectionTitle, enabled: false },
+      });
+    }
+  };
+
+  /** Syncs an existing or new finish job to match the requested enabled/action/time state. */
+  const syncFinishJob = async (
+    sectionId: string,
+    sectionTitle: string,
+    existing: CivitaiShowcaseScheduleRecord | null,
+    enabled: boolean,
+    action: 'hide' | 'delete',
+    finishIso: string | null
+  ) => {
+    if (!enabled) {
+      if (existing) await api.deleteCivitaiShowcaseSchedule(existing.id);
+      return;
+    }
+    if (!finishIso) return;
+    if (!existing) {
+      await createFinishJob(sectionId, sectionTitle, action, finishIso);
+      return;
+    }
+    const existingAction = existing.actionType === 'delete_section' ? 'delete' : 'hide';
+    if (existingAction === action) {
+      await api.updateCivitaiShowcaseSchedule(existing.id, { scheduledAt: finishIso });
+    } else {
+      await api.deleteCivitaiShowcaseSchedule(existing.id);
+      await createFinishJob(sectionId, sectionTitle, action, finishIso);
+    }
+  };
+
+  /** Saves the unified Start + Finish bar (updating existing jobs or queuing new ones). */
+  const saveUnifiedSchedule = async (overrideStartIso?: string) => {
     if (!selectedSection || isSubmitting) return;
+    setLocalError(null);
+    const sectionTitle = selectedSection.title.trim() || selectedSection.id;
+
+    // Live & visible section: only manage the Finish (Hide / Delete) schedule
+    if (isStartDisabled) {
+      if (!enableFinish) {
+        if (!pendingFinishJob) {
+          setLocalError('Check "Schedule finish" to schedule a Hide or Delete time.');
+          return;
+        }
+        setIsSubmitting(true);
+        try {
+          await api.deleteCivitaiShowcaseSchedule(pendingFinishJob.id);
+          notifyCivitaiShowcaseSchedulesChanged();
+          await onSchedulesChanged();
+          onPushToast?.(`Cleared scheduled finish for "${sectionTitle}".`, 'info');
+        } catch (err: unknown) {
+          const msg = getErrorMessage(err, 'Failed to clear scheduled finish.');
+          setLocalError(msg);
+          onPushToast?.(msg, 'error');
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
+
+      const finishIso = localDateTimeToIso(finishLocal);
+      if (!finishIso || Date.parse(finishIso) <= Date.now()) {
+        setLocalError('Choose a future finish date and time.');
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
+        await syncFinishJob(
+          selectedSection.id,
+          sectionTitle,
+          pendingFinishJob,
+          true,
+          finishAction,
+          finishIso
+        );
+        notifyCivitaiShowcaseSchedulesChanged();
+        await onSchedulesChanged();
+        const when = formatDateTimeLabel(finishIso) ?? finishIso;
+        onPushToast?.(
+          `Scheduled ${finishAction === 'delete' ? 'deletion' : 'hiding'} of "${sectionTitle}" for ${when}.`,
+          'success'
+        );
+      } catch (err: unknown) {
+        const msg = getErrorMessage(err, 'Failed to schedule finish action.');
+        setLocalError(msg);
+        onPushToast?.(msg, 'error');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    // Start is editable (draft, hidden, or already-queued section)
+    const startIso = overrideStartIso ?? localDateTimeToIso(startLocal);
+    if (!startIso || Date.parse(startIso) <= Date.now()) {
+      setLocalError('Choose a future start date and time.');
+      return;
+    }
+    if (releaseLock && Date.parse(startIso) < releaseLock.earliestAllowedMs) {
+      setLocalError(
+        `Locked until ${formatShortScheduleBadge(releaseLock.earliestAllowedIso)} (+2m after your last scheduled ${selectedSection.type === 'Image' ? 'photo' : selectedSection.type.toLowerCase()}).`
+      );
+      return;
+    }
+
+    let finishIso: string | null = null;
+    if (enableFinish) {
+      finishIso = localDateTimeToIso(finishLocal);
+      if (!finishIso || Date.parse(finishIso) <= Date.parse(startIso)) {
+        setLocalError('Finish time must be after the start time.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
-      const sectionTitle = selectedSection.title.trim() || selectedSection.id;
-      if (targetMode === 'hide') {
-        await api.createCivitaiShowcaseSchedule({
-          actionType: 'set_visibility',
+      const settingPayload: CivitaiProfileSectionSetting = {
+        key: `custom:${selectedSection.id}`,
+        enabled: true,
+        width: selectedSetting?.width ?? 'full',
+      };
+
+      if (pendingStartJob) {
+        await api.updateCivitaiShowcaseSchedule(pendingStartJob.id, {
           scheduledAt: startIso,
-          payload: {
-            sectionId: selectedSection.id,
-            sectionTitle,
-            enabled: false,
-          },
+          ...(pendingStartJob.actionType === 'upsert_section'
+            ? {
+                payload: {
+                  ...pendingStartJob.payload,
+                  section: selectedSection,
+                  setting: settingPayload,
+                },
+              }
+            : {}),
         });
-      } else if (targetMode === 'delete') {
-        await api.createCivitaiShowcaseSchedule({
-          actionType: 'delete_section',
-          scheduledAt: startIso,
-          payload: {
-            sectionId: selectedSection.id,
-            sectionTitle,
-          },
-        });
+        await syncFinishJob(
+          selectedSection.id,
+          sectionTitle,
+          pendingFinishJob,
+          enableFinish,
+          finishAction,
+          finishIso
+        );
       } else {
         await api.createCivitaiShowcaseSchedule({
           actionType: 'upsert_section',
           scheduledAt: startIso,
-          autoHideAt: pairedFinishIso,
-          autoFinishAction: pairedFinishAction,
-          payload: {
-            section: selectedSection,
-            setting: {
-              key: `custom:${selectedSection.id}`,
-              enabled: true,
-              width: selectedSetting?.width ?? 'full',
-            },
-          },
+          autoHideAt: !pendingFinishJob ? finishIso : null,
+          autoFinishAction: finishAction,
+          payload: { section: selectedSection, setting: settingPayload },
         });
+        if (pendingFinishJob) {
+          await syncFinishJob(
+            selectedSection.id,
+            sectionTitle,
+            pendingFinishJob,
+            enableFinish,
+            finishAction,
+            finishIso
+          );
+        }
       }
+
       notifyCivitaiShowcaseSchedulesChanged();
       await onSchedulesChanged();
-      const queuedAction: CivitaiShowcaseScheduleActionType =
-        targetMode === 'delete'
-          ? 'delete_section'
-          : targetMode === 'hide'
-          ? 'set_visibility'
-          : 'upsert_section';
-      onSectionScheduled?.(selectedSection.id, queuedAction);
-      const when = formatDateTimeLabel(startIso) ?? startIso;
-      if (targetMode === 'delete') {
-        onPushToast?.(`Scheduled deletion of "${sectionTitle}" for ${when}.`, 'success');
-      } else if (targetMode === 'hide') {
-        onPushToast?.(`Scheduled hiding "${sectionTitle}" for ${when}.`, 'success');
-      } else if (pairedFinishIso) {
-        onPushToast?.(
-          `Scheduled "${sectionTitle}" for ${when} (auto-${pairedFinishAction} enabled).`,
-          'success'
-        );
-      } else {
-        onPushToast?.(`Scheduled "${sectionTitle}" for ${when}.`, 'success');
+      if (!pendingStartJob) {
+        onSectionScheduled?.(selectedSection.id, 'upsert_section');
       }
+      const when = formatDateTimeLabel(startIso) ?? startIso;
+      onPushToast?.(
+        pendingStartJob
+          ? `Updated schedule for "${sectionTitle}".`
+          : finishIso
+          ? `Scheduled "${sectionTitle}" for ${when} (auto-${finishAction} enabled).`
+          : `Scheduled "${sectionTitle}" for ${when}.`,
+        'success'
+      );
     } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to schedule showcase update.');
+      const msg = getErrorMessage(err, 'Failed to save showcase schedule.');
       setLocalError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -237,68 +402,11 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     }
   };
 
-  const handleScheduleSection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedSection || isSubmitting) return;
-    setLocalError(null);
-
-    const startIso = localDateTimeToIso(startLocal);
-    if (!startIso || Date.parse(startIso) <= Date.now()) {
-      setLocalError('Choose a future date and time.');
-      return;
-    }
-
-    if (mode === 'publish' && releaseLock && Date.parse(startIso) < releaseLock.earliestAllowedMs) {
-      setLocalError(
-        `Locked until ${formatShortScheduleBadge(releaseLock.earliestAllowedIso)} (+2m after your last scheduled ${selectedSection.type === 'Image' ? 'photo' : selectedSection.type.toLowerCase()}).`
-      );
-      return;
-    }
-
-    if ((mode === 'hide' || mode === 'delete') && minFinishModeMs && Date.parse(startIso) < minFinishModeMs) {
-      setLocalError(
-        `${mode === 'delete' ? 'Delete' : 'Hide'} time must be after the queued publish time (${formatShortScheduleBadge(pendingPublishForSelected?.scheduledAt)}).`
-      );
-      return;
-    }
-
-    let pairedFinishIso: string | null = null;
-    if (mode === 'publish' && enableFinish) {
-      pairedFinishIso = localDateTimeToIso(finishLocal);
-      if (!pairedFinishIso || Date.parse(pairedFinishIso) <= Date.parse(startIso)) {
-        setLocalError('Finish time must be after the start time.');
-        return;
-      }
-    }
-
-    await submitSectionSchedule(mode, startIso, pairedFinishIso, finishAction);
-  };
-
-  /** One-click publish sync: queues the section 2 minutes after its latest scheduled item. */
+  /** One-click publish sync: snaps Start to +2m after the latest scheduled photo/model and saves. */
   const handleReleaseWithItems = async () => {
     if (!selectedSection || !releaseLock || isSubmitting) return;
-    setLocalError(null);
-    setMode('publish');
-    const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
-    setStartLocal(snappedLocal);
-
-    let pairedFinishIso: string | null = null;
-    if (enableFinish) {
-      const candidate = localDateTimeToIso(finishLocal);
-      if (candidate && Date.parse(candidate) > releaseLock.earliestAllowedMs) {
-        pairedFinishIso = candidate;
-      } else {
-        setLocalError('Finish time must be after the synced start time.');
-        return;
-      }
-    }
-
-    await submitSectionSchedule(
-      'publish',
-      releaseLock.earliestAllowedIso,
-      pairedFinishIso,
-      finishAction
-    );
+    setStartLocal(toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs)));
+    await saveUnifiedSchedule(releaseLock.earliestAllowedIso);
   };
 
   const handleSaveQueueEdit = async (
@@ -309,63 +417,29 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     setBusyId(item.id);
     setLocalError(null);
     try {
-      const createFinishJob = async (
-        sectionId: string,
-        sectionTitle: string,
-        action: 'hide' | 'delete',
-        finishIso: string
-      ) => {
-        if (action === 'delete') {
-          await api.createCivitaiShowcaseSchedule({
-            actionType: 'delete_section',
-            scheduledAt: finishIso,
-            payload: { sectionId, sectionTitle },
-          });
-        } else {
-          await api.createCivitaiShowcaseSchedule({
-            actionType: 'set_visibility',
-            scheduledAt: finishIso,
-            payload: { sectionId, sectionTitle, enabled: false },
-          });
-        }
-      };
-
       if (item.actionType === 'upsert_section') {
         await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
         const sectionId = item.payload.section?.id;
         const sectionTitle = item.payload.section?.title?.trim() || sectionId || 'Showcase';
-        const paired = edit.pairedFinishJob ?? null;
-
-        if (edit.finishEnabled && edit.finishAtIso && sectionId) {
-          const desiredAction = edit.finishAction ?? 'hide';
-          if (!paired) {
-            await createFinishJob(sectionId, sectionTitle, desiredAction, edit.finishAtIso);
-          } else {
-            const currentAction = paired.actionType === 'delete_section' ? 'delete' : 'hide';
-            if (currentAction === desiredAction) {
-              await api.updateCivitaiShowcaseSchedule(paired.id, { scheduledAt: edit.finishAtIso });
-            } else {
-              await api.deleteCivitaiShowcaseSchedule(paired.id);
-              await createFinishJob(sectionId, sectionTitle, desiredAction, edit.finishAtIso);
-            }
-          }
-        } else if (!edit.finishEnabled && paired) {
-          await api.deleteCivitaiShowcaseSchedule(paired.id);
-        }
-      } else if (edit.standaloneFinishAction && item.payload.sectionId) {
-        const currentAction = item.actionType === 'delete_section' ? 'delete' : 'hide';
-        if (currentAction === edit.standaloneFinishAction) {
-          await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
-        } else {
-          const sectionTitle = item.payload.sectionTitle?.trim() || item.payload.sectionId;
-          await api.deleteCivitaiShowcaseSchedule(item.id);
-          await createFinishJob(
-            item.payload.sectionId,
+        if (sectionId) {
+          await syncFinishJob(
+            sectionId,
             sectionTitle,
-            edit.standaloneFinishAction,
-            edit.scheduledAtIso
+            edit.pairedFinishJob ?? null,
+            Boolean(edit.finishEnabled),
+            edit.finishAction ?? 'hide',
+            edit.finishAtIso ?? null
           );
         }
+      } else if (edit.standaloneFinishAction && item.payload.sectionId) {
+        await syncFinishJob(
+          item.payload.sectionId,
+          item.payload.sectionTitle?.trim() || item.payload.sectionId,
+          item,
+          true,
+          edit.standaloneFinishAction,
+          edit.scheduledAtIso
+        );
       } else {
         await api.updateCivitaiShowcaseSchedule(item.id, { scheduledAt: edit.scheduledAtIso });
       }
@@ -411,15 +485,27 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
       await onSchedulesChanged();
       onPushToast?.(`Removed scheduled job "${item.title}".`, 'info');
     } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to remove schedule.');
-      setLocalError(msg);
+      setLocalError(getErrorMessage(err, 'Failed to remove schedule.'));
     } finally {
       setBusyId(null);
     }
   };
 
-  const finishDisabledTooltip =
-    'Save this section to Civitai or queue a Publish schedule first before scheduling Hide/Delete';
+  const submitLabel = isStartDisabled
+    ? enableFinish
+      ? pendingFinishJob
+        ? 'Update Finish'
+        : finishAction === 'delete'
+        ? 'Schedule Delete'
+        : 'Schedule Hide'
+      : pendingFinishJob
+      ? 'Clear Finish'
+      : 'Schedule Finish'
+    : hasExistingSchedule
+    ? 'Update Schedule'
+    : enableFinish
+    ? 'Queue Start & Finish'
+    : 'Queue Schedule';
 
   return (
     <div className="bg-zinc-900 border border-violet-500/35 rounded-xl p-4 space-y-4">
@@ -445,74 +531,31 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
         )}
       </div>
 
-      {/* Quick schedule form for currently selected section */}
+      {/* Single unified Start & Finish schedule bar for the selected section */}
       {selectedSection ? (
         <form
-          onSubmit={(e) => void handleScheduleSection(e)}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveUnifiedSchedule();
+          }}
           className="rounded-lg bg-zinc-950/75 border border-zinc-800 p-3 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-zinc-200">
               Schedule <span className="text-violet-300">“{selectedSection.title || 'Untitled'}”</span>
             </span>
-            <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('publish');
-                  setLocalError(null);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                  mode === 'publish'
-                    ? 'bg-violet-600 text-white font-medium'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Eye className="w-3 h-3" />
-                <span>Publish / Show</span>
-              </button>
-              <button
-                type="button"
-                disabled={!canScheduleFinishMode}
-                title={canScheduleFinishMode ? 'Hide this showcase section at the scheduled time' : finishDisabledTooltip}
-                onClick={() => {
-                  setMode('hide');
-                  setLocalError(null);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-40 transition-colors ${
-                  mode === 'hide'
-                    ? 'bg-amber-600 text-white font-medium'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <EyeOff className="w-3 h-3" />
-                <span>Hide Section</span>
-              </button>
-              <button
-                type="button"
-                disabled={!canScheduleFinishMode}
-                title={
-                  canScheduleFinishMode
-                    ? 'Permanently delete this showcase section from Civitai at the scheduled time'
-                    : finishDisabledTooltip
-                }
-                onClick={() => {
-                  setMode('delete');
-                  setLocalError(null);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-40 transition-colors ${
-                  mode === 'delete'
-                    ? 'bg-rose-600 text-white font-medium'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>Delete Section</span>
-              </button>
-            </div>
+            {isLiveAndVisible ? (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-medium text-emerald-300">
+                Live on Civitai
+              </span>
+            ) : pendingStartJob ? (
+              <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/35 text-[10px] font-medium text-violet-200">
+                Scheduled
+              </span>
+            ) : null}
           </div>
 
-          {mode === 'publish' && releaseLock && (
+          {!isStartDisabled && releaseLock && (
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg bg-violet-950/35 border border-violet-500/45 text-[11px] text-violet-200">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <Lock className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
@@ -553,131 +596,119 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             </div>
           )}
 
-          {mode === 'delete' && (
-            <div className="px-3 py-2 rounded-lg bg-rose-950/25 border border-rose-500/35 text-[11px] text-rose-200">
-              Permanently removes this section from your Civitai profile at the scheduled time,
-              freeing up its slot in your 10-section limit.
-            </div>
-          )}
-
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label className="block text-[10px] font-medium text-zinc-400 mb-1">
-                {mode === 'publish' ? 'Start (Go Live At)' : mode === 'hide' ? 'Hide At' : 'Delete At'}
+                {isStartDisabled ? 'Start (Already Live)' : 'Start (Go Live At)'}
               </label>
               <input
                 type="datetime-local"
                 value={startLocal}
+                disabled={isStartDisabled}
                 min={minStartLocal}
+                title={
+                  isStartDisabled
+                    ? 'This showcase section is already live on Civitai; adjust its finish schedule to hide or delete it.'
+                    : undefined
+                }
                 onChange={(e) => {
                   setStartLocal(e.target.value);
                   setLocalError(null);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500 disabled:opacity-45 disabled:cursor-not-allowed"
               />
             </div>
 
-            {mode === 'publish' && (
-              <div className="flex flex-wrap items-end gap-2.5">
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer pb-2">
-                  <input
-                    type="checkbox"
-                    checked={enableFinish}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setEnableFinish(next);
-                      if (next) setFinishLocal(getDefaultFinishLocalValue(startLocal));
-                    }}
-                    className="rounded border-zinc-700 bg-zinc-900 text-violet-500"
-                  />
-                  <span>Schedule finish</span>
-                </label>
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer pb-2">
+                <input
+                  type="checkbox"
+                  checked={enableFinish}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setEnableFinish(next);
+                    setLocalError(null);
+                    if (next && !finishLocal) {
+                      setFinishLocal(
+                        getDefaultFinishLocalValue(startLocal || getDefaultScheduleLocalValue())
+                      );
+                    }
+                  }}
+                  className="rounded border-zinc-700 bg-zinc-900 text-violet-500"
+                />
+                <span>Schedule finish</span>
+              </label>
 
-                {enableFinish && (
-                  <>
-                    <div>
-                      <label className="block text-[10px] font-medium text-zinc-400 mb-1">
-                        Finish Action
-                      </label>
-                      <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-700 p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setFinishAction('hide')}
-                          className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                            finishAction === 'hide'
-                              ? 'bg-amber-600 text-white font-medium'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          Hide
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFinishAction('delete')}
-                          className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                            finishAction === 'delete'
-                              ? 'bg-rose-600 text-white font-medium'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          Delete
-                        </button>
-                      </div>
+              {enableFinish && (
+                <>
+                  <div>
+                    <label className="block text-[10px] font-medium text-zinc-400 mb-1">
+                      Finish Action
+                    </label>
+                    <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-700 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setFinishAction('hide')}
+                        className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                          finishAction === 'hide'
+                            ? 'bg-amber-600 text-white font-medium'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Hide
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFinishAction('delete')}
+                        className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                          finishAction === 'delete'
+                            ? 'bg-rose-600 text-white font-medium'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Delete
+                      </button>
                     </div>
+                  </div>
 
-                    <div>
-                      <label className="block text-[10px] font-medium text-zinc-400 mb-1">
-                        {finishAction === 'delete' ? 'Delete At' : 'Hide At'}
-                      </label>
-                      <input
-                        type="datetime-local"
-                        value={finishLocal}
-                        min={startLocal}
-                        onChange={(e) => {
-                          setFinishLocal(e.target.value);
-                          setLocalError(null);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+                  <div>
+                    <label className="block text-[10px] font-medium text-zinc-400 mb-1">
+                      {finishAction === 'delete' ? 'Delete At' : 'Hide At'}
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={finishLocal}
+                      min={!isStartDisabled && startLocal ? startLocal : undefined}
+                      onChange={(e) => {
+                        setFinishLocal(e.target.value);
+                        setLocalError(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
 
             <button
               type="submit"
-              disabled={isSubmitting}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-white text-xs font-medium disabled:opacity-50 cursor-pointer transition-colors ${
-                mode === 'delete'
-                  ? 'bg-rose-600 hover:bg-rose-500'
-                  : mode === 'hide'
-                  ? 'bg-amber-600 hover:bg-amber-500'
-                  : 'bg-violet-600 hover:bg-violet-500'
-              }`}
+              disabled={isSubmitting || (isStartDisabled && !enableFinish && !pendingFinishJob)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium disabled:opacity-45 cursor-pointer transition-colors"
             >
               {isSubmitting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : mode === 'delete' ? (
-                <Trash2 className="w-3.5 h-3.5" />
+              ) : hasExistingSchedule ? (
+                <Check className="w-3.5 h-3.5" />
               ) : (
                 <CalendarClock className="w-3.5 h-3.5" />
               )}
-              <span>
-                {mode === 'delete'
-                  ? 'Queue Delete'
-                  : mode === 'hide'
-                  ? 'Queue Hide'
-                  : enableFinish
-                  ? 'Queue Start & Finish'
-                  : 'Queue Schedule'}
-              </span>
+              <span>{submitLabel}</span>
             </button>
           </div>
         </form>
       ) : (
         <div className="text-[11px] text-zinc-500">
-          Select a showcase section below to schedule when it publishes, hides, or deletes.
+          Select a showcase section below to schedule its start and finish times.
         </div>
       )}
 
