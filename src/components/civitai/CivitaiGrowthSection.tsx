@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Download,
   Layers,
-  RefreshCw,
   Sparkles,
   Trophy,
   Users,
@@ -14,6 +13,7 @@ import type {
   CivitaiGrowthMetricKey,
   CivitaiPerformancePeriod,
 } from '../../shared/civitaiPerformanceTypes.ts';
+import { CivitaiAnalyticsToolbar } from './CivitaiAnalyticsToolbar.tsx';
 import { CivitaiGrowthChart, GROWTH_METRIC_META } from './CivitaiGrowthChart.tsx';
 import { CivitaiGrowthModelOverlayBar } from './CivitaiGrowthModelOverlayBar.tsx';
 import { CivitaiTelemetryCollectorCard } from './CivitaiTelemetryCollectorCard.tsx';
@@ -208,26 +208,16 @@ export const CivitaiGrowthSection: React.FC<CivitaiGrowthSectionProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Creator Growth &amp; Releases</h2>
-          <p className="text-[11px] text-zinc-400">
-            Track leaderboard placement, followers, downloads, generations, and total models
-            alongside model drops.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={isRefreshing}
-          onClick={() => void loadGrowth(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-          <span>{isRefreshing ? 'Syncing...' : 'Sync Stats'}</span>
-        </button>
-      </div>
+      <CivitaiAnalyticsToolbar
+        title="Creator Growth & Releases"
+        subtitle="Track leaderboard placement, followers, downloads, generations, and total models alongside model drops."
+        refresh={{
+          onClick: () => void loadGrowth(true),
+          isLoading: isRefreshing,
+          label: 'Sync Stats',
+          loadingLabel: 'Syncing...',
+        }}
+      />
 
       {error && (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">

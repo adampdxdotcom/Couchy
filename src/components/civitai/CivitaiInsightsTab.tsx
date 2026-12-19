@@ -21,19 +21,16 @@ import type {
 import { CivitaiInsightsModelsTable } from './CivitaiInsightsModelsTable.tsx';
 import { CivitaiInsightsPostsPanel } from './CivitaiInsightsPostsPanel.tsx';
 import { CivitaiCreatorJourneyPanel } from './CivitaiCreatorJourneyPanel.tsx';
+import {
+  CIVITAI_DIGEST_WINDOW_OPTIONS,
+  CivitaiAnalyticsToolbar,
+} from './CivitaiAnalyticsToolbar.tsx';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
 interface CivitaiInsightsTabProps {
   refreshToken: number;
   silentRefreshToken?: number;
 }
-
-const WINDOW_OPTIONS: Array<{ days: CivitaiDigestWindowDays; label: string }> = [
-  { days: 7, label: '7d' },
-  { days: 30, label: '30d' },
-  { days: 90, label: '90d' },
-  { days: 365, label: '1y' },
-];
 
 function fmtCompact(val: number | null): string {
   if (val === null || !Number.isFinite(val)) return '—';
@@ -133,63 +130,31 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Analytics Digest & Stats for Nerds</h2>
-          <p className="text-xs text-zinc-400">
-            Deterministic ratios, tag correlations & download lift computed locally from SQLite snapshots
+      <CivitaiAnalyticsToolbar
+        title="Analytics Digest & Stats for Nerds"
+        subtitle={
+          <>
+            Deterministic ratios, tag correlations &amp; download lift computed locally from SQLite
+            snapshots
             {cov && cov.historyDays > 0 ? ` · ${cov.historyDays}d history` : ''}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Timeframe Selector */}
-          <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-0.5">
-            {WINDOW_OPTIONS.map((opt) => (
-              <button
-                key={opt.days}
-                type="button"
-                onClick={() => setWindowDays(opt.days)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                  windowDays === opt.days
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Optional Single-Model Scope */}
-          {allModelOptions.length > 0 && (
-            <select
-              value={modelIdFilter}
-              onChange={(e) => setModelIdFilter(e.target.value)}
-              aria-label="Filter analytics by model"
-              className="rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500 max-w-[200px]"
-            >
-              <option value="">All Models</option>
-              {allModelOptions.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void loadDigest(false)}
-            disabled={isLoading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-200 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
+          </>
+        }
+        period={{
+          value: windowDays,
+          options: CIVITAI_DIGEST_WINDOW_OPTIONS,
+          onChange: setWindowDays,
+        }}
+        modelFilter={{
+          value: modelIdFilter,
+          options: allModelOptions,
+          onChange: setModelIdFilter,
+          ariaLabel: 'Filter analytics by model',
+        }}
+        refresh={{
+          onClick: () => void loadDigest(false),
+          isLoading,
+        }}
+      />
 
       {error && (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">

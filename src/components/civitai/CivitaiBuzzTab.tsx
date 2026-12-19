@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, History, RefreshCw } from 'lucide-react';
+import { AlertTriangle, History } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type {
   CivitaiBuzzAccountFilter,
@@ -8,6 +8,7 @@ import type {
   CivitaiBuzzPeriod,
 } from '../../shared/civitaiBuzzTypes.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
+import { CivitaiAnalyticsToolbar } from './CivitaiAnalyticsToolbar.tsx';
 import { CivitaiBuzzCategoryBreakdown } from './CivitaiBuzzCategoryBreakdown.tsx';
 import { CivitaiBuzzLedgerTable } from './CivitaiBuzzLedgerTable.tsx';
 import { CivitaiBuzzTimelineChart } from './CivitaiBuzzTimelineChart.tsx';
@@ -20,11 +21,11 @@ interface CivitaiBuzzTabProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
-const PERIOD_OPTIONS: Array<{ id: CivitaiBuzzPeriod; label: string }> = [
-  { id: '7d', label: '7D' },
-  { id: '30d', label: '30D' },
-  { id: '90d', label: '90D' },
-  { id: 'all', label: 'All' },
+const PERIOD_OPTIONS: Array<{ value: CivitaiBuzzPeriod; label: string }> = [
+  { value: '7d', label: '7D' },
+  { value: '30d', label: '30D' },
+  { value: '90d', label: '90D' },
+  { value: 'all', label: 'All' },
 ];
 
 const ACCOUNT_OPTIONS: Array<{ id: CivitaiBuzzAccountFilter; label: string }> = [
@@ -196,11 +197,10 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Buzz Earnings &amp; Ledger</h2>
-          <p className="text-[11px] text-zinc-400">
+      <CivitaiAnalyticsToolbar
+        title="Buzz Earnings & Ledger"
+        subtitle={
+          <>
             <span>{formatRelativeTime(data?.sync.lastSyncedAt ?? null)}</span>
             {data?.sync.totalCachedRows ? (
               <>
@@ -210,68 +210,53 @@ export const CivitaiBuzzTab: React.FC<CivitaiBuzzTabProps> = ({
                 </span>
               </>
             ) : null}
-          </p>
-        </div>
+          </>
+        }
+        period={{
+          value: period,
+          options: PERIOD_OPTIONS,
+          onChange: setPeriod,
+        }}
+        extraControls={
+          <>
+            {/* Account color segmented selector */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-800">
+              {ACCOUNT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAccountType(opt.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    accountType === opt.id
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Period segmented selector */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-800">
-            {PERIOD_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPeriod(opt.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  period === opt.id
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Account color segmented selector */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-800">
-            {ACCOUNT_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setAccountType(opt.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  accountType === opt.id
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            disabled={isSyncing || isBackfilling || !data?.hasCivitaiKey}
-            onClick={() => void handleBackfillYear()}
-            title="Fetch up to 1 year of Buzz transaction history from Civitai"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-[11px] font-medium text-zinc-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <History className={`w-3.5 h-3.5 ${isBackfilling ? 'animate-spin' : ''}`} />
-            <span>{isBackfilling ? 'Backfilling...' : 'Sync 1Y'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isSyncing || isBackfilling || data?.hasCivitaiKey === false}
-            onClick={() => void handleSyncBuzz()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{isSyncing ? 'Syncing...' : 'Sync Buzz'}</span>
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              disabled={isSyncing || isBackfilling || !data?.hasCivitaiKey}
+              onClick={() => void handleBackfillYear()}
+              title="Fetch up to 1 year of Buzz transaction history from Civitai"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-[11px] font-medium text-zinc-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <History className={`w-3.5 h-3.5 ${isBackfilling ? 'animate-spin' : ''}`} />
+              <span>{isBackfilling ? 'Backfilling...' : 'Sync 1Y'}</span>
+            </button>
+          </>
+        }
+        refresh={{
+          onClick: () => void handleSyncBuzz(),
+          isLoading: isSyncing,
+          disabled: isSyncing || isBackfilling || data?.hasCivitaiKey === false,
+          label: 'Sync Buzz',
+          loadingLabel: 'Syncing...',
+        }}
+      />
 
       {data && !data.hasCivitaiKey && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
