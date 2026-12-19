@@ -34,6 +34,7 @@ import {
 } from './civitaiShowcaseCache.ts';
 import { CivitaiShowcaseSectionEditor } from './CivitaiShowcaseSectionEditor.tsx';
 import { CivitaiShowcaseSchedulePanel } from './CivitaiShowcaseSchedulePanel.tsx';
+import { getShowcaseReleaseLock } from './civitaiShowcaseReleaseUtils.ts';
 
 interface CivitaiShowcaseManagerTabProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
@@ -167,6 +168,18 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     },
     [draftSettings]
   );
+
+  // Warn if any visible section currently references scheduled items that haven't gone live yet
+  const visibleUnreleasedSections = useMemo(() => {
+    if (!serverState) return [];
+    return draftSections.filter((section) => {
+      const setting = getSettingForSection(section.id);
+      if (!setting.enabled) return false;
+      return Boolean(
+        getShowcaseReleaseLock(section.items, serverState.itemCatalog[section.type])
+      );
+    });
+  }, [draftSections, getSettingForSection, serverState]);
 
   const handleAddSection = (type: CivitaiShowcaseSectionType) => {
     const maxSections = serverState?.limits.maxSections ?? 10;
@@ -349,10 +362,42 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
         </div>
       )}
 
+      {visibleUnreleasedSections.length > 0 && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Visible section
+              {visibleUnreleasedSections.length === 1 ? '' : 's'}{' '}
+              <span className="font-semibold text-amber-100">
+                {visibleUnreleasedSections
+                  .map((s) => `“${s.title.trim() || 'Untitled'}”`)
+                  .join(', ')}
+              </span>{' '}
+              include unreleased scheduled items. Use the Showcase Scheduler to publish them after
+              those items go live instead of saving live right now.
+            </span>
+          </div>
+          {!showSchedulePanel && (
+            <button
+              type="button"
+              onClick={() => setShowSchedulePanel(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium shrink-0 cursor-pointer transition-colors"
+            >
+              <CalendarClock className="w-3 h-3" />
+              <span>Open Scheduler</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {showSchedulePanel && (
         <CivitaiShowcaseSchedulePanel
           selectedSection={selectedSection}
           selectedSetting={selectedSection ? getSettingForSection(selectedSection.id) : null}
+          catalogItems={
+            selectedSection && serverState ? serverState.itemCatalog[selectedSection.type] : []
+          }
           sectionExistsOnCivitai={Boolean(
             selectedSection && serverState?.sections.some((s) => s.id === selectedSection.id)
           )}
@@ -490,6 +535,7 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
             onChangeSection={handleUpdateSection}
             onChangeSetting={handleUpdateSetting}
             onDeleteSection={() => handleDeleteSection(selectedSection.id)}
+            onOpenScheduler={() => setShowSchedulePanel(true)}
           />
         ) : (
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-10 text-center space-y-2">

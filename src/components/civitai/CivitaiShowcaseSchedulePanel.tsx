@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -8,13 +8,16 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Lock,
   Play,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
 import type {
   CivitaiProfileSectionSetting,
+  CivitaiShowcaseCatalogItem,
   CivitaiShowcaseScheduleRecord,
   CivitaiShowcaseSection,
 } from '../../shared/civitaiShowcaseTypes.ts';
@@ -26,10 +29,15 @@ import {
   toDateTimeLocalValue,
 } from './civitaiUploadHelpers.ts';
 import { notifyCivitaiShowcaseSchedulesChanged } from './civitaiShowcaseCache.ts';
+import {
+  formatShortScheduleBadge,
+  getShowcaseReleaseLock,
+} from './civitaiShowcaseReleaseUtils.ts';
 
 interface CivitaiShowcaseSchedulePanelProps {
   selectedSection: CivitaiShowcaseSection | null;
   selectedSetting: CivitaiProfileSectionSetting | null;
+  catalogItems?: CivitaiShowcaseCatalogItem[];
   sectionExistsOnCivitai: boolean;
   schedules: CivitaiShowcaseScheduleRecord[];
   isLoading: boolean;
@@ -53,6 +61,7 @@ function getDefaultAutoHideLocalValue(startLocal: string): string {
 export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanelProps> = ({
   selectedSection,
   selectedSetting,
+  catalogItems = [],
   sectionExistsOnCivitai,
   schedules,
   isLoading,
@@ -71,6 +80,36 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
   const [busyId, setBusyId] = useState<number | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const releaseLock = useMemo(
+    () =>
+      selectedSection ? getShowcaseReleaseLock(selectedSection.items, catalogItems) : null,
+    [selectedSection, catalogItems]
+  );
+
+  const minPublishLocal = useMemo(
+    () => (releaseLock ? toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs)) : undefined),
+    [releaseLock]
+  );
+
+  const releaseNounPlural = selectedSection?.type === 'Image' ? 'Photos' : `${selectedSection?.type ?? 'Item'}s`;
+
+  // Auto-advance the start picker whenever unreleased items push the earliest valid time forward
+  useEffect(() => {
+    if (mode !== 'publish' || !releaseLock) return;
+    const currentIso = localDateTimeToIso(startLocal);
+    const currentMs = currentIso ? Date.parse(currentIso) : NaN;
+    if (!Number.isFinite(currentMs) || currentMs < releaseLock.earliestAllowedMs) {
+      const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
+      setStartLocal(snappedLocal);
+      if (enableAutoHide) {
+        const hideIso = localDateTimeToIso(autoHideLocal);
+        if (!hideIso || Date.parse(hideIso) <= releaseLock.earliestAllowedMs) {
+          setAutoHideLocal(getDefaultAutoHideLocalValue(snappedLocal));
+        }
+      }
+    }
+  }, [mode, releaseLock, startLocal, enableAutoHide, autoHideLocal]);
+
   const { pendingOrFailed, completed } = useMemo(() => {
     const active: CivitaiShowcaseScheduleRecord[] = [];
     const done: CivitaiShowcaseScheduleRecord[] = [];
@@ -81,29 +120,15 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     return { pendingOrFailed: active, completed: done.slice(0, 6) };
   }, [schedules]);
 
-  const handleScheduleSection = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitSectionSchedule = async (
+    targetMode: 'publish' | 'hide',
+    startIso: string,
+    autoHideIso: string | null
+  ) => {
     if (!selectedSection || isSubmitting) return;
-    setLocalError(null);
-
-    const startIso = localDateTimeToIso(startLocal);
-    if (!startIso || Date.parse(startIso) <= Date.now()) {
-      setLocalError('Choose a future date and time.');
-      return;
-    }
-
-    let autoHideIso: string | null = null;
-    if (mode === 'publish' && enableAutoHide) {
-      autoHideIso = localDateTimeToIso(autoHideLocal);
-      if (!autoHideIso || Date.parse(autoHideIso) <= Date.parse(startIso)) {
-        setLocalError('Auto-hide time must be after the publish time.');
-        return;
-      }
-    }
-
     setIsSubmitting(true);
     try {
-      if (mode === 'hide') {
+      if (targetMode === 'hide') {
         await api.createCivitaiShowcaseSchedule({
           actionType: 'set_visibility',
           scheduledAt: startIso,
@@ -144,6 +169,58 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleScheduleSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSection || isSubmitting) return;
+    setLocalError(null);
+
+    const startIso = localDateTimeToIso(startLocal);
+    if (!startIso || Date.parse(startIso) <= Date.now()) {
+      setLocalError('Choose a future date and time.');
+      return;
+    }
+
+    if (mode === 'publish' && releaseLock && Date.parse(startIso) < releaseLock.earliestAllowedMs) {
+      setLocalError(
+        `Locked until ${formatShortScheduleBadge(releaseLock.earliestAllowedIso)} (+2m after your last scheduled ${selectedSection.type === 'Image' ? 'photo' : selectedSection.type.toLowerCase()}).`
+      );
+      return;
+    }
+
+    let autoHideIso: string | null = null;
+    if (mode === 'publish' && enableAutoHide) {
+      autoHideIso = localDateTimeToIso(autoHideLocal);
+      if (!autoHideIso || Date.parse(autoHideIso) <= Date.parse(startIso)) {
+        setLocalError('Auto-hide time must be after the publish time.');
+        return;
+      }
+    }
+
+    await submitSectionSchedule(mode, startIso, autoHideIso);
+  };
+
+  /** One-click publish sync: queues the section 2 minutes after its latest scheduled item. */
+  const handleReleaseWithItems = async () => {
+    if (!selectedSection || !releaseLock || isSubmitting) return;
+    setLocalError(null);
+    setMode('publish');
+    const snappedLocal = toDateTimeLocalValue(new Date(releaseLock.earliestAllowedMs));
+    setStartLocal(snappedLocal);
+
+    let autoHideIso: string | null = null;
+    if (enableAutoHide) {
+      const candidate = localDateTimeToIso(autoHideLocal);
+      if (candidate && Date.parse(candidate) > releaseLock.earliestAllowedMs) {
+        autoHideIso = candidate;
+      } else {
+        setLocalError('Auto-hide time must be after the synced release time.');
+        return;
+      }
+    }
+
+    await submitSectionSchedule('publish', releaseLock.earliestAllowedIso, autoHideIso);
   };
 
   const handleRunNow = async (item: CivitaiShowcaseScheduleRecord) => {
@@ -252,6 +329,47 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
             </div>
           </div>
 
+          {mode === 'publish' && releaseLock && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg bg-violet-950/35 border border-violet-500/45 text-[11px] text-violet-200">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <Lock className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                <div>
+                  <div>
+                    Waiting on{' '}
+                    <span className="font-semibold text-white">
+                      {releaseLock.unreleasedItems.length}
+                    </span>{' '}
+                    scheduled {releaseNounPlural.toLowerCase()}. Last releases{' '}
+                    <span className="font-mono text-violet-100">
+                      {formatShortScheduleBadge(releaseLock.latestReleaseIso)}
+                    </span>{' '}
+                    ({releaseLock.latestItem.title}).
+                  </div>
+                  <div className="text-[10px] text-violet-300/90 mt-0.5">
+                    Publish time is locked until{' '}
+                    <span className="font-mono text-violet-100">
+                      {formatShortScheduleBadge(releaseLock.earliestAllowedIso)}
+                    </span>{' '}
+                    (+2m safety buffer, with automatic retry if Civitai lags).
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => void handleReleaseWithItems()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-zinc-950 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>Release with {releaseNounPlural} (+2m)</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label className="block text-[10px] font-medium text-zinc-400 mb-1">
@@ -260,6 +378,7 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
               <input
                 type="datetime-local"
                 value={startLocal}
+                min={mode === 'publish' ? minPublishLocal : undefined}
                 onChange={(e) => {
                   setStartLocal(e.target.value);
                   setLocalError(null);
@@ -371,8 +490,13 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
                     </div>
                     <div className="text-[10px] font-mono text-zinc-400 mt-0.5">
                       {formatDateTimeLabel(item.scheduledAt) ?? item.scheduledAt}
-                      {isFailed && item.lastError ? (
-                        <span className="text-rose-300 font-sans"> · {item.lastError}</span>
+                      {item.lastError ? (
+                        <span
+                          className={`font-sans ${isFailed ? 'text-rose-300' : 'text-amber-300'}`}
+                        >
+                          {' '}
+                          · {item.lastError}
+                        </span>
                       ) : null}
                     </div>
                   </div>

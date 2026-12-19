@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Box,
+  CalendarClock,
+  Clock,
   ExternalLink,
   Eye,
   EyeOff,
@@ -19,6 +21,11 @@ import {
   type CivitaiShowcaseSectionType,
 } from '../../shared/civitaiShowcaseTypes.ts';
 import { CivitaiShowcaseItemPicker } from './CivitaiShowcaseItemPicker.tsx';
+import {
+  formatShortScheduleBadge,
+  getShowcaseReleaseLock,
+  isCatalogItemUnreleased,
+} from './civitaiShowcaseReleaseUtils.ts';
 
 interface CivitaiShowcaseSectionEditorProps {
   section: CivitaiShowcaseSection;
@@ -32,6 +39,7 @@ interface CivitaiShowcaseSectionEditorProps {
   onChangeSection: (updated: CivitaiShowcaseSection) => void;
   onChangeSetting: (updated: CivitaiProfileSectionSetting) => void;
   onDeleteSection: () => void;
+  onOpenScheduler?: () => void;
 }
 
 const SECTION_TYPE_META: Record<
@@ -54,6 +62,7 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
   onChangeSection,
   onChangeSetting,
   onDeleteSection,
+  onOpenScheduler,
 }) => {
   const catalogById = useMemo(() => {
     const map = new Map<number, CivitaiShowcaseCatalogItem>();
@@ -62,6 +71,11 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
     }
     return map;
   }, [catalogItems]);
+
+  const releaseLock = useMemo(
+    () => getShowcaseReleaseLock(section.items, catalogItems),
+    [section.items, catalogItems]
+  );
 
   const typeMeta = SECTION_TYPE_META[section.type];
   const TypeIcon = typeMeta.Icon;
@@ -258,6 +272,42 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
           )}
         </div>
 
+        {releaseLock && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-violet-950/30 border border-violet-500/40 text-[11px] text-violet-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+              <span>
+                Includes{' '}
+                <span className="font-semibold text-white">
+                  {releaseLock.unreleasedItems.length}
+                </span>{' '}
+                scheduled {section.type === 'Image' ? 'photo' : section.type.toLowerCase()}
+                {releaseLock.unreleasedItems.length === 1 ? '' : 's'} — last goes live{' '}
+                <span className="font-mono text-violet-100">
+                  {formatShortScheduleBadge(releaseLock.latestReleaseIso)}
+                </span>
+                . Earliest safe showcase release is{' '}
+                <span className="font-mono text-violet-100">
+                  {formatShortScheduleBadge(releaseLock.earliestAllowedIso)}
+                </span>{' '}
+                (+2m).
+              </span>
+            </div>
+            {onOpenScheduler && (
+              <button
+                type="button"
+                onClick={onOpenScheduler}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium shrink-0 transition-colors cursor-pointer"
+              >
+                <CalendarClock className="w-3 h-3" />
+                <span>
+                  Schedule with {section.type === 'Image' ? 'Photos' : `${section.type}s`} (+2m)
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
         {section.items.length === 0 ? (
           <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/50 p-5 text-center text-xs text-zinc-500">
             No items in this section yet. Pick from your {typeMeta.label.toLowerCase()} below to add
@@ -268,10 +318,14 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
             {section.items.map((entityId, index) => {
               const info = catalogById.get(entityId);
               const itemUrl = info?.url ?? `${typeMeta.baseUrl}${entityId}`;
+              const unreleased = isCatalogItemUnreleased(info);
+              const scheduleLabel = unreleased ? formatShortScheduleBadge(info?.scheduledAt) : null;
               return (
                 <div
                   key={entityId}
-                  className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-zinc-950/80 border border-zinc-800/90"
+                  className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-zinc-950/80 border ${
+                    unreleased ? 'border-violet-500/40' : 'border-zinc-800/90'
+                  }`}
                 >
                   <span className="w-5 text-center text-[10px] font-mono text-zinc-500 shrink-0">
                     {index + 1}
@@ -289,11 +343,20 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-zinc-100 truncate">
-                      {info?.title ?? `${section.type} #${entityId}`}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-medium text-zinc-100 truncate">
+                        {info?.title ?? `${section.type} #${entityId}`}
+                      </span>
+                      {unreleased && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-950/80 border border-violet-500/45 text-[9px] font-medium text-violet-200 shrink-0">
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>Scheduled · {scheduleLabel ?? 'Pending'}</span>
+                        </span>
+                      )}
                     </div>
                     <div className="text-[10px] text-zinc-500 truncate">
                       #{entityId}
+                      {info?.characterName ? ` · ${info.characterName}` : ''}
                       {info?.subtitle ? ` · ${info.subtitle}` : ''}
                     </div>
                   </div>
@@ -348,6 +411,7 @@ export const CivitaiShowcaseSectionEditor: React.FC<CivitaiShowcaseSectionEditor
         selectedItemIds={section.items}
         maxItems={limits.maxItemsPerSection}
         onAddItemId={addItem}
+        onRemoveItemId={removeItem}
       />
     </div>
   );

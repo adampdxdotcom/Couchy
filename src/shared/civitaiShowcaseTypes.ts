@@ -45,6 +45,12 @@ export interface CivitaiShowcaseCatalogItem {
   subtitle: string | null;
   thumbnailUrl: string | null;
   url: string;
+  /** Whether the item is already live on Civitai or still scheduled for future release. */
+  status?: 'published' | 'scheduled';
+  /** Future UTC ISO timestamp when a scheduled Model or Image is set to go live. */
+  scheduledAt?: string | null;
+  civitaiPostId?: number | null;
+  characterName?: string | null;
 }
 
 export interface CivitaiShowcaseStateResponse {
@@ -114,6 +120,8 @@ export interface CivitaiShowcaseSchedulePayload {
   newSectionTitle?: string;
   /** Optional friendly target section label for display in schedule lists. */
   sectionTitle?: string;
+  /** Number of automatic background retry attempts already made for this job. */
+  retryCount?: number;
 }
 
 export interface CivitaiShowcaseScheduleRecord {

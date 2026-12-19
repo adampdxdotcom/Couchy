@@ -1,16 +1,13 @@
 import crypto from 'crypto';
-import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { CivitaiTrpcClient, CivitaiTrpcError } from './civitaiTrpcClient.ts';
 import { getCivitaiUserProfile } from './civitaiUserProfileService.ts';
-import { getCivitaiUploadedModelsPerformance } from './civitaiModelPerformanceService.ts';
-import { listMyCivitaiArticles } from './civitaiArticlesService.ts';
+import { buildOwnerShowcaseCatalog } from './civitaiShowcaseCatalogBuilder.ts';
 import {
   CIVITAI_SHOWCASE_HIDDEN_ON,
   type AddItemToCivitaiShowcaseRequest,
   type AddItemToCivitaiShowcaseResponse,
   type CivitaiProfileSectionSetting,
-  type CivitaiShowcaseCatalogItem,
   type CivitaiShowcaseClassicItem,
   type CivitaiShowcaseSection,
   type CivitaiShowcaseSectionType,
@@ -141,100 +138,6 @@ function normalizeSectionsList(rawList: CivitaiShowcaseSection[]): CivitaiShowca
   return out;
 }
 
-/** Loads published Civitai images tracked locally in Couchy drafts/posts for easy selection. */
-function readPublishedCivitaiImagesCatalog(): CivitaiShowcaseCatalogItem[] {
-  const seen = new Set<number>();
-  const items: CivitaiShowcaseCatalogItem[] = [];
-
-  try {
-    const draftRows = db
-      .prepare(
-        `SELECT
-           di.civitai_image_id AS civitaiImageId,
-           di.local_image_id AS localImageId,
-           d.title AS postTitle,
-           d.civitai_post_id AS postId,
-           img.filename AS filename,
-           img.content_hash AS contentHash
-         FROM civitai_post_draft_images di
-         JOIN civitai_post_drafts d ON d.id = di.draft_id
-         LEFT JOIN images img ON img.id = di.local_image_id
-         WHERE d.status = 'published' AND di.civitai_image_id IS NOT NULL
-         ORDER BY d.published_at DESC, di.id DESC
-         LIMIT 200`
-      )
-      .all() as Array<{
-      civitaiImageId: number;
-      localImageId: number | null;
-      postTitle: string | null;
-      postId: number | null;
-      filename: string | null;
-      contentHash: string | null;
-    }>;
-
-    for (const row of draftRows) {
-      const id = Number(row.civitaiImageId);
-      if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
-      seen.add(id);
-      const hashParam = row.contentHash ? `?h=${row.contentHash.slice(0, 12)}` : '';
-      items.push({
-        entityType: 'Image',
-        entityId: id,
-        title: row.postTitle?.trim() || row.filename?.trim() || `Image #${id}`,
-        subtitle: row.postId ? `Post #${row.postId} · Image #${id}` : `Image #${id}`,
-        thumbnailUrl: row.localImageId ? `/api/images/${row.localImageId}/thumbnail${hashParam}` : null,
-        url: `https://civitai.com/images/${id}`,
-      });
-    }
-  } catch {
-    // Draft image table may be empty or unavailable on fresh installs
-  }
-
-  return items;
-}
-
-/** Builds a picker catalog of the user's own Models, Published Articles, and Published Images. */
-async function buildOwnerItemCatalog(): Promise<CivitaiShowcaseStateResponse['itemCatalog']> {
-  const [modelsRes, articlesRes] = await Promise.all([
-    getCivitaiUploadedModelsPerformance({ forceRefresh: false }).catch(() => null),
-    listMyCivitaiArticles().catch(() => null),
-  ]);
-
-  const modelItems: CivitaiShowcaseCatalogItem[] = (modelsRes?.items ?? [])
-    .map((m): CivitaiShowcaseCatalogItem | null => {
-      const id = Number(m.civitaiId);
-      if (!Number.isInteger(id) || id <= 0) return null;
-      return {
-        entityType: 'Model',
-        entityId: id,
-        title: m.name,
-        subtitle: `${m.type}${m.linkedCharacter ? ` · ${m.linkedCharacter.name}` : ''} · #${id}`,
-        thumbnailUrl: m.previewUrl || null,
-        url: m.civitaiUrl || `https://civitai.com/models/${id}`,
-      };
-    })
-    .filter((item): item is CivitaiShowcaseCatalogItem => item !== null);
-
-  const articleItems: CivitaiShowcaseCatalogItem[] = (articlesRes?.items ?? [])
-    .filter((a) => a.status === 'Published')
-    .map((a) => ({
-      entityType: 'Article' as const,
-      entityId: a.id,
-      title: a.title,
-      subtitle: `Published · #${a.id}`,
-      thumbnailUrl: a.coverImageUrl || null,
-      url: a.url || `https://civitai.com/articles/${a.id}`,
-    }));
-
-  const imageItems = readPublishedCivitaiImagesCatalog();
-
-  return {
-    Model: modelItems,
-    Article: articleItems,
-    Image: imageItems,
-  };
-}
-
 function parseProfileSectionsSettings(raw: unknown): CivitaiProfileSectionSetting[] {
   if (!Array.isArray(raw)) return [];
   const out: CivitaiProfileSectionSetting[] = [];
@@ -289,7 +192,7 @@ export async function getCivitaiShowcaseState(): Promise<CivitaiShowcaseStateRes
   const trpc = new CivitaiTrpcClient(apiKey, { timeoutMs: 15_000 });
   const [rawUserProfile, itemCatalog] = await Promise.all([
     trpc.query<Record<string, any>>('userProfile.get', { username: profile.username }),
-    buildOwnerItemCatalog(),
+    buildOwnerShowcaseCatalog(),
   ]);
 
   const rawProfile = rawUserProfile?.profile ?? {};

@@ -20,6 +20,8 @@ import type {
 
 const POLL_INTERVAL_MS = 30_000;
 const STARTUP_DELAY_MS = 5_000;
+const MAX_AUTO_RETRIES = 3;
+const RETRY_DELAY_MS = 2 * 60 * 1000;
 const VALID_ACTIONS = new Set<CivitaiShowcaseScheduleActionType>([
   'upsert_section',
   'set_visibility',
@@ -319,7 +321,8 @@ async function applyShowcaseSchedulePayload(
 
 /** Atomically claims and executes a single showcase schedule job by ID. */
 export async function executeCivitaiShowcaseScheduleById(
-  id: number
+  id: number,
+  options?: { allowRetry?: boolean }
 ): Promise<CivitaiShowcaseScheduleRecord> {
   const claim = db
     .prepare(
@@ -355,12 +358,34 @@ export async function executeCivitaiShowcaseScheduleById(
     logger.info('CivitaiShowcaseScheduler', `Executed schedule #${id}: ${record.title}`);
   } catch (err: unknown) {
     const msg = getErrorMessage(err, 'Failed to execute scheduled showcase update.');
-    db.prepare(
-      `UPDATE civitai_showcase_schedules
-       SET status = 'failed', last_error = ?, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(msg, id);
-    logger.warn('CivitaiShowcaseScheduler', `Schedule #${id} failed: ${msg}`);
+    const prevRetries = Number(record.payload.retryCount ?? 0);
+    const canRetry = Boolean(options?.allowRetry) && prevRetries < MAX_AUTO_RETRIES;
+
+    if (canRetry) {
+      const nextRetry = prevRetries + 1;
+      const nextRunIso = new Date(Date.now() + RETRY_DELAY_MS).toISOString();
+      const nextPayload: CivitaiShowcaseSchedulePayload = {
+        ...record.payload,
+        retryCount: nextRetry,
+      };
+      const retryNote = `Retry ${nextRetry}/${MAX_AUTO_RETRIES} scheduled (+2m): ${msg}`;
+      db.prepare(
+        `UPDATE civitai_showcase_schedules
+         SET status = 'pending', scheduled_at = ?, payload_json = ?, last_error = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextRunIso, JSON.stringify(nextPayload), retryNote, id);
+      logger.warn(
+        'CivitaiShowcaseScheduler',
+        `Schedule #${id} failed; queued retry ${nextRetry}/${MAX_AUTO_RETRIES} at ${nextRunIso}: ${msg}`
+      );
+    } else {
+      db.prepare(
+        `UPDATE civitai_showcase_schedules
+         SET status = 'failed', last_error = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(msg, id);
+      logger.warn('CivitaiShowcaseScheduler', `Schedule #${id} failed: ${msg}`);
+    }
   }
 
   notifyWorkspaceDataChanged();
@@ -386,7 +411,7 @@ async function processDueShowcaseSchedules(): Promise<void> {
       .all(nowIso) as Array<{ id: number }>;
 
     for (const row of dueRows) {
-      await executeCivitaiShowcaseScheduleById(Number(row.id));
+      await executeCivitaiShowcaseScheduleById(Number(row.id), { allowRetry: true });
     }
   } catch (err: unknown) {
     logger.error('CivitaiShowcaseScheduler', 'Error during showcase schedule sweep', err);
