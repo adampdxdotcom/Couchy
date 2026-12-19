@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarClock, CalendarDays, FileEdit, Loader2, Pencil, Send, Trash2 } from 'lucide-react';
 import type { CivitaiPostPublishMode } from '../../shared/apiTypes.ts';
-import { CivitaiScheduleCalendarPicker } from '../civitai/CivitaiScheduleCalendarPicker.tsx';
+import { CivitaiScheduleCalendarPicker } from '../civitai/schedule/CivitaiScheduleCalendarPicker.tsx';
 import {
   invalidateCivitaiScheduleCache,
   useCivitaiScheduleData,
-} from '../civitai/useCivitaiScheduleData.ts';
+} from '../civitai/schedule/useCivitaiScheduleData.ts';
 
 const MIN_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 

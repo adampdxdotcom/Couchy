@@ -8,9 +8,9 @@ import type {
 } from '../../shared/civitaiUploadTypes.ts';
 import type { CivitaiShowcaseScheduleRecord } from '../../shared/civitaiShowcaseTypes.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
-import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
-import { subscribeCivitaiShowcaseSchedulesChanged } from './civitaiShowcaseCache.ts';
-import type { CivitaiScheduleFocusTarget } from './civitaiScheduleCalendarUtils.ts';
+import { invalidateCivitaiScheduleCache } from './schedule/useCivitaiScheduleData.ts';
+import { subscribeCivitaiShowcaseSchedulesChanged } from './showcase/civitaiShowcaseCache.ts';
+import type { CivitaiScheduleFocusTarget } from './schedule/civitaiScheduleCalendarUtils.ts';
 import {
   isCivitaiWorkspaceSubTab,
   type CivitaiWorkspaceSubTab,

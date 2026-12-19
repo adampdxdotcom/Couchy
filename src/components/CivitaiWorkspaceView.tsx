@@ -6,42 +6,42 @@ import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { CivitaiWorkspaceTabBar } from './civitai/CivitaiWorkspaceTabBar.tsx';
 import { useCivitaiWorkspaceState } from './civitai/useCivitaiWorkspaceState.ts';
-import type { CivitaiScheduleFocusTarget } from './civitai/civitaiScheduleCalendarUtils.ts';
+import type { CivitaiScheduleFocusTarget } from './civitai/schedule/civitaiScheduleCalendarUtils.ts';
 
 const CivitaiModelUploaderSection = lazyNamed(
-  () => import('./civitai/CivitaiModelUploaderSection.tsx'),
+  () => import('./civitai/upload/CivitaiModelUploaderSection.tsx'),
   'CivitaiModelUploaderSection'
 );
 const CivitaiFullScheduleTab = lazyNamed(
-  () => import('./civitai/CivitaiFullScheduleTab.tsx'),
+  () => import('./civitai/schedule/CivitaiFullScheduleTab.tsx'),
   'CivitaiFullScheduleTab'
 );
 const CivitaiUploadedModelsPerformanceSection = lazyNamed(
-  () => import('./civitai/CivitaiUploadedModelsPerformanceSection.tsx'),
+  () => import('./civitai/analytics/CivitaiUploadedModelsPerformanceSection.tsx'),
   'CivitaiUploadedModelsPerformanceSection'
 );
 const CivitaiGrowthSection = lazyNamed(
-  () => import('./civitai/CivitaiGrowthSection.tsx'),
+  () => import('./civitai/analytics/CivitaiGrowthSection.tsx'),
   'CivitaiGrowthSection'
 );
 const CivitaiInsightsTab = lazyNamed(
-  () => import('./civitai/CivitaiInsightsTab.tsx'),
+  () => import('./civitai/analytics/CivitaiInsightsTab.tsx'),
   'CivitaiInsightsTab'
 );
 const CivitaiAdvisorTab = lazyNamed(
-  () => import('./civitai/CivitaiAdvisorTab.tsx'),
+  () => import('./civitai/analytics/CivitaiAdvisorTab.tsx'),
   'CivitaiAdvisorTab'
 );
 const CivitaiArticlesSection = lazyNamed(
-  () => import('./civitai/CivitaiArticlesSection.tsx'),
+  () => import('./civitai/articles/CivitaiArticlesSection.tsx'),
   'CivitaiArticlesSection'
 );
 const CivitaiBuzzTab = lazyNamed(
-  () => import('./civitai/CivitaiBuzzTab.tsx'),
+  () => import('./civitai/buzz/CivitaiBuzzTab.tsx'),
   'CivitaiBuzzTab'
 );
 const CivitaiShowcaseManagerTab = lazyNamed(
-  () => import('./civitai/CivitaiShowcaseManagerTab.tsx'),
+  () => import('./civitai/showcase/CivitaiShowcaseManagerTab.tsx'),
   'CivitaiShowcaseManagerTab'
 );
 

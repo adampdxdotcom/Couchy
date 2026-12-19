@@ -5,7 +5,7 @@ import {
   formatScheduledLabel,
   validateLocalScheduleInput,
 } from './CivitaiPostScheduleControls.tsx';
-import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { invalidateCivitaiScheduleCache } from '../civitai/schedule/useCivitaiScheduleData.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import type {
   CivitaiDomain,

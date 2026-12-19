@@ -10,7 +10,7 @@ import {
   formatFileSize,
   isLoraAlreadyOnCivitai,
   resolveLoraPortrait,
-} from './civitaiUploadHelpers.ts';
+} from './upload/civitaiUploadHelpers.ts';
 
 interface CivitaiLoraSelectorDropdownProps {
   loras: CivitaiLocalLoraUploadCandidate[];

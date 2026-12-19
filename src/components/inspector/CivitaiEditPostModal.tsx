@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
-import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { invalidateCivitaiScheduleCache } from '../civitai/schedule/useCivitaiScheduleData.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import { formatScheduledLabel } from './CivitaiPostScheduleControls.tsx';
 import {

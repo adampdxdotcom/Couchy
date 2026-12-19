@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
-import { extractScheduledReleasesByDay } from '../src/components/civitai/civitaiScheduleCalendarUtils.ts';
+import { extractScheduledReleasesByDay } from '../src/components/civitai/schedule/civitaiScheduleCalendarUtils.ts';
 import type {
   CivitaiDraftModelItem,
   CivitaiScheduledImagePostItem,

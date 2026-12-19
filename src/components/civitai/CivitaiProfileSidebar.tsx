@@ -16,7 +16,7 @@ import type {
   CivitaiDraftModelItem,
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
-import { CivitaiSidebarReleaseCalendar } from './CivitaiSidebarReleaseCalendar.tsx';
+import { CivitaiSidebarReleaseCalendar } from './schedule/CivitaiSidebarReleaseCalendar.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
 
 const COLLAPSED_LIST_LIMIT = 5;

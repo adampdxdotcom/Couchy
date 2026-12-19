@@ -15,10 +15,10 @@ import {
   CivitaiExistingPostPublishBar,
   formatScheduledLabel,
 } from './CivitaiPostScheduleControls.tsx';
-import { invalidateCivitaiScheduleCache } from '../civitai/useCivitaiScheduleData.ts';
+import { invalidateCivitaiScheduleCache } from '../civitai/schedule/useCivitaiScheduleData.ts';
 import { useCivitaiRedDomain } from '../civitai/civitaiDomainPref.ts';
 import { CivitaiNsfwRatingBadge } from '../civitai/CivitaiNsfwRatingBadge.tsx';
-import { CivitaiAddToShowcaseButton } from '../civitai/CivitaiAddToShowcaseButton.tsx';
+import { CivitaiAddToShowcaseButton } from '../civitai/showcase/CivitaiAddToShowcaseButton.tsx';
 import type {
   CivitaiCommentRecord,
   CivitaiPostStatus,

@@ -7,7 +7,7 @@ import type { WorkspaceTab } from './TopNavHeader.tsx';
 import type { GalleryViewLayout } from './GalleryFilterBar.tsx';
 import { GalleryGridView } from './GalleryGridView.tsx';
 import type { SystemSubTab } from './SystemAndBackupView.tsx';
-import type { CivitaiScheduleFocusTarget } from './civitai/civitaiScheduleCalendarUtils.ts';
+import type { CivitaiScheduleFocusTarget } from './civitai/schedule/civitaiScheduleCalendarUtils.ts';
 import type { QuickGenPrefill } from './FloatingQuickGenBar.tsx';
 import type { useAppToasts } from '../hooks/useAppToasts.ts';
 import type { useWorkspaceData } from '../hooks/useWorkspaceData.ts';

@@ -15,7 +15,7 @@ import type { GalleryFilterState } from './shared/types.ts';
 import { TopNavHeader, type WorkspaceTab } from './components/TopNavHeader.tsx';
 import { GalleryFilterBar, type GalleryViewLayout } from './components/GalleryFilterBar.tsx';
 import type { SystemSubTab } from './components/SystemAndBackupView.tsx';
-import type { CivitaiScheduleFocusTarget } from './components/civitai/civitaiScheduleCalendarUtils.ts';
+import type { CivitaiScheduleFocusTarget } from './components/civitai/schedule/civitaiScheduleCalendarUtils.ts';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
 import { AuthGateScreen } from './components/auth/AuthGateScreen.tsx';
 import { ReadinessBanner } from './components/ReadinessBanner.tsx';

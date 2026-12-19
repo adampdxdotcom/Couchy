@@ -12,7 +12,7 @@ import {
   extractScheduledReleasesByDay,
   formatSameDayScheduleMessage,
   toLocalDayKey,
-} from '../src/components/civitai/civitaiScheduleCalendarUtils.ts';
+} from '../src/components/civitai/schedule/civitaiScheduleCalendarUtils.ts';
 import { listLocalScheduledCivitaiImagePosts } from '../src/server/services/civitai/civitaiScheduledImagesService.ts';
 import { runMigrations } from '../src/server/db.ts';
 
