@@ -23,9 +23,11 @@ import type {
   CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../shared/civitaiUploadTypes.ts';
+import type { CivitaiShowcaseScheduleRecord } from '../shared/civitaiShowcaseTypes.ts';
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { invalidateCivitaiScheduleCache } from './civitai/useCivitaiScheduleData.ts';
+import { subscribeCivitaiShowcaseSchedulesChanged } from './civitai/civitaiShowcaseCache.ts';
 import type { CivitaiScheduleFocusTarget } from './civitai/civitaiScheduleCalendarUtils.ts';
 import { getErrorMessage } from '../shared/errorUtils.ts';
 
@@ -178,6 +180,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
   const [scheduledDrafts, setScheduledDrafts] = useState<CivitaiDraftModelItem[]>([]);
   const [scheduledImages, setScheduledImages] = useState<CivitaiScheduledImagePostItem[]>([]);
   const [pastScheduledEvents, setPastScheduledEvents] = useState<CivitaiPastScheduledEventItem[]>([]);
+  const [showcaseSchedules, setShowcaseSchedules] = useState<CivitaiShowcaseScheduleRecord[]>([]);
   const [isLoadingDrafts, setIsLoadingDrafts] = useState<boolean>(true);
   const [draftsError, setDraftsError] = useState<string | null>(null);
   const [pendingEditTarget, setPendingEditTarget] = useState<{
@@ -236,11 +239,21 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     }
   }, [focusUploadToken, selectTab]);
 
+  const loadShowcaseSchedules = useCallback(async () => {
+    try {
+      const res = await api.listCivitaiShowcaseSchedules();
+      setShowcaseSchedules(res.items ?? []);
+    } catch {
+      // Ignore if showcase schedules fail independently
+    }
+  }, []);
+
   // Shared drafts fetch feeds the always-visible sidebar Release Calendar and the Model Upload tab
   const loadDrafts = useCallback(async () => {
     setIsLoadingDrafts(true);
     setDraftsError(null);
     invalidateCivitaiScheduleCache();
+    void loadShowcaseSchedules();
     try {
       const data = await api.listCivitaiDraftAndScheduledModels();
       setScheduledDrafts(data.items);
@@ -259,7 +272,13 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     } finally {
       setIsLoadingDrafts(false);
     }
-  }, []);
+  }, [loadShowcaseSchedules]);
+
+  useEffect(() => {
+    return subscribeCivitaiShowcaseSchedulesChanged(() => {
+      void loadShowcaseSchedules();
+    });
+  }, [loadShowcaseSchedules]);
 
   // Jump directly to Schedule tab and refresh scheduled items when launched from the Metadata Inspector
   useEffect(() => {
@@ -456,10 +475,12 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                     drafts={scheduledDrafts}
                     scheduledImages={scheduledImages}
                     pastScheduledEvents={pastScheduledEvents}
+                    showcaseSchedules={showcaseSchedules}
                     isLoading={isLoadingDrafts}
                     focusTarget={scheduleFocusTarget}
                     onRefreshDrafts={loadDrafts}
                     onEditModel={handleEditModelFromSchedule}
+                    onOpenShowcaseTab={() => selectTab('showcase')}
                     onPushToast={onPushToast}
                   />
                 </Suspense>
@@ -525,7 +546,10 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
             {visitedTabs.has('showcase') && (
               <div className={activeTab === 'showcase' ? 'block' : 'hidden'}>
                 <Suspense fallback={<CivitaiSubTabFallback />}>
-                  <CivitaiShowcaseManagerTab onPushToast={onPushToast} />
+                  <CivitaiShowcaseManagerTab
+                    onPushToast={onPushToast}
+                    onOpenScheduleTab={() => selectTab('schedule')}
+                  />
                 </Suspense>
               </div>
             )}

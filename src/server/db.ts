@@ -22,6 +22,7 @@ import { migrationsV44 } from './db/migrationsV44.ts';
 import { migrationsV45 } from './db/migrationsV45.ts';
 import { migrationsV46 } from './db/migrationsV46.ts';
 import { migrationsV47 } from './db/migrationsV47.ts';
+import { migrationsV48 } from './db/migrationsV48.ts';
 import { seedPromptsAndLlmSettings } from './db/seedPromptsAndLlm.ts';
 import { seedWorkflowsAndInstances } from './db/seedWorkflowsAndInstances.ts';
 
@@ -57,6 +58,7 @@ const ALL_MIGRATIONS: SchemaMigration[] = [
   ...migrationsV45,
   ...migrationsV46,
   ...migrationsV47,
+  ...migrationsV48,
 ];
 
 /**

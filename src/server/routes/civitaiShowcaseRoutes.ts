@@ -5,6 +5,13 @@ import {
   getCivitaiShowcaseState,
   saveCivitaiShowcaseSections,
 } from '../services/civitai/civitaiShowcaseService.ts';
+import {
+  createCivitaiShowcaseSchedule,
+  deleteCivitaiShowcaseSchedule,
+  executeCivitaiShowcaseScheduleById,
+  listCivitaiShowcaseSchedules,
+  updateCivitaiShowcaseSchedule,
+} from '../services/civitai/civitaiShowcaseSchedulerService.ts';
 import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 
@@ -58,5 +65,81 @@ civitaiShowcaseRouter.post('/add-item', async (req, res) => {
     res.json(result);
   } catch (err: unknown) {
     sendShowcaseError(res, err, 'Failed to add item to Civitai showcase.');
+  }
+});
+
+/** GET /api/civitai/showcase/schedules — Lists Couchy-scheduled showcase jobs. */
+civitaiShowcaseRouter.get('/schedules', (_req, res) => {
+  try {
+    res.json({ items: listCivitaiShowcaseSchedules() });
+  } catch (err: unknown) {
+    sendShowcaseError(res, err, 'Failed to load scheduled showcase actions.');
+  }
+});
+
+/** POST /api/civitai/showcase/schedules — Creates a scheduled showcase job (+ optional auto-hide). */
+civitaiShowcaseRouter.post('/schedules', (req, res) => {
+  try {
+    const result = createCivitaiShowcaseSchedule({
+      actionType: req.body?.actionType,
+      title: req.body?.title,
+      scheduledAt: req.body?.scheduledAt,
+      payload: req.body?.payload,
+      autoHideAt: req.body?.autoHideAt ?? null,
+    });
+    res.status(201).json(result);
+  } catch (err: unknown) {
+    sendShowcaseError(res, err, 'Failed to schedule showcase update.');
+  }
+});
+
+/** PATCH /api/civitai/showcase/schedules/:id — Reschedules a pending/failed showcase job. */
+civitaiShowcaseRouter.patch('/schedules/:id', (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Valid schedule ID is required.' });
+      return;
+    }
+    const item = updateCivitaiShowcaseSchedule(id, {
+      scheduledAt: req.body?.scheduledAt,
+      title: req.body?.title,
+    });
+    res.json({ item });
+  } catch (err: unknown) {
+    sendShowcaseError(res, err, 'Failed to reschedule showcase update.');
+  }
+});
+
+/** POST /api/civitai/showcase/schedules/:id/run — Runs a scheduled showcase job immediately. */
+civitaiShowcaseRouter.post('/schedules/:id/run', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Valid schedule ID is required.' });
+      return;
+    }
+    const item = await executeCivitaiShowcaseScheduleById(id);
+    if (item.status === 'failed') {
+      res.status(502).json({ error: item.lastError || 'Showcase schedule failed.', item });
+      return;
+    }
+    res.json({ item });
+  } catch (err: unknown) {
+    sendShowcaseError(res, err, 'Failed to run scheduled showcase update.');
+  }
+});
+
+/** DELETE /api/civitai/showcase/schedules/:id — Cancels/removes a showcase schedule job. */
+civitaiShowcaseRouter.delete('/schedules/:id', (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Valid schedule ID is required.' });
+      return;
+    }
+    res.json(deleteCivitaiShowcaseSchedule(id));
+  } catch (err: unknown) {
+    sendShowcaseError(res, err, 'Failed to cancel scheduled showcase update.');
   }
 });

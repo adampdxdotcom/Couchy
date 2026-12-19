@@ -65,3 +65,21 @@ export async function loadCivitaiShowcaseState(opts?: {
   inFlightPromise = req;
   return req;
 }
+
+const scheduleListeners = new Set<() => void>();
+
+/** Notifies Showcase Manager and Release Schedule views to reload showcase schedules. */
+export function notifyCivitaiShowcaseSchedulesChanged(): void {
+  for (const listener of scheduleListeners) {
+    listener();
+  }
+}
+
+/** Subscribes to showcase schedule list mutations across tabs and popovers. */
+export function subscribeCivitaiShowcaseSchedulesChanged(listener: () => void): () => void {
+  scheduleListeners.add(listener);
+  return () => {
+    scheduleListeners.delete(listener);
+  };
+}
+

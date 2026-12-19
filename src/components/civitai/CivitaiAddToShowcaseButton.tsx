@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, LayoutGrid, Loader2, Plus, Sparkles } from 'lucide-react';
+import { CalendarClock, Check, LayoutGrid, Loader2, Plus, Sparkles } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type {
   CivitaiShowcaseSectionType,
@@ -8,8 +8,14 @@ import type {
 } from '../../shared/civitaiShowcaseTypes.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 import {
+  formatDateTimeLabel,
+  getDefaultScheduleLocalValue,
+  localDateTimeToIso,
+} from './civitaiUploadHelpers.ts';
+import {
   getCachedCivitaiShowcase,
   loadCivitaiShowcaseState,
+  notifyCivitaiShowcaseSchedulesChanged,
   setCachedCivitaiShowcase,
   subscribeCivitaiShowcase,
 } from './civitaiShowcaseCache.ts';
@@ -42,6 +48,8 @@ export const CivitaiAddToShowcaseButton: React.FC<CivitaiAddToShowcaseButtonProp
   const [error, setError] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [scheduleLater, setScheduleLater] = useState(false);
+  const [scheduleLocal, setScheduleLocal] = useState<string>(getDefaultScheduleLocalValue);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -140,10 +148,51 @@ export const CivitaiAddToShowcaseButton: React.FC<CivitaiAddToShowcaseButtonProp
     [isInClassic, matchingSections, entityId]
   );
 
-  const handleAdd = async (sectionId: string, customTitle?: string) => {
+  const handleAdd = async (sectionId: string, customTitle?: string, sectionLabel?: string) => {
     if (busyTarget) return;
-    setBusyTarget(sectionId);
     setError(null);
+
+    if (scheduleLater) {
+      const scheduledIso = localDateTimeToIso(scheduleLocal);
+      if (!scheduledIso || Date.parse(scheduledIso) <= Date.now()) {
+        setError('Choose a future date & time to schedule.');
+        return;
+      }
+      setBusyTarget(sectionId);
+      try {
+        await api.createCivitaiShowcaseSchedule({
+          actionType: 'add_item',
+          scheduledAt: scheduledIso,
+          payload: {
+            sectionId,
+            sectionTitle: sectionLabel,
+            entityType,
+            entityId,
+            newSectionTitle: customTitle,
+          },
+        });
+        notifyCivitaiShowcaseSchedulesChanged();
+        if (sectionId === '__new__') {
+          setNewTitle('');
+          setShowNewForm(false);
+        }
+        const when = formatDateTimeLabel(scheduledIso) ?? scheduledIso;
+        onPushToast?.(
+          `Scheduled ${entityType} #${entityId} for "${sectionLabel || customTitle || 'Showcase'}" at ${when}.`,
+          'success'
+        );
+        setIsOpen(false);
+      } catch (err: unknown) {
+        const msg = getErrorMessage(err, 'Failed to schedule showcase add.');
+        setError(msg);
+        onPushToast?.(msg, 'error');
+      } finally {
+        setBusyTarget(null);
+      }
+      return;
+    }
+
+    setBusyTarget(sectionId);
     try {
       const res = await api.addItemToCivitaiShowcase({
         sectionId,
@@ -214,10 +263,39 @@ export const CivitaiAddToShowcaseButton: React.FC<CivitaiAddToShowcaseButtonProp
           >
             <div className="flex items-center justify-between px-1 pb-1 border-b border-zinc-800">
               <span className="text-[11px] font-semibold text-zinc-200">
-                Add {entityType} to Showcase
+                {scheduleLater ? `Schedule ${entityType} Pin` : `Add ${entityType} to Showcase`}
               </span>
-              <span className="text-[10px] font-mono text-zinc-500">#{entityId}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleLater((prev) => !prev);
+                  setError(null);
+                }}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                  scheduleLater
+                    ? 'bg-violet-600/25 border border-violet-500/50 text-violet-200'
+                    : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Schedule Couchy to pin this item at a future date & time"
+              >
+                <CalendarClock className="w-3 h-3" />
+                <span>{scheduleLater ? 'Scheduled' : 'Later'}</span>
+              </button>
             </div>
+
+            {scheduleLater && (
+              <div className="px-1">
+                <input
+                  type="datetime-local"
+                  value={scheduleLocal}
+                  onChange={(e) => {
+                    setScheduleLocal(e.target.value);
+                    setError(null);
+                  }}
+                  className="w-full px-2 py-1 rounded-md bg-zinc-950 border border-violet-500/40 text-[11px] text-zinc-100 focus:outline-none focus:border-violet-400"
+                />
+              </div>
+            )}
 
             {isLoading && !state ? (
               <div className="py-5 flex items-center justify-center gap-2 text-[11px] text-zinc-400">
@@ -236,7 +314,7 @@ export const CivitaiAddToShowcaseButton: React.FC<CivitaiAddToShowcaseButtonProp
                       key={sec.id}
                       type="button"
                       disabled={alreadyIn || isFull || Boolean(busyTarget)}
-                      onClick={() => void handleAdd(sec.id)}
+                      onClick={() => void handleAdd(sec.id, undefined, sec.title)}
                       className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
                         alreadyIn
                           ? 'bg-emerald-950/30 text-emerald-300 cursor-default'
@@ -273,7 +351,7 @@ export const CivitaiAddToShowcaseButton: React.FC<CivitaiAddToShowcaseButtonProp
                     <button
                       type="button"
                       disabled={isInClassic || Boolean(busyTarget)}
-                      onClick={() => void handleAdd('__classic__')}
+                      onClick={() => void handleAdd('__classic__', undefined, 'Profile Showcase')}
                       className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
                         isInClassic
                           ? 'bg-emerald-950/30 text-emerald-300 cursor-default'

@@ -212,6 +212,7 @@ async function startServer() {
               { scanAndCleanCopiedDownloads, startModelCleanupScheduler },
               { startLoraHeadshotWatcher },
               { startCivitaiActivityScheduler },
+              { startCivitaiShowcaseScheduler },
             ] = await Promise.all([
               import('./src/server/services/scannerService.ts'),
               import('./src/server/services/modelInventoryService.ts'),
@@ -222,6 +223,7 @@ async function startServer() {
               import('./src/server/services/modelCleanupService.ts'),
               import('./src/server/services/characterDownloadAutomationService.ts'),
               import('./src/server/services/civitai/civitaiActivitySyncService.ts'),
+              import('./src/server/services/civitai/civitaiShowcaseSchedulerService.ts'),
             ]);
 
             backfillMissingImagePrompts(false);
@@ -232,6 +234,7 @@ async function startServer() {
             startLoraHeadshotWatcher();
             startModelCleanupScheduler();
             startCivitaiActivityScheduler();
+            startCivitaiShowcaseScheduler();
 
             await runBackgroundThumbnailMigration();
             startThumbnailHealthScheduler();
@@ -275,6 +278,9 @@ async function startServer() {
     await Promise.all([
       import('./src/server/services/civitai/civitaiActivitySyncService.ts')
         .then((m) => m.stopCivitaiActivityScheduler())
+        .catch(() => {}),
+      import('./src/server/services/civitai/civitaiShowcaseSchedulerService.ts')
+        .then((m) => m.stopCivitaiShowcaseScheduler())
         .catch(() => {}),
       import('./src/server/services/modelWatcherService.ts')
         .then((m) => m.stopModelFilesystemWatcher())

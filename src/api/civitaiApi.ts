@@ -41,8 +41,11 @@ import type {
 import type {
   AddItemToCivitaiShowcaseRequest,
   AddItemToCivitaiShowcaseResponse,
+  CivitaiShowcaseScheduleRecord,
   CivitaiShowcaseStateResponse,
+  CreateCivitaiShowcaseScheduleRequest,
   SaveCivitaiShowcaseSectionsRequest,
+  UpdateCivitaiShowcaseScheduleRequest,
 } from '../shared/civitaiShowcaseTypes.ts';
 import { requestJson } from './http.ts';
 
@@ -277,4 +280,34 @@ export const civitaiApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listCivitaiShowcaseSchedules: () =>
+    requestJson<{ items: CivitaiShowcaseScheduleRecord[] }>('/api/civitai/showcase/schedules'),
+
+  createCivitaiShowcaseSchedule: (payload: CreateCivitaiShowcaseScheduleRequest) =>
+    requestJson<{ items: CivitaiShowcaseScheduleRecord[] }>('/api/civitai/showcase/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCivitaiShowcaseSchedule: (id: number, payload: UpdateCivitaiShowcaseScheduleRequest) =>
+    requestJson<{ item: CivitaiShowcaseScheduleRecord }>(
+      `/api/civitai/showcase/schedules/${encodeURIComponent(String(id))}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  runCivitaiShowcaseScheduleNow: (id: number) =>
+    requestJson<{ item: CivitaiShowcaseScheduleRecord }>(
+      `/api/civitai/showcase/schedules/${encodeURIComponent(String(id))}/run`,
+      { method: 'POST' }
+    ),
+
+  deleteCivitaiShowcaseSchedule: (id: number) =>
+    requestJson<{ deleted: boolean }>(
+      `/api/civitai/showcase/schedules/${encodeURIComponent(String(id))}`,
+      { method: 'DELETE' }
+    ),
 };

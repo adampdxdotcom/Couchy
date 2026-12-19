@@ -86,3 +86,60 @@ export interface AddItemToCivitaiShowcaseResponse {
   sectionTitle: string;
   state: CivitaiShowcaseStateResponse;
 }
+
+export type CivitaiShowcaseScheduleActionType = 'upsert_section' | 'set_visibility' | 'add_item';
+
+export type CivitaiShowcaseScheduleStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface CivitaiShowcaseSchedulePayload {
+  /** For `upsert_section`: full section snapshot to create/update on Civitai. */
+  section?: CivitaiShowcaseSection;
+  /** Optional profile placement setting (`enabled`, `width`) applied with `upsert_section`. */
+  setting?: CivitaiProfileSectionSetting;
+  /** For `set_visibility` or `add_item`: target section ID (`__classic__` or `__new__` for add_item). */
+  sectionId?: string;
+  /** For `set_visibility`: whether to show (`true`) or hide (`false`) the section. */
+  enabled?: boolean;
+  /** Optional layout width when toggling visibility. */
+  width?: 'full' | 'half';
+  /** For `add_item`: entity type & numeric Civitai ID to pin. */
+  entityType?: CivitaiShowcaseSectionType;
+  entityId?: number;
+  /** For `add_item` when `sectionId === '__new__'`. */
+  newSectionTitle?: string;
+  /** Optional friendly target section label for display in schedule lists. */
+  sectionTitle?: string;
+}
+
+export interface CivitaiShowcaseScheduleRecord {
+  id: number;
+  actionType: CivitaiShowcaseScheduleActionType;
+  title: string;
+  scheduledAt: string;
+  status: CivitaiShowcaseScheduleStatus;
+  payload: CivitaiShowcaseSchedulePayload;
+  lastError: string | null;
+  executedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCivitaiShowcaseScheduleRequest {
+  actionType: CivitaiShowcaseScheduleActionType;
+  title?: string;
+  scheduledAt: string;
+  payload: CivitaiShowcaseSchedulePayload;
+  /** Optional second timestamp that auto-queues a paired hide (`set_visibility: false`) job. */
+  autoHideAt?: string | null;
+}
+
+export interface UpdateCivitaiShowcaseScheduleRequest {
+  scheduledAt?: string;
+  title?: string;
+}
+

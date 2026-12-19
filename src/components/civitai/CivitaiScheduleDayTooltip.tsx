@@ -69,6 +69,8 @@ export function getScheduledDayStyles(
         ? 'bg-emerald-500/40'
         : category === 'image'
         ? 'bg-sky-500/40'
+        : category === 'showcase'
+        ? 'bg-violet-500/40'
         : category === 'model'
         ? 'bg-amber-500/40'
         : 'bg-transparent';
@@ -83,6 +85,8 @@ export function getScheduledDayStyles(
       ? 'bg-emerald-400'
       : category === 'image'
       ? 'bg-sky-400'
+      : category === 'showcase'
+      ? 'bg-violet-400'
       : category === 'model'
       ? 'bg-amber-400'
       : 'bg-transparent';
@@ -99,6 +103,13 @@ export function getScheduledDayStyles(
       return {
         cellClass:
           'bg-sky-500/25 border border-sky-400/80 text-sky-100 font-semibold ring-1 ring-white/40 cursor-pointer',
+        dotClass,
+      };
+    }
+    if (category === 'showcase') {
+      return {
+        cellClass:
+          'bg-violet-500/25 border border-violet-400/80 text-violet-100 font-semibold ring-1 ring-white/40 cursor-pointer',
         dotClass,
       };
     }
@@ -120,6 +131,13 @@ export function getScheduledDayStyles(
     return {
       cellClass:
         'bg-sky-500/10 border border-sky-500/50 text-sky-200 hover:bg-sky-500/20 cursor-pointer',
+      dotClass,
+    };
+  }
+  if (category === 'showcase') {
+    return {
+      cellClass:
+        'bg-violet-500/10 border border-violet-500/50 text-violet-200 hover:bg-violet-500/20 cursor-pointer',
       dotClass,
     };
   }
@@ -174,6 +192,8 @@ export const CivitaiScheduleDayTooltip: React.FC<CivitaiScheduleDayTooltipProps>
       ? 'text-emerald-300'
       : category === 'image'
       ? 'text-sky-300'
+      : category === 'showcase'
+      ? 'text-violet-300'
       : 'text-amber-300';
 
   return (
@@ -203,7 +223,9 @@ export const CivitaiScheduleDayTooltip: React.FC<CivitaiScheduleDayTooltipProps>
           ) : (
             <div key={entry.key} className="flex items-start gap-1.5 text-[11px] text-zinc-200 leading-snug">
               <span
-                className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0 mt-1.5"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+                  entry.kind === 'showcase' ? 'bg-violet-400' : 'bg-amber-400'
+                }`}
                 aria-hidden="true"
               />
               <div className="min-w-0 flex-1">
@@ -236,8 +258,12 @@ export const CivitaiScheduleLegend: React.FC<{ showPast?: boolean }> = ({ showPa
       <span>Image</span>
     </span>
     <span className="inline-flex items-center gap-1">
+      <span className="w-2 h-2 rounded-full bg-violet-400" aria-hidden="true" />
+      <span>Showcase</span>
+    </span>
+    <span className="inline-flex items-center gap-1">
       <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
-      <span>Both</span>
+      <span>Mixed</span>
     </span>
     {showPast && (
       <span className="inline-flex items-center gap-1 text-zinc-500">

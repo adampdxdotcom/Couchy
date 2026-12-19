@@ -14,6 +14,7 @@ import type {
   CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
+import type { CivitaiShowcaseScheduleRecord } from '../../shared/civitaiShowcaseTypes.ts';
 import {
   buildMonthGrid,
   buildRescheduledIsoForDay,
@@ -27,10 +28,11 @@ import { CivitaiCalendarDayCell } from './CivitaiCalendarDayCell.tsx';
 import { CivitaiCalendarSidePanel } from './CivitaiCalendarSidePanel.tsx';
 import { formatDateTimeLabel } from './civitaiUploadHelpers.ts';
 import { invalidateCivitaiScheduleCache } from './useCivitaiScheduleData.ts';
+import { notifyCivitaiShowcaseSchedulesChanged } from './civitaiShowcaseCache.ts';
 import { CivitaiEditPostModal } from '../inspector/CivitaiEditPostModal.tsx';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 
-type ScheduleFilterMode = 'all' | 'model' | 'image';
+type ScheduleFilterMode = 'all' | 'model' | 'image' | 'showcase';
 
 const WEEKDAY_HEADERS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const IMAGE_MIN_LEAD_MS = 10 * 60 * 1000;
@@ -39,25 +41,29 @@ interface CivitaiFullScheduleTabProps {
   drafts: CivitaiDraftModelItem[];
   scheduledImages: CivitaiScheduledImagePostItem[];
   pastScheduledEvents?: CivitaiPastScheduledEventItem[];
+  showcaseSchedules?: CivitaiShowcaseScheduleRecord[];
   isLoading: boolean;
   focusTarget?: CivitaiScheduleFocusTarget | null;
   onRefreshDrafts: () => Promise<void> | void;
   onEditModel: (modelId: number, versionId?: number | null) => void;
+  onOpenShowcaseTab?: () => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
 /**
- * Full-width Civitai Schedule tab displaying scheduled models/versions and image posts
- * on a 7-column interactive month grid with drag-and-drop rescheduling and a right-hand side panel.
+ * Full-width Civitai Schedule tab displaying scheduled models/versions, image posts, and
+ * Couchy-orchestrated showcase jobs on a 7-column interactive month grid.
  */
 export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   drafts,
   scheduledImages,
   pastScheduledEvents = [],
+  showcaseSchedules = [],
   isLoading,
   focusTarget = null,
   onRefreshDrafts,
   onEditModel,
+  onOpenShowcaseTab,
   onPushToast,
 }) => {
   const today = useMemo(() => new Date(), []);
@@ -93,8 +99,15 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   }, [focusTarget?.token]);
 
   const allScheduledByDay = useMemo(
-    () => extractScheduledReleasesByDay(drafts, null, scheduledImages, pastScheduledEvents),
-    [drafts, scheduledImages, pastScheduledEvents]
+    () =>
+      extractScheduledReleasesByDay(
+        drafts,
+        null,
+        scheduledImages,
+        pastScheduledEvents,
+        showcaseSchedules
+      ),
+    [drafts, scheduledImages, pastScheduledEvents, showcaseSchedules]
   );
 
   const { filteredByDay, entryByKey, upcomingEntries, hasPastEvents, counts } = useMemo(() => {
@@ -103,6 +116,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
     const activeList: ScheduledReleaseEntry[] = [];
     let modelCount = 0;
     let imageCount = 0;
+    let showcaseCount = 0;
     let anyPast = false;
 
     for (const [dayKey, entries] of allScheduledByDay.entries()) {
@@ -111,6 +125,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
         index.set(entry.key, entry);
         if (entry.isPast) anyPast = true;
         if (entry.kind === 'image') imageCount += 1;
+        else if (entry.kind === 'showcase') showcaseCount += 1;
         else modelCount += 1;
         if (filterMode === 'all' || entry.kind === filterMode) {
           kept.push(entry);
@@ -131,7 +146,12 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
       entryByKey: index,
       upcomingEntries: upcoming.length > 0 ? upcoming : activeList,
       hasPastEvents: anyPast,
-      counts: { total: modelCount + imageCount, models: modelCount, images: imageCount },
+      counts: {
+        total: modelCount + imageCount + showcaseCount,
+        models: modelCount,
+        images: imageCount,
+        showcases: showcaseCount,
+      },
     };
   }, [allScheduledByDay, filterMode]);
 
@@ -188,7 +208,11 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
     setBusyKey(entry.key);
     setActionError(null);
     try {
-      if (entry.kind === 'image') {
+      if (entry.kind === 'showcase') {
+        if (!entry.showcaseScheduleId) throw new Error('Missing showcase schedule ID.');
+        await api.updateCivitaiShowcaseSchedule(entry.showcaseScheduleId, { scheduledAt: nextIso });
+        notifyCivitaiShowcaseSchedulesChanged();
+      } else if (entry.kind === 'image') {
         if (!entry.civitaiPostId) throw new Error('Missing Civitai post ID for image post.');
         await api.publishOrScheduleCivitaiPost(entry.civitaiPostId, {
           action: 'schedule',
@@ -210,7 +234,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
       const when = formatDateTimeLabel(nextIso) ?? nextIso;
       onPushToast?.(`Rescheduled "${entry.label}" to ${when}`, 'success');
     } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to reschedule item on Civitai.');
+      const msg = getErrorMessage(err, 'Failed to reschedule item.');
       setActionError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -222,7 +246,11 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
     setBusyKey(entry.key);
     setActionError(null);
     try {
-      if (entry.kind === 'image') {
+      if (entry.kind === 'showcase') {
+        if (!entry.showcaseScheduleId) throw new Error('Missing showcase schedule ID.');
+        await api.runCivitaiShowcaseScheduleNow(entry.showcaseScheduleId);
+        notifyCivitaiShowcaseSchedulesChanged();
+      } else if (entry.kind === 'image') {
         if (!entry.civitaiPostId) throw new Error('Missing Civitai post ID for image post.');
         await api.publishOrScheduleCivitaiPost(entry.civitaiPostId, {
           action: 'publish',
@@ -241,9 +269,33 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
       invalidateCivitaiScheduleCache();
       setSelectedKey(null);
       await onRefreshDrafts();
-      onPushToast?.(`Published "${entry.label}" on Civitai`, 'success');
+      onPushToast?.(
+        entry.kind === 'showcase'
+          ? `Executed "${entry.label}" on Civitai`
+          : `Published "${entry.label}" on Civitai`,
+        'success'
+      );
     } catch (err: unknown) {
-      const msg = getErrorMessage(err, 'Failed to publish item on Civitai.');
+      const msg = getErrorMessage(err, 'Failed to execute item on Civitai.');
+      setActionError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteShowcase = async (entry: ScheduledReleaseEntry) => {
+    if (entry.kind !== 'showcase' || !entry.showcaseScheduleId) return;
+    setBusyKey(entry.key);
+    setActionError(null);
+    try {
+      await api.deleteCivitaiShowcaseSchedule(entry.showcaseScheduleId);
+      notifyCivitaiShowcaseSchedulesChanged();
+      setSelectedKey(null);
+      await onRefreshDrafts();
+      onPushToast?.(`Removed scheduled showcase "${entry.label}"`, 'info');
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to cancel scheduled showcase.');
       setActionError(msg);
       onPushToast?.(msg, 'error');
     } finally {
@@ -326,6 +378,7 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
                 { id: 'all', label: `All (${counts.total})` },
                 { id: 'model', label: `Models (${counts.models})` },
                 { id: 'image', label: `Images (${counts.images})` },
+                { id: 'showcase', label: `Showcases (${counts.showcases})` },
               ] as const
             ).map((opt) => (
               <button
@@ -481,6 +534,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             onEditModel={onEditModel}
             onEditPost={(postId) => setEditingPostId(postId)}
             onDeletePost={handleDeletePost}
+            onDeleteShowcase={handleDeleteShowcase}
+            onOpenShowcaseTab={onOpenShowcaseTab}
           />
         )}
       </div>

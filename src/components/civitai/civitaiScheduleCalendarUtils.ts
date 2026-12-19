@@ -3,9 +3,14 @@ import type {
   CivitaiPastScheduledEventItem,
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiShowcaseScheduleActionType,
+  CivitaiShowcaseScheduleRecord,
+  CivitaiShowcaseScheduleStatus,
+} from '../../shared/civitaiShowcaseTypes.ts';
 
-export type ScheduledReleaseKind = 'model' | 'image';
-export type ScheduledDayCategory = 'none' | 'model' | 'image' | 'both';
+export type ScheduledReleaseKind = 'model' | 'image' | 'showcase';
+export type ScheduledDayCategory = 'none' | 'model' | 'image' | 'showcase' | 'both';
 
 export interface CivitaiScheduleFocusTarget {
   postId?: number | null;
@@ -38,6 +43,11 @@ export interface ScheduledReleaseEntry {
   filename?: string;
   draftUrl?: string | null;
   publishedUrl?: string | null;
+  /** Metadata for Couchy-orchestrated Civitai Showcase schedule jobs */
+  showcaseScheduleId?: number;
+  showcaseActionType?: CivitaiShowcaseScheduleActionType;
+  showcaseStatus?: CivitaiShowcaseScheduleStatus;
+  showcaseError?: string | null;
   /** True for past/published items originally scheduled via Couchy (rendered muted, read-only). */
   isPast?: boolean;
 }
@@ -96,29 +106,34 @@ export function parseLocalDayKey(dayKey: string): Date | null {
   return parsed;
 }
 
-/** Classifies a calendar day's scheduled entries into none, model-only, image-only, or both. */
+/** Classifies a calendar day's scheduled entries into none, single kind, or mixed ('both'). */
 export function classifyScheduledDay(entries: ScheduledReleaseEntry[]): ScheduledDayCategory {
   let hasModel = false;
   let hasImage = false;
+  let hasShowcase = false;
   for (const entry of entries) {
     if (entry.kind === 'image') hasImage = true;
+    else if (entry.kind === 'showcase') hasShowcase = true;
     else hasModel = true;
-    if (hasModel && hasImage) return 'both';
   }
+  const kindCount = Number(hasModel) + Number(hasImage) + Number(hasShowcase);
+  if (kindCount >= 2) return 'both';
   if (hasModel) return 'model';
   if (hasImage) return 'image';
+  if (hasShowcase) return 'showcase';
   return 'none';
 }
 
 /**
- * Indexes scheduled Civitai models/versions and scheduled image posts by local calendar day (`YYYY-MM-DD`).
- * Optionally excludes `excludeKey` (`model-<id>`, `version-<id>`, or `post-<id>`) when rescheduling an item.
+ * Indexes scheduled Civitai models/versions, image posts, and showcase jobs by local calendar day (`YYYY-MM-DD`).
+ * Optionally excludes `excludeKey` (`model-<id>`, `version-<id>`, `post-<id>`, or `showcase-<id>`) when rescheduling.
  */
 export function extractScheduledReleasesByDay(
   drafts: CivitaiDraftModelItem[],
   excludeKey?: string | null,
   scheduledImages: CivitaiScheduledImagePostItem[] = [],
-  pastEvents: CivitaiPastScheduledEventItem[] = []
+  pastEvents: CivitaiPastScheduledEventItem[] = [],
+  showcaseSchedules: CivitaiShowcaseScheduleRecord[] = []
 ): Map<string, ScheduledReleaseEntry[]> {
   const byDay = new Map<string, ScheduledReleaseEntry[]>();
   const seenKeys = new Set<string>();
@@ -258,6 +273,17 @@ export function extractScheduledReleasesByDay(
       filename: past.filename ?? undefined,
       draftUrl: past.draftUrl ?? null,
       publishedUrl: past.publishedUrl ?? null,
+    });
+  }
+
+  for (const job of showcaseSchedules) {
+    if (job.status === 'cancelled') continue;
+    pushEntry(`showcase-${job.id}`, 'showcase', job.title, job.scheduledAt, {
+      isPast: job.status === 'completed',
+      showcaseScheduleId: job.id,
+      showcaseActionType: job.actionType,
+      showcaseStatus: job.status,
+      showcaseError: job.lastError,
     });
   }
 

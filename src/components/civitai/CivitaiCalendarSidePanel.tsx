@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ExternalLink,
   Image as ImageIcon,
+  LayoutGrid,
   Loader2,
   PanelRightClose,
   Pencil,
@@ -47,6 +48,8 @@ interface CivitaiCalendarSidePanelProps {
   onEditModel?: (modelId: number, versionId?: number | null) => void;
   onEditPost?: (postId: number) => void;
   onDeletePost?: (entry: ScheduledReleaseEntry) => Promise<void>;
+  onDeleteShowcase?: (entry: ScheduledReleaseEntry) => Promise<void>;
+  onOpenShowcaseTab?: () => void;
 }
 
 function formatDayKeyHeading(dayKey: string): string {
@@ -82,6 +85,8 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   onEditModel,
   onEditPost,
   onDeletePost,
+  onDeleteShowcase,
+  onOpenShowcaseTab,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
   const [scheduleValue, setScheduleValue] = useState<string>(getDefaultScheduleLocalValue);
@@ -103,6 +108,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
 
   const renderQueueButton = (entry: ScheduledReleaseEntry, showDate: boolean) => {
     const isImage = entry.kind === 'image';
+    const isShowcase = entry.kind === 'showcase';
     const isPastEntry = Boolean(entry.isPast);
     return (
       <button
@@ -122,6 +128,18 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
             iconClassName={`w-3.5 h-3.5 ${isPastEntry ? 'text-sky-400/50' : 'text-sky-400/80'}`}
             badgeText={entry.imageCount && entry.imageCount > 1 ? `+${entry.imageCount - 1}` : null}
           />
+        ) : isShowcase ? (
+          <div
+            className={`w-8 h-8 rounded border flex items-center justify-center shrink-0 ${
+              isPastEntry
+                ? 'bg-violet-500/[0.06] border-violet-500/20'
+                : 'bg-violet-500/10 border-violet-500/35'
+            }`}
+          >
+            <LayoutGrid
+              className={`w-3.5 h-3.5 ${isPastEntry ? 'text-violet-300/60' : 'text-violet-300'}`}
+            />
+          </div>
         ) : (
           <div
             className={`w-8 h-8 rounded border flex items-center justify-center shrink-0 ${
@@ -142,6 +160,10 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
                   ? isPastEntry
                     ? 'text-sky-300/65'
                     : 'text-sky-300/90'
+                  : isShowcase
+                  ? isPastEntry
+                    ? 'text-violet-300/65'
+                    : 'text-violet-300/90'
                   : isPastEntry
                   ? 'text-amber-300/65'
                   : 'text-amber-300/90'
@@ -149,7 +171,9 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
             >
               {showDate ? formatDateTimeLabel(entry.iso) ?? entry.timeLabel : entry.timeLabel}
             </span>
-            {isPastEntry && <span className="text-zinc-500">· Published</span>}
+            {isPastEntry && (
+              <span className="text-zinc-500">· {isShowcase ? 'Executed' : 'Published'}</span>
+            )}
           </div>
         </div>
       </button>
@@ -244,9 +268,12 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   }
 
   const isImage = selectedEntry.kind === 'image';
+  const isShowcase = selectedEntry.kind === 'showcase';
   const isPastEntry = Boolean(selectedEntry.isPast);
-  const canSubmitModel = isImage || selectedEntry.hasFiles !== false;
-  const openUrl = isImage
+  const canSubmitModel = isImage || isShowcase || selectedEntry.hasFiles !== false;
+  const openUrl = isShowcase
+    ? null
+    : isImage
     ? isPastEntry
       ? selectedEntry.publishedUrl
         ? resolveUrl(selectedEntry.publishedUrl)
@@ -261,7 +288,10 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
     : selectedEntry.publishedUrl || selectedEntry.url
     ? resolveUrl((selectedEntry.publishedUrl || selectedEntry.url)!)
     : null;
-  const wizardUrl = !isImage && !isPastEntry && selectedEntry.wizardUrl ? resolveUrl(selectedEntry.wizardUrl) : null;
+  const wizardUrl =
+    !isImage && !isShowcase && !isPastEntry && selectedEntry.wizardUrl
+      ? resolveUrl(selectedEntry.wizardUrl)
+      : null;
 
   const handleSaveSchedule = () => {
     const iso = localDateTimeToIso(scheduleValue);
@@ -294,6 +324,15 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
                   {selectedEntry.imageCount && selectedEntry.imageCount > 1
                     ? ` Stack (${selectedEntry.imageCount})`
                     : ' Post'}
+                </span>
+              </>
+            ) : isShowcase ? (
+              <>
+                <LayoutGrid
+                  className={`w-3 h-3 ${isPastEntry ? 'text-violet-400/60' : 'text-violet-400'}`}
+                />
+                <span className={isPastEntry ? 'text-violet-300/70' : 'text-violet-300'}>
+                  {isPastEntry ? 'Executed' : 'Scheduled'} Showcase
                 </span>
               </>
             ) : (
@@ -336,7 +375,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
         </div>
       </div>
 
-      {/* Image preview or model metadata summary */}
+      {/* Image preview or model/showcase metadata summary */}
       {isImage ? (
         <div className="space-y-1.5">
           <ScheduledImageThumb
@@ -363,6 +402,18 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
             )}
           </div>
         </div>
+      ) : isShowcase ? (
+        <div className="space-y-1.5 text-[11px] text-zinc-400">
+          <div>
+            Orchestrated by Couchy — runs automatically while Couchy is online (or on next startup).
+          </div>
+          {selectedEntry.showcaseStatus === 'failed' && selectedEntry.showcaseError && (
+            <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+              <span>{selectedEntry.showcaseError}</span>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {selectedEntry.modelId && (
@@ -375,6 +426,28 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
       {/* Quick external / edit / delete links */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {isShowcase && onOpenShowcaseTab && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onOpenShowcaseTab}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/20 border border-violet-500/45 hover:border-violet-400 text-violet-200 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <LayoutGrid className="w-3 h-3" />
+              <span>Showcase Manager</span>
+            </button>
+          )}
+          {isShowcase && onDeleteShowcase && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void onDeleteShowcase(selectedEntry)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-rose-500/50 text-zinc-300 hover:text-rose-200 text-[11px] font-medium cursor-pointer disabled:opacity-50 transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>{isPastEntry ? 'Remove' : 'Cancel'}</span>
+            </button>
+          )}
           {isImage && selectedEntry.civitaiPostId && onEditPost && (
             <button
               type="button"
@@ -402,7 +475,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
               <span>Delete</span>
             </button>
           )}
-          {!isImage && selectedEntry.modelId && onEditModel && (
+          {!isImage && !isShowcase && selectedEntry.modelId && onEditModel && (
             <button
               type="button"
               disabled={isBusy}
@@ -471,7 +544,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
       {/* Reschedule calendar picker (active scheduled items only) */}
       {isPastEntry ? (
         <div className="pt-2.5 border-t border-zinc-800/80 text-[11px] text-zinc-400 leading-relaxed">
-          Published on Civitai via Couchy.
+          {isShowcase ? 'Executed on Civitai via Couchy.' : 'Published on Civitai via Couchy.'}
         </div>
       ) : (
         <div className="pt-2.5 border-t border-zinc-800/80 space-y-2.5">
@@ -513,7 +586,7 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <Send className="w-3 h-3" />
-              <span>Publish Now</span>
+              <span>{isShowcase ? 'Run Now' : 'Publish Now'}</span>
             </button>
           </div>
         </div>

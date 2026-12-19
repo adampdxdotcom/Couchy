@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Box,
+  CalendarClock,
   ExternalLink,
   EyeOff,
   FileText,
@@ -19,6 +20,7 @@ import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
 import type {
   CivitaiProfileSectionSetting,
+  CivitaiShowcaseScheduleRecord,
   CivitaiShowcaseSection,
   CivitaiShowcaseSectionType,
   CivitaiShowcaseStateResponse,
@@ -28,11 +30,14 @@ import {
   loadCivitaiShowcaseState,
   setCachedCivitaiShowcase,
   subscribeCivitaiShowcase,
+  subscribeCivitaiShowcaseSchedulesChanged,
 } from './civitaiShowcaseCache.ts';
 import { CivitaiShowcaseSectionEditor } from './CivitaiShowcaseSectionEditor.tsx';
+import { CivitaiShowcaseSchedulePanel } from './CivitaiShowcaseSchedulePanel.tsx';
 
 interface CivitaiShowcaseManagerTabProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  onOpenScheduleTab?: () => void;
 }
 
 const DEFAULT_TITLES: Record<CivitaiShowcaseSectionType, string> = {
@@ -58,11 +63,15 @@ function getSectionIcon(type: CivitaiShowcaseSectionType) {
  */
 export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps> = ({
   onPushToast,
+  onOpenScheduleTab,
 }) => {
   const [serverState, setServerState] = useState<CivitaiShowcaseStateResponse | null>(null);
   const [draftSections, setDraftSections] = useState<CivitaiShowcaseSection[]>([]);
   const [draftSettings, setDraftSettings] = useState<CivitaiProfileSectionSetting[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [schedules, setSchedules] = useState<CivitaiShowcaseScheduleRecord[]>([]);
+  const [isLoadingSchedules, setIsLoadingSchedules] = useState(false);
+  const [showSchedulePanel, setShowSchedulePanel] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -95,9 +104,33 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     [applyServerState]
   );
 
+  const loadSchedules = useCallback(async () => {
+    setIsLoadingSchedules(true);
+    try {
+      const res = await api.listCivitaiShowcaseSchedules();
+      setSchedules(res.items ?? []);
+    } catch {
+      // Non-blocking if schedule list fails
+    } finally {
+      setIsLoadingSchedules(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchState(false);
-  }, [fetchState]);
+    void loadSchedules();
+  }, [fetchState, loadSchedules]);
+
+  useEffect(() => {
+    return subscribeCivitaiShowcaseSchedulesChanged(() => {
+      void loadSchedules();
+    });
+  }, [loadSchedules]);
+
+  const pendingScheduleCount = useMemo(
+    () => schedules.filter((s) => s.status === 'pending' || s.status === 'failed').length,
+    [schedules]
+  );
 
   const isDirty = useMemo(() => {
     if (!serverState) return false;
@@ -249,6 +282,24 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSchedulePanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+              showSchedulePanel
+                ? 'bg-violet-600/20 border-violet-500/60 text-violet-200'
+                : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+            }`}
+          >
+            <CalendarClock className="w-3.5 h-3.5 text-violet-400" />
+            <span>Schedule</span>
+            {pendingScheduleCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-md bg-violet-500/25 text-violet-200 font-mono text-[10px]">
+                {pendingScheduleCount}
+              </span>
+            )}
+          </button>
+
           {serverState?.profileUrl && (
             <a
               href={serverState.profileUrl}
@@ -296,6 +347,22 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
           <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {showSchedulePanel && (
+        <CivitaiShowcaseSchedulePanel
+          selectedSection={selectedSection}
+          selectedSetting={selectedSection ? getSettingForSection(selectedSection.id) : null}
+          sectionExistsOnCivitai={Boolean(
+            selectedSection && serverState?.sections.some((s) => s.id === selectedSection.id)
+          )}
+          schedules={schedules}
+          isLoading={isLoadingSchedules}
+          onSchedulesChanged={loadSchedules}
+          onShowcaseExecuted={() => fetchState(true)}
+          onOpenScheduleTab={onOpenScheduleTab}
+          onPushToast={onPushToast}
+        />
       )}
 
       {/* Main Split Workspace */}
