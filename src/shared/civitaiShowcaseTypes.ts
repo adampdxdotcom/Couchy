@@ -155,5 +155,7 @@ export interface CreateCivitaiShowcaseScheduleRequest {
 export interface UpdateCivitaiShowcaseScheduleRequest {
   scheduledAt?: string;
   title?: string;
+  /** Optional updated payload (e.g. edited section snapshot for a pending upsert_section job). */
+  payload?: CivitaiShowcaseSchedulePayload;
 }
 

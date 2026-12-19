@@ -15,6 +15,7 @@ import type { AppToastMessage } from '../../shared/types.ts';
 import type {
   CivitaiProfileSectionSetting,
   CivitaiShowcaseCatalogItem,
+  CivitaiShowcaseScheduleActionType,
   CivitaiShowcaseScheduleRecord,
   CivitaiShowcaseSection,
 } from '../../shared/civitaiShowcaseTypes.ts';
@@ -46,6 +47,7 @@ interface CivitaiShowcaseSchedulePanelProps {
   isLoading: boolean;
   onSchedulesChanged: () => Promise<void> | void;
   onShowcaseExecuted: () => Promise<void> | void;
+  onSectionScheduled?: (sectionId: string, actionType: CivitaiShowcaseScheduleActionType) => void;
   onOpenScheduleTab?: () => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
@@ -70,6 +72,7 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
   isLoading,
   onSchedulesChanged,
   onShowcaseExecuted,
+  onSectionScheduled,
   onOpenScheduleTab,
   onPushToast,
 }) => {
@@ -205,6 +208,13 @@ export const CivitaiShowcaseSchedulePanel: React.FC<CivitaiShowcaseSchedulePanel
       }
       notifyCivitaiShowcaseSchedulesChanged();
       await onSchedulesChanged();
+      const queuedAction: CivitaiShowcaseScheduleActionType =
+        targetMode === 'delete'
+          ? 'delete_section'
+          : targetMode === 'hide'
+          ? 'set_visibility'
+          : 'upsert_section';
+      onSectionScheduled?.(selectedSection.id, queuedAction);
       const when = formatDateTimeLabel(startIso) ?? startIso;
       if (targetMode === 'delete') {
         onPushToast?.(`Scheduled deletion of "${sectionTitle}" for ${when}.`, 'success');

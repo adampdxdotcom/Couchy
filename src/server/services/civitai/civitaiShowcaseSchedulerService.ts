@@ -233,7 +233,7 @@ export function createCivitaiShowcaseSchedule(
   return { items: created };
 }
 
-/** Reschedules or renames a pending/failed showcase schedule job. */
+/** Reschedules, renames, or updates the section snapshot of a pending/failed showcase schedule job. */
 export function updateCivitaiShowcaseSchedule(
   id: number,
   patch: UpdateCivitaiShowcaseScheduleRequest
@@ -253,11 +253,19 @@ export function updateCivitaiShowcaseSchedule(
   const nextScheduledAt = patch.scheduledAt
     ? parseIsoOrThrow(patch.scheduledAt, 'Scheduled time')
     : existing.scheduled_at;
-  const nextTitle = patch.title?.trim() || existing.title;
 
-  // Reset retryCount when manually rescheduled so the job gets a fresh automatic retry budget
   const parsedExisting = mapRow(existing);
-  const { retryCount: _clearedRetry, ...cleanPayload } = parsedExisting.payload;
+  let nextPayload = parsedExisting.payload;
+  if (patch.payload) {
+    validateSchedulePayload(parsedExisting.actionType, patch.payload);
+    nextPayload = patch.payload;
+  }
+  // Reset retryCount when manually edited/rescheduled so the job gets a fresh automatic retry budget
+  const { retryCount: _clearedRetry, ...cleanPayload } = nextPayload;
+
+  const nextTitle =
+    patch.title?.trim() ||
+    (patch.payload ? buildDefaultTitle(parsedExisting.actionType, cleanPayload) : existing.title);
 
   db.prepare(
     `UPDATE civitai_showcase_schedules

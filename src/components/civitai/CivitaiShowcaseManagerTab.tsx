@@ -1,25 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  ArrowDown,
-  ArrowUp,
-  Box,
   CalendarClock,
+  Clock,
   ExternalLink,
-  EyeOff,
-  FileText,
-  Image as ImageIcon,
   LayoutGrid,
   Loader2,
-  Plus,
   RefreshCw,
   Save,
-  Sparkles,
 } from 'lucide-react';
 import { api } from '../../api/client.ts';
 import type { AppToastMessage } from '../../shared/types.ts';
 import type {
   CivitaiProfileSectionSetting,
+  CivitaiShowcaseScheduleActionType,
   CivitaiShowcaseScheduleRecord,
   CivitaiShowcaseSection,
   CivitaiShowcaseSectionType,
@@ -28,13 +22,21 @@ import type {
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 import {
   loadCivitaiShowcaseState,
+  notifyCivitaiShowcaseSchedulesChanged,
   setCachedCivitaiShowcase,
   subscribeCivitaiShowcase,
   subscribeCivitaiShowcaseSchedulesChanged,
 } from './civitaiShowcaseCache.ts';
 import { CivitaiShowcaseSectionEditor } from './CivitaiShowcaseSectionEditor.tsx';
 import { CivitaiShowcaseSchedulePanel } from './CivitaiShowcaseSchedulePanel.tsx';
-import { getShowcaseReleaseLock } from './civitaiShowcaseReleaseUtils.ts';
+import {
+  CivitaiShowcaseSidebarList,
+  type ScheduledOnlySectionEntry,
+} from './CivitaiShowcaseSidebarList.tsx';
+import {
+  formatShortScheduleBadge,
+  getShowcaseReleaseLock,
+} from './civitaiShowcaseReleaseUtils.ts';
 
 interface CivitaiShowcaseManagerTabProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
@@ -52,15 +54,9 @@ function createClientSectionId(): string {
   return `cs_${Date.now().toString(36)}_${rand}`.slice(0, 28);
 }
 
-function getSectionIcon(type: CivitaiShowcaseSectionType) {
-  if (type === 'Model') return Box;
-  if (type === 'Article') return FileText;
-  return ImageIcon;
-}
-
 /**
  * Full manager for Civitai Profile Showcase Sections (custom Model/Article/Image rails),
- * allowing creation, ordering, item curation, CTA buttons, visibility toggles, and live save.
+ * allowing creation, ordering, item curation, CTA buttons, live save, and scheduled-only drafts.
  */
 export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps> = ({
   onPushToast,
@@ -71,7 +67,11 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
   const [draftSettings, setDraftSettings] = useState<CivitaiProfileSectionSetting[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [schedules, setSchedules] = useState<CivitaiShowcaseScheduleRecord[]>([]);
+  const [scheduledEdits, setScheduledEdits] = useState<
+    Record<number, { section: CivitaiShowcaseSection; setting: CivitaiProfileSectionSetting }>
+  >({});
   const [isLoadingSchedules, setIsLoadingSchedules] = useState(false);
+  const [isSavingScheduledEdit, setIsSavingScheduledEdit] = useState(false);
   const [showSchedulePanel, setShowSchedulePanel] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -82,9 +82,7 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     setServerState(state);
     setDraftSections(state.sections);
     setDraftSettings(state.profileSectionsSettings);
-    setSelectedId((prev) =>
-      prev && state.sections.some((s) => s.id === prev) ? prev : state.sections[0]?.id ?? null
-    );
+    setSelectedId((prev) => prev ?? state.sections[0]?.id ?? null);
   }, []);
 
   const fetchState = useCallback(
@@ -150,10 +148,79 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     });
   }, [applyServerState, isDirty]);
 
-  const selectedSection = useMemo(
+  // Pending Publish jobs for sections that do not exist in draftSections/live yet
+  const scheduledOnlyEntries = useMemo<ScheduledOnlySectionEntry[]>(() => {
+    const liveOrDraftIds = new Set(draftSections.map((s) => s.id));
+    const seen = new Set<string>();
+    const entries: ScheduledOnlySectionEntry[] = [];
+
+    for (const job of schedules) {
+      if (job.status !== 'pending' && job.status !== 'failed') continue;
+      if (job.actionType !== 'upsert_section' || !job.payload.section?.id) continue;
+      const baseSection = job.payload.section;
+      if (liveOrDraftIds.has(baseSection.id) || seen.has(baseSection.id)) continue;
+      seen.add(baseSection.id);
+
+      const baseSetting: CivitaiProfileSectionSetting = job.payload.setting ?? {
+        key: `custom:${baseSection.id}`,
+        enabled: true,
+        width: 'full',
+      };
+      const edited = scheduledEdits[job.id];
+      const currentSection = edited?.section ?? baseSection;
+      const currentSetting = edited?.setting ?? baseSetting;
+      const entryDirty =
+        Boolean(edited) &&
+        (JSON.stringify(currentSection) !== JSON.stringify(baseSection) ||
+          JSON.stringify(currentSetting) !== JSON.stringify(baseSetting));
+
+      entries.push({
+        job,
+        section: currentSection,
+        setting: currentSetting,
+        isDirty: entryDirty,
+      });
+    }
+    return entries;
+  }, [draftSections, schedules, scheduledEdits]);
+
+  const pendingScheduleCountBySectionId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const job of schedules) {
+      if (job.status !== 'pending' && job.status !== 'failed') continue;
+      const secId = job.payload.section?.id || job.payload.sectionId;
+      if (!secId || secId === '__classic__' || secId === '__new__') continue;
+      counts.set(secId, (counts.get(secId) ?? 0) + 1);
+    }
+    return counts;
+  }, [schedules]);
+
+  // Keep selectedId valid across live sections and italicized scheduled-only sections
+  useEffect(() => {
+    if (!selectedId) {
+      const firstId = draftSections[0]?.id ?? scheduledOnlyEntries[0]?.section.id ?? null;
+      if (firstId) setSelectedId(firstId);
+      return;
+    }
+    const stillExists =
+      draftSections.some((s) => s.id === selectedId) ||
+      scheduledOnlyEntries.some((e) => e.section.id === selectedId);
+    if (!stillExists) {
+      setSelectedId(draftSections[0]?.id ?? scheduledOnlyEntries[0]?.section.id ?? null);
+    }
+  }, [draftSections, scheduledOnlyEntries, selectedId]);
+
+  const selectedScheduledEntry = useMemo(
+    () => scheduledOnlyEntries.find((e) => e.section.id === selectedId) ?? null,
+    [scheduledOnlyEntries, selectedId]
+  );
+
+  const selectedLiveSection = useMemo(
     () => draftSections.find((s) => s.id === selectedId) ?? null,
     [draftSections, selectedId]
   );
+
+  const activeSection = selectedScheduledEntry?.section ?? selectedLiveSection;
 
   const getSettingForSection = useCallback(
     (sectionId: string): CivitaiProfileSectionSetting => {
@@ -169,7 +236,13 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     [draftSettings]
   );
 
-  // Warn if any visible section currently references scheduled items that haven't gone live yet
+  const activeSetting = useMemo(() => {
+    if (selectedScheduledEntry) return selectedScheduledEntry.setting;
+    if (selectedLiveSection) return getSettingForSection(selectedLiveSection.id);
+    return null;
+  }, [selectedScheduledEntry, selectedLiveSection, getSettingForSection]);
+
+  // Warn only if a visible *live/draft* section (not a scheduled-only section) includes unreleased items
   const visibleUnreleasedSections = useMemo(() => {
     if (!serverState) return [];
     return draftSections.filter((section) => {
@@ -198,10 +271,26 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
   };
 
   const handleUpdateSection = (updated: CivitaiShowcaseSection) => {
+    if (selectedScheduledEntry && selectedScheduledEntry.section.id === updated.id) {
+      const jobId = selectedScheduledEntry.job.id;
+      setScheduledEdits((prev) => ({
+        ...prev,
+        [jobId]: { section: updated, setting: selectedScheduledEntry.setting },
+      }));
+      return;
+    }
     setDraftSections((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
   const handleUpdateSetting = (updated: CivitaiProfileSectionSetting) => {
+    if (selectedScheduledEntry && updated.key === `custom:${selectedScheduledEntry.section.id}`) {
+      const jobId = selectedScheduledEntry.job.id;
+      setScheduledEdits((prev) => ({
+        ...prev,
+        [jobId]: { section: selectedScheduledEntry.section, setting: updated },
+      }));
+      return;
+    }
     setDraftSettings((prev) => {
       const exists = prev.some((entry) => entry.key === updated.key);
       if (!exists) return [...prev, updated];
@@ -209,13 +298,80 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
     });
   };
 
-  const handleDeleteSection = (sectionId: string) => {
+  const handleSaveScheduledSnapshot = async () => {
+    if (!selectedScheduledEntry || !selectedScheduledEntry.isDirty || isSavingScheduledEdit) return;
+    const { job, section, setting } = selectedScheduledEntry;
+    setIsSavingScheduledEdit(true);
+    setError(null);
+    try {
+      await api.updateCivitaiShowcaseSchedule(job.id, {
+        payload: { ...job.payload, section, setting },
+      });
+      setScheduledEdits((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+      notifyCivitaiShowcaseSchedulesChanged();
+      await loadSchedules();
+      onPushToast?.(`Updated scheduled section "${section.title || 'Untitled'}".`, 'success');
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to update scheduled section.');
+      setError(msg);
+      onPushToast?.(msg, 'error');
+    } finally {
+      setIsSavingScheduledEdit(false);
+    }
+  };
+
+  const handleDeleteSection = async (sectionId: string) => {
+    // If deleting an italicized scheduled-only section, cancel its pending schedule(s) in Couchy
+    if (selectedScheduledEntry && selectedScheduledEntry.section.id === sectionId) {
+      const relatedJobs = schedules.filter(
+        (s) =>
+          (s.status === 'pending' || s.status === 'failed') &&
+          (s.payload.section?.id === sectionId || s.payload.sectionId === sectionId)
+      );
+      try {
+        for (const job of relatedJobs) {
+          await api.deleteCivitaiShowcaseSchedule(job.id);
+        }
+        setScheduledEdits((prev) => {
+          const next = { ...prev };
+          delete next[selectedScheduledEntry.job.id];
+          return next;
+        });
+        notifyCivitaiShowcaseSchedulesChanged();
+        await loadSchedules();
+        onPushToast?.(
+          `Cancelled scheduled section "${selectedScheduledEntry.section.title || 'Untitled'}".`,
+          'info'
+        );
+      } catch (err: unknown) {
+        onPushToast?.(getErrorMessage(err, 'Failed to cancel scheduled section.'), 'error');
+      }
+      return;
+    }
+
     setDraftSections((prev) => {
       const next = prev.filter((s) => s.id !== sectionId);
       setSelectedId((curr) => (curr === sectionId ? next[0]?.id ?? null : curr));
       return next;
     });
     setDraftSettings((prev) => prev.filter((entry) => entry.key !== `custom:${sectionId}`));
+  };
+
+  /** When a brand-new unsaved section is queued, convert it cleanly into an italicized scheduled entry. */
+  const handleSectionScheduled = (
+    sectionId: string,
+    actionType: CivitaiShowcaseScheduleActionType
+  ) => {
+    if (actionType !== 'upsert_section') return;
+    const existsLiveOnCivitai = Boolean(serverState?.sections.some((s) => s.id === sectionId));
+    if (existsLiveOnCivitai) return;
+    setDraftSections((prev) => prev.filter((s) => s.id !== sectionId));
+    setDraftSettings((prev) => prev.filter((entry) => entry.key !== `custom:${sectionId}`));
+    setSelectedId(sectionId);
   };
 
   const handleMoveSection = (index: number, delta: -1 | 1) => {
@@ -279,14 +435,17 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
       {/* Top Action Bar */}
       <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <LayoutGrid className="w-4 h-4 text-indigo-400 shrink-0" />
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Profile Showcase Sections
-            </h2>
+            <h2 className="text-sm font-semibold text-zinc-100">Profile Showcase Sections</h2>
             <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-[10px] font-medium text-zinc-300">
               {draftSections.length} / {maxSections}
             </span>
+            {scheduledOnlyEntries.length > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/35 text-[10px] font-medium text-violet-200">
+                +{scheduledOnlyEntries.length} scheduled
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-zinc-400 mt-0.5">
             Organize custom Model, Article, and Image showcase rails displayed on your live Civitai
@@ -393,18 +552,19 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
 
       {showSchedulePanel && (
         <CivitaiShowcaseSchedulePanel
-          selectedSection={selectedSection}
-          selectedSetting={selectedSection ? getSettingForSection(selectedSection.id) : null}
+          selectedSection={activeSection}
+          selectedSetting={activeSetting}
           catalogItems={
-            selectedSection && serverState ? serverState.itemCatalog[selectedSection.type] : []
+            activeSection && serverState ? serverState.itemCatalog[activeSection.type] : []
           }
           sectionExistsOnCivitai={Boolean(
-            selectedSection && serverState?.sections.some((s) => s.id === selectedSection.id)
+            activeSection && serverState?.sections.some((s) => s.id === activeSection.id)
           )}
           schedules={schedules}
           isLoading={isLoadingSchedules}
           onSchedulesChanged={loadSchedules}
           onShowcaseExecuted={() => fetchState(true)}
+          onSectionScheduled={handleSectionScheduled}
           onOpenScheduleTab={onOpenScheduleTab}
           onPushToast={onPushToast}
         />
@@ -412,131 +572,68 @@ export const CivitaiShowcaseManagerTab: React.FC<CivitaiShowcaseManagerTabProps>
 
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-[300px_minmax(0,1fr)] gap-4 items-start">
-        {/* Left Sidebar: Sections List & New Section Creator */}
-        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3 space-y-3">
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 px-1">
-              Create New Section
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['Model', 'Article', 'Image'] as const).map((type) => {
-                const Icon = getSectionIcon(type);
-                return (
-                  <button
-                    key={type}
-                    type="button"
-                    disabled={draftSections.length >= maxSections}
-                    onClick={() => handleAddSection(type)}
-                    className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 hover:border-indigo-500/50 text-[11px] font-medium text-zinc-200 disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3 text-indigo-400" />
-                    <Icon className="w-3 h-3 text-zinc-400" />
-                    <span>{type}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="border-t border-zinc-800/80 pt-2.5 space-y-1.5">
-            {draftSections.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/50 p-4 text-center text-[11px] text-zinc-500">
-                No custom showcase sections yet. Create one above to feature your work.
-              </div>
-            ) : (
-              draftSections.map((section, idx) => {
-                const Icon = getSectionIcon(section.type);
-                const setting = getSettingForSection(section.id);
-                const isSelected = section.id === selectedId;
-                return (
-                  <div
-                    key={section.id}
-                    onClick={() => setSelectedId(section.id)}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-indigo-600/15 border-indigo-500/60 text-zinc-100'
-                        : 'bg-zinc-950/60 border-zinc-800/80 hover:border-zinc-700 text-zinc-300'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-indigo-400' : 'text-zinc-500'
-                      }`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium truncate">
-                        {section.title.trim() || 'Untitled Section'}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
-                        <span>{section.type}</span>
-                        <span>·</span>
-                        <span>{section.items.length} items</span>
-                        {!setting.enabled && (
-                          <>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-0.5 text-amber-400/90">
-                              <EyeOff className="w-2.5 h-2.5" />
-                              Hidden
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div
-                      className="flex flex-col gap-0.5 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleMoveSection(idx, -1)}
-                        title="Move section up"
-                        className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === draftSections.length - 1}
-                        onClick={() => handleMoveSection(idx, 1)}
-                        title="Move section down"
-                        className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Classic Profile Showcase reference footer */}
-          {serverState && (
-            <div className="border-t border-zinc-800/80 pt-2.5 px-1 flex items-center justify-between text-[11px] text-zinc-400">
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                Classic Profile Showcase
-              </span>
-              <span className="font-mono text-zinc-300">
-                {serverState.classicShowcaseItems.length} pinned
-              </span>
-            </div>
-          )}
-        </div>
+        <CivitaiShowcaseSidebarList
+          draftSections={draftSections}
+          scheduledOnlyEntries={scheduledOnlyEntries}
+          selectedId={selectedId}
+          maxSections={maxSections}
+          classicPinnedCount={serverState ? serverState.classicShowcaseItems.length : null}
+          pendingScheduleCountBySectionId={pendingScheduleCountBySectionId}
+          getSettingForSection={getSettingForSection}
+          onSelectSection={setSelectedId}
+          onAddSection={handleAddSection}
+          onMoveSection={handleMoveSection}
+        />
 
         {/* Right Panel: Selected Section Editor */}
-        {selectedSection && serverState ? (
-          <CivitaiShowcaseSectionEditor
-            section={selectedSection}
-            setting={getSettingForSection(selectedSection.id)}
-            catalogItems={serverState.itemCatalog[selectedSection.type]}
-            limits={serverState.limits}
-            onChangeSection={handleUpdateSection}
-            onChangeSetting={handleUpdateSetting}
-            onDeleteSection={() => handleDeleteSection(selectedSection.id)}
-            onOpenScheduler={() => setShowSchedulePanel(true)}
-          />
+        {activeSection && activeSetting && serverState ? (
+          <div className="space-y-3">
+            {selectedScheduledEntry && (
+              <div className="rounded-xl border border-dashed border-violet-500/50 bg-violet-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className="w-4 h-4 text-violet-300 shrink-0" />
+                  <span>
+                    Scheduled to publish{' '}
+                    <span className="font-mono text-violet-100">
+                      {formatShortScheduleBadge(selectedScheduledEntry.job.scheduledAt) ??
+                        selectedScheduledEntry.job.scheduledAt}
+                    </span>
+                    . Edits here update the queued job without publishing live to Civitai.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!selectedScheduledEntry.isDirty || isSavingScheduledEdit}
+                  onClick={() => void handleSaveScheduledSnapshot()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium shrink-0 transition-colors cursor-pointer ${
+                    selectedScheduledEntry.isDirty
+                      ? 'bg-violet-600 hover:bg-violet-500 text-white'
+                      : 'bg-zinc-900 border border-zinc-800 text-zinc-500 cursor-not-allowed'
+                  }`}
+                >
+                  {isSavingScheduledEdit ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isSavingScheduledEdit ? 'Updating…' : 'Update Scheduled Section'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            <CivitaiShowcaseSectionEditor
+              section={activeSection}
+              setting={activeSetting}
+              catalogItems={serverState.itemCatalog[activeSection.type]}
+              limits={serverState.limits}
+              onChangeSection={handleUpdateSection}
+              onChangeSetting={handleUpdateSetting}
+              onDeleteSection={() => void handleDeleteSection(activeSection.id)}
+              onOpenScheduler={() => setShowSchedulePanel(true)}
+            />
+          </div>
         ) : (
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-10 text-center space-y-2">
             <LayoutGrid className="w-7 h-7 text-zinc-600 mx-auto" />

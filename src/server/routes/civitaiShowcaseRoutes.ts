@@ -105,6 +105,7 @@ civitaiShowcaseRouter.patch('/schedules/:id', (req, res) => {
     const item = updateCivitaiShowcaseSchedule(id, {
       scheduledAt: req.body?.scheduledAt,
       title: req.body?.title,
+      payload: req.body?.payload,
     });
     res.json({ item });
   } catch (err: unknown) {
