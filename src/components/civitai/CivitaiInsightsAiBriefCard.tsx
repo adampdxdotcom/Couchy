@@ -47,7 +47,7 @@ function fmtTimestamp(iso: string): string {
 }
 
 /**
- * On-demand Local LLM Performance Brief card for the Civitai Insights tab.
+ * On-demand Local LLM Performance Brief card for the Civitai Advisor tab.
  * Feeds the deterministic SQLite digest into the configured Local LLM, saves briefs
  * for historical comparison, and supports scoped follow-up Q&A grounded in each brief's data.
  */
@@ -235,7 +235,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
         <div className="px-4 py-5 text-xs text-zinc-400">
           {llm?.online === false
             ? 'Start LM Studio or Ollama in Settings to run grounded performance briefs on your local telemetry.'
-            : 'Click "Analyze with Local LLM" to generate a saved performance brief grounded in the metrics below.'}
+            : 'Click "Analyze with Local LLM" to generate a saved performance brief grounded in your local Civitai telemetry.'}
         </div>
       ) : (
         <div className="p-4 space-y-4">

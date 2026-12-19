@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bot,
   CalendarDays,
   ChevronDown,
   ChevronLeft,
@@ -51,6 +52,10 @@ const CivitaiInsightsTab = lazyNamed(
   () => import('./civitai/CivitaiInsightsTab.tsx'),
   'CivitaiInsightsTab'
 );
+const CivitaiAdvisorTab = lazyNamed(
+  () => import('./civitai/CivitaiAdvisorTab.tsx'),
+  'CivitaiAdvisorTab'
+);
 const CivitaiArticlesSection = lazyNamed(
   () => import('./civitai/CivitaiArticlesSection.tsx'),
   'CivitaiArticlesSection'
@@ -78,6 +83,7 @@ type CivitaiWorkspaceSubTab =
   | 'growth'
   | 'buzz'
   | 'insights'
+  | 'advisor'
   | 'articles'
   | 'showcase';
 
@@ -96,6 +102,7 @@ const WORKSPACE_TABS: Array<{
   { id: 'growth', label: 'Growth', Icon: TrendingUp },
   { id: 'buzz', label: 'Buzz', Icon: Zap },
   { id: 'insights', label: 'Insights', Icon: Lightbulb },
+  { id: 'advisor', label: 'Advisor', Icon: Bot },
   { id: 'articles', label: 'Articles', Icon: FileText },
   { id: 'showcase', label: 'Showcase', Icon: LayoutGrid },
 ];
@@ -110,6 +117,7 @@ function readInitialTab(): CivitaiWorkspaceSubTab {
       saved === 'growth' ||
       saved === 'buzz' ||
       saved === 'insights' ||
+      saved === 'advisor' ||
       saved === 'articles' ||
       saved === 'showcase'
     ) {
@@ -531,6 +539,14 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                     refreshToken={performanceRefreshToken}
                     silentRefreshToken={silentStatsRefreshToken}
                   />
+                </Suspense>
+              </div>
+            )}
+
+            {visitedTabs.has('advisor') && (
+              <div className={activeTab === 'advisor' ? 'block' : 'hidden'}>
+                <Suspense fallback={<CivitaiSubTabFallback />}>
+                  <CivitaiAdvisorTab refreshToken={performanceRefreshToken} />
                 </Suspense>
               </div>
             )}
