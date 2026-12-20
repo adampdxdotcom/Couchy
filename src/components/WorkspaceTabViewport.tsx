@@ -1,6 +1,5 @@
 import React, { Suspense } from 'react';
 import { Loader2 } from 'lucide-react';
-import { api } from '../api/client.ts';
 import type { AuthUser, GenerationReadinessResponse } from '../shared/apiTypes.ts';
 import type { CharacterProfile, GalleryFilterState, ImageRecord } from '../shared/types.ts';
 import type { WorkspaceTab } from './TopNavHeader.tsx';
@@ -140,7 +139,6 @@ export const WorkspaceTabViewport: React.FC<WorkspaceTabViewportProps> = ({
         onSelectAll={() =>
           imageActions.setSelectedIds(new Set(workspace.images.map((i) => i.id)))
         }
-        onClearSelection={imageActions.handleClearSelection}
         onOpenInspector={(img) => onOpenInspectedImage(img.id, null, img, img.seriesId ?? null)}
         onOpenCharacterGallery={(charId) => {
           const target = workspace.characters.find((c) => c.id === charId);
@@ -157,28 +155,6 @@ export const WorkspaceTabViewport: React.FC<WorkspaceTabViewportProps> = ({
         onQuickRate={imageActions.handleQuickRate}
         onQuickFavorite={imageActions.handleQuickFavorite}
         onQuickReject={imageActions.handleQuickReject}
-        onBulkAction={async (payload) => {
-          const count = imageActions.selectedIds.size;
-          await api.bulkUpdateImages({
-            imageIds: Array.from(imageActions.selectedIds),
-            ...payload,
-          });
-          await onRefreshAll();
-          toasts.pushToast(`Updated ${count} selected image(s)`, 'success');
-        }}
-        onExportSelectedZip={() => {
-          toasts.pushToast(
-            `Exporting ${imageActions.selectedIds.size} selected image(s) as ZIP...`,
-            'info'
-          );
-          api.exportImagesZip({
-            imageIds: Array.from(imageActions.selectedIds),
-            archiveName: 'couchy-selected-export',
-          });
-        }}
-        characters={activeCharacters}
-        collections={workspace.collections}
-        onCollectionsChanged={onRefreshAll}
         mountedOutputDir={workspace.healthData?.config?.comfyuiOutputDir || '/data/output'}
         onTriggerScan={imageActions.handleTriggerScan}
         onOpenSystemSettings={() => onOpenSystemSubTab('comfyui')}

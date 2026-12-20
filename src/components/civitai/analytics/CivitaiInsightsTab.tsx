@@ -7,6 +7,7 @@ import {
   Code2,
   Copy,
   Download,
+  Flame,
   RefreshCw,
   Sparkles,
   Trophy,
@@ -21,6 +22,7 @@ import type {
 import { CivitaiInsightsModelsTable } from './CivitaiInsightsModelsTable.tsx';
 import { CivitaiInsightsPostsPanel } from './CivitaiInsightsPostsPanel.tsx';
 import { CivitaiCreatorJourneyPanel } from './CivitaiCreatorJourneyPanel.tsx';
+import { CivitaiTrendsModal } from './CivitaiTrendsModal.tsx';
 import {
   CIVITAI_DIGEST_WINDOW_OPTIONS,
   CivitaiAnalyticsToolbar,
@@ -57,6 +59,7 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [showCreatorJourney, setShowCreatorJourney] = useState(false);
+  const [showTrendsModal, setShowTrendsModal] = useState(false);
   const [isSyncingJourney, setIsSyncingJourney] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -158,6 +161,17 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
           onChange: setModelIdFilter,
           ariaLabel: 'Filter analytics by model',
         }}
+        extraControls={
+          <button
+            type="button"
+            onClick={() => setShowTrendsModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-amber-500/50 text-xs font-medium text-zinc-200 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+            title="View hot tags and base models trending on Civitai"
+          >
+            <Flame className="w-3.5 h-3.5 text-amber-400" />
+            <span>Trending</span>
+          </button>
+        }
         refresh={{
           onClick: () => {
             invalidateCivitaiAnalyticsDigestCache();
@@ -380,6 +394,8 @@ export const CivitaiInsightsTab: React.FC<CivitaiInsightsTabProps> = ({
           </div>
         </>
       )}
+
+      <CivitaiTrendsModal isOpen={showTrendsModal} onClose={() => setShowTrendsModal(false)} />
     </div>
   );
 };

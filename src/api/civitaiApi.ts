@@ -34,6 +34,12 @@ import type {
   CivitaiAnalyticsBriefRecord,
 } from '../shared/civitaiAnalyticsBriefTypes.ts';
 import type {
+  CivitaiTrendsDomain,
+  CivitaiTrendsModelType,
+  CivitaiTrendsPeriod,
+  CivitaiTrendsSummaryResponse,
+} from '../shared/civitaiTrendsTypes.ts';
+import type {
   CivitaiBuzzAccountFilter,
   CivitaiBuzzDashboardResponse,
   CivitaiBuzzDirection,
@@ -221,6 +227,23 @@ export const civitaiApi = {
     requestJson<{ cleared: number }>('/api/civitai/models/analytics/chat', {
       method: 'DELETE',
     }),
+
+  getCivitaiTrends: (params?: {
+    period?: CivitaiTrendsPeriod;
+    modelType?: CivitaiTrendsModelType;
+    domain?: CivitaiTrendsDomain;
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.period) qs.set('period', params.period);
+    if (params?.modelType) qs.set('modelType', params.modelType);
+    if (params?.domain) qs.set('domain', params.domain);
+    if (params?.refresh) qs.set('refresh', '1');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<CivitaiTrendsSummaryResponse>(
+      `/api/civitai/models/analytics/trends${suffix}`
+    );
+  },
 
   // Civitai Articles
   listCivitaiArticles: () =>

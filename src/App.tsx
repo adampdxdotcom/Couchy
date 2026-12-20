@@ -14,6 +14,7 @@ import type {
 import type { GalleryFilterState } from './shared/types.ts';
 import { TopNavHeader, type WorkspaceTab } from './components/TopNavHeader.tsx';
 import { GalleryFilterBar, type GalleryViewLayout } from './components/GalleryFilterBar.tsx';
+import { GalleryBulkActionsBar } from './components/gallery/GalleryBulkActionsBar.tsx';
 import type { SystemSubTab } from './components/SystemAndBackupView.tsx';
 import type { CivitaiScheduleFocusTarget } from './components/civitai/schedule/civitaiScheduleCalendarUtils.ts';
 import { FloatingQuickGenBar, type QuickGenPrefill } from './components/FloatingQuickGenBar.tsx';
@@ -171,6 +172,14 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
     }
   }, [workspace.healthData, hasCivitaiKey, activeTab]);
 
+  const activeGalleryCollection = useMemo(
+    () =>
+      workspace.filters.collectionId != null
+        ? workspace.collections.find((c) => c.id === workspace.filters.collectionId) ?? null
+        : null,
+    [workspace.filters.collectionId, workspace.collections]
+  );
+
   return (
     <div
       className={`min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100 flex flex-col ${
@@ -262,6 +271,43 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
             }}
             isHiddenOnMobile={isMobileMenuOpen}
           />
+        )}
+
+        {/* Sticky Bulk-Actions Bar flush beneath Gallery Search/Filters when images are selected */}
+        {activeTab === 'gallery' && imageActions.selectedIds.size > 0 && (
+          <div
+            className={`px-4 sm:px-6 py-2 bg-zinc-950/95 backdrop-blur-md border-b border-zinc-800/80 ${
+              isMobileMenuOpen ? 'hidden md:block' : 'block'
+            }`}
+          >
+            <GalleryBulkActionsBar
+              selectedCount={imageActions.selectedIds.size}
+              characters={activeCharacters}
+              collections={workspace.collections}
+              activeCollection={activeGalleryCollection}
+              onCollectionsChanged={refreshAll}
+              onBulkAction={async (payload) => {
+                const count = imageActions.selectedIds.size;
+                await api.bulkUpdateImages({
+                  imageIds: Array.from(imageActions.selectedIds),
+                  ...payload,
+                });
+                await refreshAll();
+                toasts.pushToast(`Updated ${count} selected image(s)`, 'success');
+              }}
+              onExportSelectedZip={() => {
+                toasts.pushToast(
+                  `Exporting ${imageActions.selectedIds.size} selected image(s) as ZIP...`,
+                  'info'
+                );
+                api.exportImagesZip({
+                  imageIds: Array.from(imageActions.selectedIds),
+                  archiveName: 'couchy-selected-export',
+                });
+              }}
+              onClearSelection={imageActions.handleClearSelection}
+            />
+          </div>
         )}
       </div>
 

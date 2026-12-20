@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { DEFAULT_PILL_TYPE_SETTINGS } from '../shared/pillSettings.ts';
 import type {
-  CharacterProfile,
   GalleryFilterState,
   ImageRecord,
   LoraExplorerItem,
@@ -16,7 +15,6 @@ import {
   isGhostOutputInImages,
 } from '../shared/utils.ts';
 import type { GalleryViewLayout } from './GalleryFilterBar.tsx';
-import { GalleryBulkActionsBar } from './gallery/GalleryBulkActionsBar.tsx';
 import {
   GalleryEmptyState,
   GalleryLoadingSkeleton,
@@ -46,7 +44,6 @@ interface GalleryGridViewProps {
   selectedIds: Set<number>;
   onToggleSelect: (id: number, shiftKey?: boolean) => void;
   onSelectAll?: () => void;
-  onClearSelection: () => void;
   onOpenInspector: (image: ImageRecord) => void;
   onOpenCharacterGallery?: (characterId: number) => void;
   onReusePrompt?: (image: ImageRecord) => void;
@@ -54,11 +51,6 @@ interface GalleryGridViewProps {
   onQuickRate: (id: number, rating: number) => void;
   onQuickFavorite: (id: number, nextFav: boolean, seriesId?: number | null) => void;
   onQuickReject?: (id: number, nextRejected: boolean) => void;
-  onBulkAction: (payload: any) => Promise<void>;
-  onExportSelectedZip: () => void;
-  characters: CharacterProfile[];
-  collections: { id: number; name: string }[];
-  onCollectionsChanged?: () => Promise<void> | void;
   mountedOutputDir: string;
   onTriggerScan: () => void;
   onOpenSystemSettings: () => void;
@@ -106,7 +98,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   thumbScale,
   selectedIds,
   onToggleSelect,
-  onClearSelection,
   onOpenInspector,
   onOpenCharacterGallery,
   onReusePrompt,
@@ -114,11 +105,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   onQuickRate,
   onQuickFavorite,
   onQuickReject,
-  onBulkAction,
-  onExportSelectedZip,
-  characters,
-  collections,
-  onCollectionsChanged,
   mountedOutputDir,
   onTriggerScan,
   onOpenSystemSettings,
@@ -196,24 +182,8 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     );
   }
 
-  const activeCollection =
-    filters?.collectionId != null
-      ? collections.find((c) => c.id === filters.collectionId) ?? null
-      : null;
-
   return (
     <div className="px-6 py-5 space-y-6">
-      <GalleryBulkActionsBar
-        selectedCount={selectedIds.size}
-        characters={characters}
-        collections={collections}
-        activeCollection={activeCollection}
-        onCollectionsChanged={onCollectionsChanged}
-        onBulkAction={onBulkAction}
-        onExportSelectedZip={onExportSelectedZip}
-        onClearSelection={onClearSelection}
-      />
-
       {/* Main Gallery Viewport */}
       <div className={gridClasses}>
         {(currentPage === 1 || infiniteScroll) &&

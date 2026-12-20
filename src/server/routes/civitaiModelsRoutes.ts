@@ -43,6 +43,12 @@ import {
   clearCivitaiAdvisorChatMessages,
   listCivitaiAdvisorChatMessages,
 } from '../services/civitai/civitaiAdvisorChatService.ts';
+import {
+  getCivitaiTrendsSummary,
+  normalizeCivitaiTrendsDomain,
+  normalizeCivitaiTrendsModelType,
+  normalizeCivitaiTrendsPeriod,
+} from '../services/civitai/civitaiTrendsService.ts';
 import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
 import {
   CivitaiModelEditValidationError,
@@ -247,6 +253,25 @@ civitaiModelsRouter.get('/analytics/chat', async (req, res) => {
     res.json(await listCivitaiAdvisorChatMessages({ limit }));
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to load Advisor chat history') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/analytics/trends?period=Day|Week|Month&modelType=All|LORA|Checkpoint&domain=civitai.com|civitai.red&refresh=0
+ * Returns aggregated hot tags and base models from Civitai's top trending models (cached 15m).
+ */
+civitaiModelsRouter.get('/analytics/trends', async (req, res) => {
+  try {
+    const period = normalizeCivitaiTrendsPeriod(req.query.period);
+    const modelType = normalizeCivitaiTrendsModelType(req.query.modelType);
+    const domain = normalizeCivitaiTrendsDomain(req.query.domain);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await getCivitaiTrendsSummary({ period, modelType, domain, forceRefresh });
+    res.json(data);
+  } catch (err) {
+    const message = getErrorMessage(err, 'Failed to load Civitai trends');
+    logger.warn('CivitaiTrends', 'GET /analytics/trends failed', message);
+    res.status(502).json({ error: message });
   }
 });
 

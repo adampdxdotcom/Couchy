@@ -64,7 +64,7 @@ export const GalleryBulkActionsBar: React.FC<GalleryBulkActionsBarProps> = ({
   };
 
   return (
-    <div className="bg-zinc-900 border border-indigo-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+    <div className="bg-zinc-900 border border-indigo-500/50 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-lg">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <span className="font-medium text-indigo-300 font-mono tabular-nums">
           {selectedCount} Selected
