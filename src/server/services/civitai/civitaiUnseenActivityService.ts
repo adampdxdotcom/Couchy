@@ -50,6 +50,24 @@ export function listUnseenCivitaiActivity(): CivitaiUnseenActivityItem[] {
   for (const [imageId, imgRows] of rowsByImageId.entries()) {
     const summary = summarizeCivitaiDraftRows(imgRows);
     if (summary && summary.hasUnseenActivity) {
+      // Deduplicate by civitai_post_id (rows are ordered d.id DESC) to sum only unseen deltas
+      const seenPostIds = new Set<number>();
+      let newReactionCount = 0;
+      let newCommentCount = 0;
+      for (const row of imgRows) {
+        const pid = Number(row.civitai_post_id || 0);
+        if (pid > 0 && seenPostIds.has(pid)) continue;
+        if (pid > 0) seenPostIds.add(pid);
+        newReactionCount += Math.max(
+          0,
+          Number(row.reaction_count || 0) - Number(row.seen_reaction_count || 0)
+        );
+        newCommentCount += Math.max(
+          0,
+          Number(row.comment_count || 0) - Number(row.seen_comment_count || 0)
+        );
+      }
+
       const primary = imgRows[0];
       out.push({
         imageId,
@@ -58,6 +76,8 @@ export function listUnseenCivitaiActivity(): CivitaiUnseenActivityItem[] {
         source: 'local_share',
         reactionCount: summary.reactionCount,
         commentCount: summary.commentCount,
+        newReactionCount,
+        newCommentCount,
         hasUnseenActivity: true,
       });
     }

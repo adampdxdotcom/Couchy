@@ -21,10 +21,13 @@ interface UseCivitaiNotificationsParams {
 const UNSEEN_POLL_INTERVAL_MS = 60_000;
 
 function getUnseenItemKey(item: CivitaiUnseenActivityItem): string {
+  if (item.civitaiPostId && item.civitaiPostId > 0) {
+    return `post:${item.civitaiPostId}`;
+  }
   if (item.imageId !== null && item.imageId !== undefined) {
     return `img:${item.imageId}`;
   }
-  return `post:${item.civitaiPostId ?? 0}`;
+  return 'post:0';
 }
 
 /**
@@ -59,6 +62,7 @@ export function useCivitaiNotifications({
 
       for (const item of items) {
         const key = getUnseenItemKey(item);
+        if (nextMap.has(key)) continue; // Avoid counting sibling images of the same post multiple times
         const reactions = Number(item.reactionCount || 0);
         const comments = Number(item.commentCount || 0);
         nextMap.set(key, { reactions, comments });
@@ -126,16 +130,21 @@ export function useCivitaiNotifications({
   const civitaiAlert: CivitaiActivityAlertSummary | null = useMemo(() => {
     if (!notificationsEnabled || unseenItems.length === 0) return null;
 
+    // Deduplicate sibling local images that belong to the same Civitai post
+    const countedPostIds = new Set<number>();
+    let postCount = 0;
     let reactionCount = 0;
     let commentCount = 0;
+    let newReactionCount = 0;
+    let newCommentCount = 0;
     let localImageCount = 0;
+    let firstLocalImageId: number | null = null;
     const accountPosts: CivitaiAccountPostAlertItem[] = [];
 
     for (const item of unseenItems) {
-      reactionCount += Number(item.reactionCount || 0);
-      commentCount += Number(item.commentCount || 0);
       if (item.imageId !== null && item.imageId !== undefined) {
         localImageCount += 1;
+        if (firstLocalImageId === null) firstLocalImageId = item.imageId;
       } else if (item.civitaiPostId) {
         accountPosts.push({
           civitaiPostId: item.civitaiPostId,
@@ -143,37 +152,48 @@ export function useCivitaiNotifications({
           thumbnailUrl: item.thumbnailUrl ?? null,
           reactionCount: Number(item.reactionCount || 0),
           commentCount: Number(item.commentCount || 0),
-          newReactionCount: Number(item.newReactionCount || 0),
-          newCommentCount: Number(item.newCommentCount || 0),
+          newReactionCount: Math.max(0, Number(item.newReactionCount ?? 0)),
+          newCommentCount: Math.max(0, Number(item.newCommentCount ?? 0)),
         });
       }
+
+      const pid = item.civitaiPostId && item.civitaiPostId > 0 ? item.civitaiPostId : null;
+      if (pid !== null) {
+        if (countedPostIds.has(pid)) continue;
+        countedPostIds.add(pid);
+      }
+
+      postCount += 1;
+      reactionCount += Number(item.reactionCount || 0);
+      commentCount += Number(item.commentCount || 0);
+      newReactionCount += Math.max(0, Number(item.newReactionCount ?? 0));
+      newCommentCount += Math.max(0, Number(item.newCommentCount ?? 0));
     }
 
-    const first = unseenItems[0];
     const singleImageId =
-      unseenItems.length === 1 && first.imageId !== null && first.imageId !== undefined
-        ? first.imageId
-        : null;
+      postCount === 1 && localImageCount === 1 ? firstLocalImageId : null;
     const singleAccountPost =
-      unseenItems.length === 1 && singleImageId === null && accountPosts.length === 1
+      postCount === 1 && localImageCount === 0 && accountPosts.length === 1
         ? accountPosts[0]
         : null;
 
     return {
-      imageCount: unseenItems.length,
+      imageCount: postCount,
       localImageCount,
       singleImageId,
       singlePostUrl: singleAccountPost?.publishedUrl ?? null,
       singleAccountPostId: singleAccountPost?.civitaiPostId ?? null,
       reactionCount,
       commentCount,
+      newReactionCount,
+      newCommentCount,
       accountPosts,
     };
   }, [notificationsEnabled, unseenItems]);
 
   const handleOpenCivitaiAlert = useCallback(() => {
     if (!civitaiAlert) return;
-    if (civitaiAlert.imageCount === 1 && civitaiAlert.singleImageId) {
+    if (civitaiAlert.localImageCount === 1 && civitaiAlert.singleImageId) {
       onOpenImage(civitaiAlert.singleImageId);
       return;
     }

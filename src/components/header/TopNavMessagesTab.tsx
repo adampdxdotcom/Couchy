@@ -58,87 +58,83 @@ export const TopNavMessagesTab: React.FC<TopNavMessagesTabProps> = ({
       {/* Civitai Unseen Activity Banner */}
       {hasCivitaiAlert && civitaiAlert && (
         <div className="px-4 py-2.5 bg-amber-950/35 border-b border-amber-500/25 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            {civitaiAlert.imageCount === 1 && civitaiAlert.singlePostUrl ? (
-              <a
-                href={resolveCivitaiUrl(civitaiAlert.singlePostUrl)}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => {
-                  onCloseDropdown();
-                  if (civitaiAlert.singleAccountPostId) {
-                    onMarkCivitaiAccountPostSeen?.(civitaiAlert.singleAccountPostId);
-                  }
-                }}
-                className="flex-1 min-w-0 text-left group cursor-pointer"
-              >
-                <div className="flex items-center gap-1.5 text-amber-200 font-semibold group-hover:text-amber-100">
-                  <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400/25 shrink-0" />
-                  <span className="truncate">1 Civitai post has new activity</span>
-                </div>
-                <div className="mt-1 flex items-center gap-3 text-[11px] text-amber-300/90 font-mono tabular-nums">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-amber-200 font-semibold">
+              <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400/25 shrink-0" />
+              <span className="truncate">
+                {civitaiAlert.imageCount === 1
+                  ? civitaiAlert.singlePostUrl
+                    ? '1 Civitai post has new activity'
+                    : '1 post has new Civitai activity'
+                  : `${civitaiAlert.imageCount} posts have new Civitai activity`}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              {/* Show only actually new reaction/comment counts; hide zero badges */}
+              <div className="flex items-center gap-3 text-[11px] text-amber-300/90 font-mono tabular-nums min-w-0">
+                {civitaiAlert.newReactionCount > 0 && (
                   <span className="inline-flex items-center gap-1">
                     <Heart className="w-3 h-3" />
-                    {civitaiAlert.reactionCount}
+                    +{civitaiAlert.newReactionCount}
                   </span>
+                )}
+                {civitaiAlert.newCommentCount > 0 && (
                   <span className="inline-flex items-center gap-1">
                     <MessageSquare className="w-3 h-3" />
-                    {civitaiAlert.commentCount}
+                    +{civitaiAlert.newCommentCount}
                   </span>
-                  <span className="inline-flex items-center gap-1 font-sans text-amber-200/80 underline decoration-amber-500/40 group-hover:text-amber-100">
-                    Open on Civitai
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {civitaiAlert.imageCount === 1 && civitaiAlert.singlePostUrl ? (
+                  <a
+                    href={resolveCivitaiUrl(civitaiAlert.singlePostUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      onCloseDropdown();
+                      if (civitaiAlert.singleAccountPostId) {
+                        onMarkCivitaiAccountPostSeen?.(civitaiAlert.singleAccountPostId);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <span>Open on Civitai</span>
                     <ExternalLink className="w-3 h-3" />
-                  </span>
-                </div>
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (civitaiAlert.localImageCount > 0) {
-                    onCloseDropdown();
-                    onOpenCivitaiAlert?.();
-                  }
-                }}
-                className={`flex-1 min-w-0 text-left group ${
-                  civitaiAlert.localImageCount > 0 ? 'cursor-pointer' : 'cursor-default'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-amber-200 font-semibold group-hover:text-amber-100">
-                  <Heart className="w-3.5 h-3.5 text-amber-400 fill-amber-400/25 shrink-0" />
-                  <span className="truncate">
-                    {civitaiAlert.imageCount === 1
-                      ? '1 post has new Civitai activity'
-                      : `${civitaiAlert.imageCount} posts have new Civitai activity`}
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center gap-3 text-[11px] text-amber-300/90 font-mono tabular-nums">
-                  <span className="inline-flex items-center gap-1">
-                    <Heart className="w-3 h-3" />
-                    {civitaiAlert.reactionCount}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <MessageSquare className="w-3 h-3" />
-                    {civitaiAlert.commentCount}
-                  </span>
-                  {civitaiAlert.localImageCount > 0 && (
-                    <span className="font-sans text-amber-200/80 underline decoration-amber-500/40 group-hover:text-amber-100">
-                      {civitaiAlert.imageCount === 1 ? 'Open post' : 'Filter gallery'}
-                    </span>
-                  )}
-                </div>
-              </button>
-            )}
-            {onDismissCivitaiAlert && (
-              <button
-                type="button"
-                onClick={onDismissCivitaiAlert}
-                className="px-2 py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 shrink-0 cursor-pointer transition-colors"
-                title="Mark all current Civitai reactions and comments as seen"
-              >
-                Mark seen
-              </button>
-            )}
+                  </a>
+                ) : (
+                  civitaiAlert.localImageCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCloseDropdown();
+                        onOpenCivitaiAlert?.();
+                      }}
+                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 shrink-0 cursor-pointer transition-colors"
+                      title={
+                        civitaiAlert.singleImageId
+                          ? 'Open this post in the gallery'
+                          : 'Filter gallery to posts with unseen Civitai activity'
+                      }
+                    >
+                      {civitaiAlert.singleImageId ? 'Open post' : 'Gallery'}
+                    </button>
+                  )
+                )}
+                {onDismissCivitaiAlert && (
+                  <button
+                    type="button"
+                    onClick={onDismissCivitaiAlert}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 shrink-0 cursor-pointer transition-colors"
+                    title="Mark all current Civitai reactions and comments as seen"
+                  >
+                    Mark seen
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Direct links for unseen account-wide Civitai posts when multiple posts are active */}

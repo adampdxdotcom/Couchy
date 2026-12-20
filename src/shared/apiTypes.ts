@@ -121,6 +121,8 @@ export interface CivitaiActivityAlertSummary {
   singleAccountPostId: number | null;
   reactionCount: number;
   commentCount: number;
+  newReactionCount: number;
+  newCommentCount: number;
   accountPosts: CivitaiAccountPostAlertItem[];
 }
 

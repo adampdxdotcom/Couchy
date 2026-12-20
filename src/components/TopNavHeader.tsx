@@ -167,11 +167,11 @@ export const TopNavHeader: React.FC<TopNavHeaderProps> = ({
   const civitaiPillText = civitaiAlert
     ? civitaiAlert.imageCount === 1
       ? `Civitai: ${[
-          civitaiAlert.reactionCount > 0
-            ? `${civitaiAlert.reactionCount} ${civitaiAlert.reactionCount === 1 ? 'like' : 'likes'}`
+          civitaiAlert.newReactionCount > 0
+            ? `+${civitaiAlert.newReactionCount} ${civitaiAlert.newReactionCount === 1 ? 'like' : 'likes'}`
             : '',
-          civitaiAlert.commentCount > 0
-            ? `${civitaiAlert.commentCount} ${civitaiAlert.commentCount === 1 ? 'comment' : 'comments'}`
+          civitaiAlert.newCommentCount > 0
+            ? `+${civitaiAlert.newCommentCount} ${civitaiAlert.newCommentCount === 1 ? 'comment' : 'comments'}`
             : '',
         ]
           .filter(Boolean)
