@@ -47,11 +47,22 @@ export interface CivitaiCreatorMilestoneItem {
   isSecret: boolean;
 }
 
+export interface CivitaiCreatorScoreHistoryPoint {
+  /** Calendar day key (YYYY-MM-DD). */
+  date: string;
+  capturedAt: string;
+  totalScore: number;
+  breakdown: CivitaiCreatorScoreBreakdown | null;
+}
+
 export interface CivitaiCreatorJourneyDigest {
   totalScore: number;
   aggregateScore: number;
   breakdown: CivitaiCreatorScoreBreakdown | null;
   breakdownDelta: Partial<CivitaiCreatorScoreBreakdown> | null;
+  history: CivitaiCreatorScoreHistoryPoint[];
+  /** Latest snapshot immediately prior to the selected window cutoff, used to compute day-1 gains. */
+  historyBaseline: CivitaiCreatorScoreHistoryPoint | null;
   currentTier: CivitaiCreatorScoreTier | null;
   nextTier: CivitaiCreatorScoreTier | null;
   tiers: CivitaiCreatorScoreTier[];

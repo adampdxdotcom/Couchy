@@ -3,6 +3,7 @@ import type {
   CivitaiCreatorJourneyDigest,
   CivitaiCreatorMilestoneItem,
   CivitaiCreatorScoreBreakdown,
+  CivitaiCreatorScoreHistoryPoint,
   CivitaiCreatorScoreTier,
   CivitaiCreatorScoreUnlock,
 } from '../../../shared/civitaiCreatorJourneyTypes.ts';
@@ -330,6 +331,71 @@ function readStoredJourneyMeta(): StoredCreatorJourneyPayload | null {
   }
 }
 
+interface ScoreSnapshotRow {
+  captured_at: string;
+  total_score: number;
+  scores_json: string | null;
+}
+
+function mapScoreHistoryRow(row: ScoreSnapshotRow): CivitaiCreatorScoreHistoryPoint {
+  let breakdown: CivitaiCreatorScoreBreakdown | null = null;
+  if (row.scores_json) {
+    try {
+      breakdown = extractCreatorScoreBreakdown(JSON.parse(row.scores_json));
+    } catch {
+      // ignore malformed snapshot JSON
+    }
+  }
+  const capturedAt = String(row.captured_at || '');
+  return {
+    date: capturedAt.slice(0, 10),
+    capturedAt,
+    totalScore: Number(row.total_score || 0),
+    breakdown,
+  };
+}
+
+/**
+ * Reads daily deduplicated Creator Score snapshots for the active window, keeping the
+ * latest snapshot per calendar day plus the single prior snapshot before cutoffIso as baseline.
+ */
+function readScoreHistorySeries(cutoffIso: string): {
+  history: CivitaiCreatorScoreHistoryPoint[];
+  historyBaseline: CivitaiCreatorScoreHistoryPoint | null;
+} {
+  const rows = db
+    .prepare(
+      `SELECT captured_at, total_score, scores_json
+       FROM civitai_creator_score_snapshots
+       WHERE captured_at >= ?
+       ORDER BY captured_at ASC, id ASC`
+    )
+    .all(cutoffIso) as ScoreSnapshotRow[];
+
+  const byDay = new Map<string, CivitaiCreatorScoreHistoryPoint>();
+  for (const row of rows) {
+    const point = mapScoreHistoryRow(row);
+    if (point.date) {
+      byDay.set(point.date, point);
+    }
+  }
+
+  const baselineRow = db
+    .prepare(
+      `SELECT captured_at, total_score, scores_json
+       FROM civitai_creator_score_snapshots
+       WHERE captured_at < ?
+       ORDER BY captured_at DESC, id DESC
+       LIMIT 1`
+    )
+    .get(cutoffIso) as ScoreSnapshotRow | undefined;
+
+  return {
+    history: Array.from(byDay.values()),
+    historyBaseline: baselineRow ? mapScoreHistoryRow(baselineRow) : null,
+  };
+}
+
 /**
  * Builds the Creator Score breakdown, tier ladder progress, upcoming unlocks, and
  * closest/earned milestones from local SQLite snapshots + cached journey state.
@@ -410,11 +476,15 @@ export function readCreatorJourneyDigest(cutoffIso: string): CivitaiCreatorJourn
       ? pendingUnlocks.filter((u) => u.minScore === minPendingScore)
       : [];
 
+  const { history, historyBaseline } = readScoreHistorySeries(cutoffIso);
+
   return {
     totalScore,
     aggregateScore,
     breakdown: latestBreakdown,
     breakdownDelta: computeBreakdownDelta(latestBreakdown, baselineBreakdown),
+    history,
+    historyBaseline,
     currentTier,
     nextTier,
     tiers,

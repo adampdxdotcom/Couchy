@@ -9,6 +9,7 @@ import {
   formatCompactNumber as fmtCompact,
   formatShortDate,
 } from '../civitaiFormatters.ts';
+import { CivitaiCreatorScoreChart } from './CivitaiCreatorScoreChart.tsx';
 
 interface CivitaiCreatorJourneyPanelProps {
   journey: CivitaiCreatorJourneyDigest;
@@ -309,6 +310,13 @@ export const CivitaiCreatorJourneyPanel: React.FC<CivitaiCreatorJourneyPanelProp
               No category breakdown recorded yet. Click <span className="text-zinc-200">Sync</span> to pull your latest Civitai Creator Score details.
             </div>
           )}
+
+          {/* Creator Score Growth Chart (Line / Gains / Stacked) */}
+          <CivitaiCreatorScoreChart
+            history={journey.history ?? []}
+            historyBaseline={journey.historyBaseline ?? null}
+            windowDays={windowDays}
+          />
         </div>
 
         {/* Right: Milestones (Next Up vs Earned) */}
