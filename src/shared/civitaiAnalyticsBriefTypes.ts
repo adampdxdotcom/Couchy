@@ -1,3 +1,4 @@
+import type { CivitaiAdvisorChartSpec } from './civitaiAdvisorChartTypes.ts';
 import type { CivitaiDigestWindowDays } from './civitaiAnalyticsDigestTypes.ts';
 
 export type CivitaiAnalyticsBriefFocus = 'overall' | 'models' | 'posts' | 'monetization';
@@ -84,6 +85,7 @@ export interface CivitaiAdvisorChatTurn {
   modelIdFilter: string | null;
   llmModel: string;
   createdAt: string;
+  charts?: CivitaiAdvisorChartSpec[];
 }
 
 export interface CivitaiAdvisorChatListResponse {
@@ -107,6 +109,8 @@ export interface CivitaiAdvisorArticleDraftRequest {
   turnId?: number | null;
   tone?: CivitaiAdvisorArticleTone;
   angleNote?: string | null;
+  includeChartIds?: string[];
+  allowNewCharts?: boolean;
 }
 
 export interface CivitaiAdvisorArticleDraft {
@@ -116,6 +120,7 @@ export interface CivitaiAdvisorArticleDraft {
   llmModel: string;
   turnsUsed: number;
   createdAt: string;
+  charts: CivitaiAdvisorChartSpec[];
 }
 
 

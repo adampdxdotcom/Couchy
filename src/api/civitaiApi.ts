@@ -271,6 +271,12 @@ export const civitaiApi = {
       body: JSON.stringify({ localImageId }),
     }),
 
+  uploadCivitaiArticleChartPng: (base64Png: string) =>
+    requestJson<CivitaiArticleUploadImageResponse>('/api/civitai/articles/upload-chart-png', {
+      method: 'POST',
+      body: JSON.stringify({ base64Png }),
+    }),
+
   upsertCivitaiArticle: (payload: CivitaiArticleUpsertRequest) =>
     requestJson<CivitaiArticleUpsertResponse>('/api/civitai/articles/upsert', {
       method: 'POST',

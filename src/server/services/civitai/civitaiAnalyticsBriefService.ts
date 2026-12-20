@@ -17,6 +17,7 @@ import type {
   CivitaiAnalyticsBriefLlmInfo,
   CivitaiAnalyticsBriefRecord,
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
+import type { CivitaiAdvisorChartSpec } from '../../../shared/civitaiAdvisorChartTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 import {
   buildCivitaiAnalyticsDigest,
@@ -136,10 +137,11 @@ export async function runFollowupWithTools(params: {
   nowIso: string;
   timeZone?: string | null;
   chatWithToolsFn: typeof postChatCompletionWithTools;
-}): Promise<{ content: string; modelUsed: string }> {
+}): Promise<{ content: string; modelUsed: string; charts: CivitaiAdvisorChartSpec[] }> {
   const deadlineMs = Date.now() + FOLLOWUP_TIMEOUT_MS;
   const remainingTimeout = () => Math.max(5_000, deadlineMs - Date.now());
   const messages: LlmChatMessage[] = [...params.initialMessages];
+  const collectedCharts: CivitaiAdvisorChartSpec[] = [];
 
   let lastModelUsed = params.model;
 
@@ -171,14 +173,14 @@ export async function runFollowupWithTools(params: {
           maxTokens: 900,
           timeoutMs: remainingTimeout(),
         });
-        return { content: plain.content, modelUsed: plain.modelUsed };
+        return { content: plain.content, modelUsed: plain.modelUsed, charts: [] };
       }
       throw err;
     }
 
     lastModelUsed = response.modelUsed || lastModelUsed;
     if (!response.toolCalls || response.toolCalls.length === 0) {
-      return { content: response.content, modelUsed: lastModelUsed };
+      return { content: response.content, modelUsed: lastModelUsed, charts: collectedCharts };
     }
 
     const callsToRun = response.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
@@ -197,11 +199,20 @@ export async function runFollowupWithTools(params: {
         nowIso: params.nowIso,
         timeZone: params.timeZone,
       });
+      // Strip raw chart point arrays from the LLM message while capturing up to 2 charts for the UI
+      let llmPayload = result;
+      if (result._chart && typeof result._chart === 'object') {
+        if (collectedCharts.length < 2) {
+          collectedCharts.push(result._chart as CivitaiAdvisorChartSpec);
+        }
+        const { _chart: _omitted, ...compactSummary } = result;
+        llmPayload = compactSummary;
+      }
       messages.push({
         role: 'tool',
         tool_call_id: tc.id,
         name: tc.name,
-        content: JSON.stringify(result),
+        content: JSON.stringify(llmPayload),
       });
     }
   }
@@ -221,7 +232,11 @@ export async function runFollowupWithTools(params: {
     maxTokens: 900,
     timeoutMs: remainingTimeout(),
   });
-  return { content: finalTurn.content, modelUsed: finalTurn.modelUsed || lastModelUsed };
+  return {
+    content: finalTurn.content,
+    modelUsed: finalTurn.modelUsed || lastModelUsed,
+    charts: collectedCharts,
+  };
 }
 
 /**

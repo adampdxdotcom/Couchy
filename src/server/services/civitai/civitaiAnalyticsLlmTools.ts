@@ -12,6 +12,7 @@ import {
   parseUtcTimestampMs,
   resolveSafeTimeZone,
 } from './civitaiAnalyticsTimeContext.ts';
+import { buildAdvisorChartFromSqlite } from './civitaiAdvisorChartBuilder.ts';
 import { round1 } from './civitaiParseUtils.ts';
 
 const DAY_MS = 86_400_000;
@@ -130,6 +131,55 @@ export const INSIGHTS_LLM_TOOL_DEFINITIONS: LlmToolDefinition[] = [
           },
         },
         required: ['dateFrom'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'render_chart',
+      description:
+        'Render an inline SVG chart backed by real local SQLite data inside your chat reply. Use only when a visual trend or comparison genuinely clarifies the answer or when the user asks for a chart (max 1 per reply).',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['creator_score', 'growth', 'model_trend', 'bar_compare'],
+            description:
+              'creator_score (Creator Score over time), growth (creator followers/downloads/reactions/generations over time), model_trend (single model history), or bar_compare (ranked bar comparison).',
+          },
+          days: {
+            type: 'integer',
+            description: 'Lookback window in days (7, 30, 90, or 365; default 30).',
+          },
+          modelQuery: {
+            type: 'string',
+            description: 'For model_trend: model name, character name, or numeric model ID.',
+          },
+          metric: {
+            type: 'string',
+            enum: ['downloads', 'reactions', 'thumbsUp', 'followers', 'creatorScore', 'generations'],
+            description: 'Metric to plot for growth or model_trend charts.',
+          },
+          compareBy: {
+            type: 'string',
+            enum: [
+              'models_downloads',
+              'models_buzz',
+              'models_reactions',
+              'tags_reactions',
+              'posts_reactions',
+              'domains',
+            ],
+            description: 'Comparison axis for bar_compare charts.',
+          },
+          title: {
+            type: 'string',
+            description: 'Optional short human-friendly chart title.',
+          },
+        },
+        required: ['kind'],
       },
     },
   },
@@ -403,6 +453,19 @@ export function executeInsightsLlmTool(
         return getModelHistoryForLlm(args, ctx);
       case 'get_portfolio_period':
         return getPortfolioPeriodForLlm(args, ctx);
+      case 'render_chart': {
+        const built = buildAdvisorChartFromSqlite(args as any, { nowIso: ctx.nowIso });
+        if (!built.chart) {
+          return { ok: false, error: built.error || 'Could not build chart from local data.' };
+        }
+        return {
+          ok: true,
+          chartId: built.chart.id,
+          title: built.chart.title,
+          subtitle: built.chart.subtitle ?? null,
+          _chart: built.chart,
+        };
+      }
       default:
         return { error: `Unknown tool "${name}".` };
     }

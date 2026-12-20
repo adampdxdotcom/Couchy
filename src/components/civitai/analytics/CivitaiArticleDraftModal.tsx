@@ -1,16 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, FileText, Loader2, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, BarChart3, FileText, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../../../api/client.ts';
+import type { CivitaiAdvisorChartSpec } from '../../../shared/civitaiAdvisorChartTypes.ts';
 import type {
   CivitaiAdvisorArticleDraft,
   CivitaiAdvisorArticleTone,
   CivitaiAdvisorChatTurn,
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
+import {
+  embedUploadedChartsIntoArticleHtml,
+  renderAdvisorChartToPngBase64,
+} from './civitaiAdvisorChartSvg.ts';
 
 interface CivitaiArticleDraftModalProps {
   targetTurn: CivitaiAdvisorChatTurn | null;
   turnsIncludedCount: number;
+  eligibleCharts: CivitaiAdvisorChartSpec[];
   onClose: () => void;
   onDraftReady: (draft: CivitaiAdvisorArticleDraft) => void;
 }
@@ -38,24 +44,31 @@ const TONE_OPTIONS: ReadonlyArray<{
 ];
 
 /**
- * Compact modal launched from an Advisor chat reply to configure tone & an optional
- * personal note before generating a Civitai article draft via the Local LLM.
+ * Compact modal launched from an Advisor chat reply to configure tone, chart inclusion,
+ * and an optional note before drafting a Civitai article and uploading chart PNGs.
  */
 export const CivitaiArticleDraftModal: React.FC<CivitaiArticleDraftModalProps> = ({
   targetTurn,
   turnsIncludedCount,
+  eligibleCharts,
   onClose,
   onDraftReady,
 }) => {
   const [tone, setTone] = useState<CivitaiAdvisorArticleTone>('musing');
   const [angleNote, setAngleNote] = useState('');
+  const [selectedChartIds, setSelectedChartIds] = useState<string[]>([]);
+  const [allowNewCharts, setAllowNewCharts] = useState(true);
   const [isDrafting, setIsDrafting] = useState(false);
+  const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!targetTurn) return;
     setError(null);
     setAngleNote('');
+    setStatusLabel(null);
+    setSelectedChartIds(eligibleCharts.map((c) => c.id));
+    setAllowNewCharts(true);
   }, [targetTurn?.id]);
 
   useEffect(() => {
@@ -69,22 +82,54 @@ export const CivitaiArticleDraftModal: React.FC<CivitaiArticleDraftModalProps> =
 
   if (!targetTurn) return null;
 
+  const toggleChartId = (id: string) => {
+    setSelectedChartIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isDrafting) return;
     setIsDrafting(true);
     setError(null);
+    setStatusLabel('Drafting with Local LLM…');
+
     try {
       const res = await api.draftCivitaiArticleFromChat({
         turnId: targetTurn.id,
         tone,
         angleNote: angleNote.trim() || null,
+        includeChartIds: selectedChartIds,
+        allowNewCharts,
       });
-      onDraftReady(res.draft);
+
+      const draft = res.draft;
+      const chartsToUpload = Array.isArray(draft.charts) ? draft.charts : [];
+      const uploadedCharts: Array<{ chart: CivitaiAdvisorChartSpec; url: string }> = [];
+
+      // Render each chart to a 2x PNG and upload to Civitai CDN; never block draft opening on single upload error
+      for (let i = 0; i < chartsToUpload.length; i++) {
+        const chart = chartsToUpload[i];
+        setStatusLabel(`Uploading chart ${i + 1} of ${chartsToUpload.length} to Civitai…`);
+        try {
+          const pngDataUrl = await renderAdvisorChartToPngBase64(chart);
+          const uploaded = await api.uploadCivitaiArticleChartPng(pngDataUrl);
+          if (uploaded?.url) {
+            uploadedCharts.push({ chart, url: uploaded.url });
+          }
+        } catch {
+          // Non-fatal: keep drafting even if Civitai CDN upload fails or key is missing
+        }
+      }
+
+      const finalHtml = embedUploadedChartsIntoArticleHtml(draft.contentHtml, uploadedCharts);
+      onDraftReady({ ...draft, contentHtml: finalHtml });
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to draft article from Advisor chat.'));
     } finally {
       setIsDrafting(false);
+      setStatusLabel(null);
     }
   };
 
@@ -163,6 +208,50 @@ export const CivitaiArticleDraftModal: React.FC<CivitaiArticleDraftModalProps> =
             </div>
           </div>
 
+          {/* Chart Inclusion Controls */}
+          <div className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+              <BarChart3 className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Charts</span>
+            </div>
+
+            {eligibleCharts.length > 0 && (
+              <div className="space-y-1.5">
+                {eligibleCharts.map((c) => (
+                  <label
+                    key={c.id}
+                    className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={isDrafting}
+                      checked={selectedChartIds.includes(c.id)}
+                      onChange={() => toggleChartId(c.id)}
+                      className="rounded border-zinc-700 bg-zinc-900 text-indigo-500 focus:ring-indigo-500/40"
+                    />
+                    <span className="truncate">
+                      {c.title}
+                      {c.subtitle && (
+                        <span className="ml-1 text-[10px] text-zinc-500">({c.subtitle})</span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={isDrafting}
+                checked={allowNewCharts}
+                onChange={(e) => setAllowNewCharts(e.target.checked)}
+                className="rounded border-zinc-700 bg-zinc-900 text-indigo-500 focus:ring-indigo-500/40"
+              />
+              <span>Allow Advisor to generate new charts if helpful</span>
+            </label>
+          </div>
+
           {/* Optional Creator Note */}
           <div className="space-y-1.5">
             <label htmlFor="advisor-article-angle" className="block text-xs font-medium text-zinc-200">
@@ -206,7 +295,7 @@ export const CivitaiArticleDraftModal: React.FC<CivitaiArticleDraftModalProps> =
             {isDrafting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Drafting with Local LLM…</span>
+                <span>{statusLabel || 'Drafting with Local LLM…'}</span>
               </>
             ) : (
               <>

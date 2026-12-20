@@ -226,6 +226,66 @@ export async function uploadLocalGalleryImageToCivitai(
   };
 }
 
+const MAX_CHART_PNG_BYTES = 4 * 1024 * 1024;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * Validates and uploads a rendered Advisor chart PNG (base64 or PNG data URL) to Civitai's CDN
+ * so it can be embedded directly inside a Civitai article body.
+ */
+export async function uploadChartPngToCivitai(
+  rawBase64Png: string,
+  deps?: CivitaiArticlesServiceDeps
+): Promise<CivitaiArticleUploadImageResponse> {
+  const trimmed = String(rawBase64Png || '').trim();
+  if (!trimmed) {
+    throw new CivitaiArticleValidationError('Chart PNG image payload is required.');
+  }
+  const stripped = trimmed.replace(/^data:image\/png;base64,/i, '').replace(/\s+/g, '');
+  if (!stripped || !/^[A-Za-z0-9+/]+=*$/.test(stripped)) {
+    throw new CivitaiArticleValidationError('Chart image must be valid base64-encoded PNG data.');
+  }
+
+  const bytes = Buffer.from(stripped, 'base64');
+  if (bytes.length < 24 || bytes.length > MAX_CHART_PNG_BYTES) {
+    throw new CivitaiArticleValidationError('Chart PNG must be between 24 bytes and 4 MB.');
+  }
+  for (let i = 0; i < PNG_MAGIC.length; i++) {
+    if (bytes[i] !== PNG_MAGIC[i]) {
+      throw new CivitaiArticleValidationError('Chart upload must be a valid PNG image.');
+    }
+  }
+
+  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    throw new CivitaiArticleValidationError('CIVITAI_API_KEY is not configured.');
+  }
+
+  // Extract PNG dimensions from the IHDR chunk (bytes 16..23) as a safe fallback
+  const ihdrWidth = bytes.readUInt32BE(16) || 1200;
+  const ihdrHeight = bytes.readUInt32BE(20) || 640;
+
+  const mcpClient = new CivitaiMcpClient(apiKey, {
+    fetchFn: deps?.fetchFn,
+    ...deps?.mcpDeps,
+  });
+  await mcpClient.initialize();
+  await mcpClient.verifyAccountReady();
+
+  const uploaded = await mcpClient.uploadImage({
+    base64Data: stripped,
+    contentType: 'image/png',
+  });
+
+  return {
+    ok: true,
+    uuid: uploaded.uuid,
+    url: buildCivitaiCdnImageUrl(uploaded.uuid) || uploaded.uuid,
+    width: uploaded.width || ihdrWidth,
+    height: uploaded.height || ihdrHeight,
+  };
+}
+
 /**
  * Lists all Draft and Published Civitai articles authored by the authenticated user.
  */

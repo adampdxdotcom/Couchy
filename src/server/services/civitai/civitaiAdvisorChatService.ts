@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { db } from '../../db.ts';
 import { postChatCompletionWithTools } from '../llm/llmClientService.ts';
+import type { CivitaiAdvisorChartSpec } from '../../../shared/civitaiAdvisorChartTypes.ts';
 import type {
   CivitaiAdvisorChatListResponse,
   CivitaiAdvisorChatTurn,
@@ -27,6 +28,16 @@ const CONTEXT_HISTORY_TURNS = 6;
 // Tracks an in-flight live chat turn so page reloads/tab switches keep showing progress
 let activeLiveChatRun: { token: string; question: string } | null = null;
 
+function parseChartsJson(raw: unknown): CivitaiAdvisorChartSpec[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CivitaiAdvisorChartSpec[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function mapChatRow(row: any): CivitaiAdvisorChatTurn {
   return {
     id: Number(row.id),
@@ -36,6 +47,7 @@ function mapChatRow(row: any): CivitaiAdvisorChatTurn {
     modelIdFilter: row.model_id_filter ?? null,
     llmModel: String(row.llm_model || 'local-model'),
     createdAt: String(row.created_at || ''),
+    charts: parseChartsJson(row.charts_json),
   };
 }
 
@@ -52,7 +64,7 @@ export async function listCivitaiAdvisorChatMessages(options?: {
   // Fetch newest N rows then return chronologically (oldest -> newest) for chat rendering
   const rows = db
     .prepare(
-      `SELECT id, question, answer, window_days, model_id_filter, llm_model, created_at
+      `SELECT id, question, answer, window_days, model_id_filter, llm_model, created_at, charts_json
        FROM civitai_advisor_chat_messages
        ORDER BY id DESC
        LIMIT ?`
@@ -139,7 +151,7 @@ export async function askCivitaiAdvisorLiveChat(params: {
 
   const runToken = crypto.randomUUID();
   activeLiveChatRun = { token: runToken, question };
-  let completion: { content: string; modelUsed: string };
+  let completion: { content: string; modelUsed: string; charts?: CivitaiAdvisorChartSpec[] };
   try {
     if (usePlainLegacyFn && params.deps?.chatCompletionFn) {
       completion = await params.deps.chatCompletionFn({
@@ -173,17 +185,18 @@ export async function askCivitaiAdvisorLiveChat(params: {
   }
 
   const llmModel = completion.modelUsed || model;
+  const chartsJson = JSON.stringify(completion.charts ?? []);
   const info = db
     .prepare(
       `INSERT INTO civitai_advisor_chat_messages
-         (question, answer, window_days, model_id_filter, llm_model, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+         (question, answer, window_days, model_id_filter, llm_model, created_at, charts_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(question, answer, windowDays, modelIdFilter, llmModel, nowIso);
+    .run(question, answer, windowDays, modelIdFilter, llmModel, nowIso, chartsJson);
 
   const savedRow = db
     .prepare(
-      `SELECT id, question, answer, window_days, model_id_filter, llm_model, created_at
+      `SELECT id, question, answer, window_days, model_id_filter, llm_model, created_at, charts_json
        FROM civitai_advisor_chat_messages
        WHERE id = ?`
     )

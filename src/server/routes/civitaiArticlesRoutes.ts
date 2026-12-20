@@ -3,6 +3,7 @@ import {
   CivitaiArticleValidationError,
   getCivitaiArticleDetail,
   listMyCivitaiArticles,
+  uploadChartPngToCivitai,
   uploadLocalGalleryImageToCivitai,
   upsertCivitaiArticle,
 } from '../services/civitai/civitaiArticlesService.ts';
@@ -44,6 +45,22 @@ civitaiArticlesRouter.post('/upload-image', async (req, res) => {
   } catch (err) {
     res.status(statusForError(err)).json({
       error: getErrorMessage(err, 'Failed to upload gallery image to Civitai'),
+    });
+  }
+});
+
+/**
+ * POST /api/civitai/articles/upload-chart-png
+ * Uploads a rendered Advisor chart PNG to Civitai's CDN for inline insertion into an article.
+ */
+civitaiArticlesRouter.post('/upload-chart-png', async (req, res) => {
+  try {
+    const base64Png = typeof req.body?.base64Png === 'string' ? req.body.base64Png : '';
+    const result = await uploadChartPngToCivitai(base64Png);
+    res.json(result);
+  } catch (err) {
+    res.status(statusForError(err)).json({
+      error: getErrorMessage(err, 'Failed to upload chart PNG to Civitai'),
     });
   }
 });

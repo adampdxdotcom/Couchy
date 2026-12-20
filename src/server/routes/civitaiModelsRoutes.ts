@@ -325,6 +325,10 @@ civitaiModelsRouter.post('/analytics/chat/article-draft', async (req, res) => {
       turnId: body.turnId !== undefined && body.turnId !== null ? Number(body.turnId) : null,
       tone: normalizeArticleTone(body.tone),
       angleNote: typeof body.angleNote === 'string' ? body.angleNote : null,
+      includeChartIds: Array.isArray(body.includeChartIds)
+        ? body.includeChartIds.map((id: unknown) => String(id))
+        : undefined,
+      allowNewCharts: body.allowNewCharts !== false,
     });
     res.status(201).json({ draft });
   } catch (err) {

@@ -13,7 +13,9 @@ import type {
   CivitaiAdvisorArticleDraft,
   CivitaiAdvisorChatTurn,
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
+import type { CivitaiAdvisorChartSpec } from '../../../shared/civitaiAdvisorChartTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+import { CivitaiAdvisorInlineChart } from './CivitaiAdvisorInlineChart.tsx';
 import { CivitaiArticleDraftModal } from './CivitaiArticleDraftModal.tsx';
 import { CivitaiChatReplyText } from './CivitaiChatReplyText.tsx';
 import {
@@ -218,8 +220,12 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{turn.windowDays}d</span>
                   </div>
-                  <div className="max-w-[92%] rounded-xl rounded-tl-xs border border-zinc-800 bg-zinc-950/75 px-3 py-2 text-xs text-zinc-300 leading-relaxed">
+                  <div className="max-w-[92%] w-full rounded-xl rounded-tl-xs border border-zinc-800 bg-zinc-950/75 px-3 py-2 text-xs text-zinc-300 leading-relaxed">
                     <CivitaiChatReplyText text={turn.answer} />
+                    {Array.isArray(turn.charts) &&
+                      turn.charts.map((chart) => (
+                        <CivitaiAdvisorInlineChart key={chart.id} chart={chart} />
+                      ))}
                   </div>
                   {onOpenArticleDraft && !llmOffline && (
                     <button
@@ -305,6 +311,19 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
             ? Math.min(16, turns.filter((t) => t.id <= draftTargetTurn.id).length)
             : 0
         }
+        eligibleCharts={(() => {
+          if (!draftTargetTurn) return [];
+          const out: CivitaiAdvisorChartSpec[] = [];
+          const seen = new Set<string>();
+          for (const t of turns.filter((x) => x.id <= draftTargetTurn.id).slice(-16)) {
+            for (const c of t.charts || []) {
+              if (!c?.id || seen.has(c.id)) continue;
+              seen.add(c.id);
+              out.push(c);
+            }
+          }
+          return out;
+        })()}
         onClose={() => setDraftTargetTurn(null)}
         onDraftReady={(articleDraft) => {
           setDraftTargetTurn(null);

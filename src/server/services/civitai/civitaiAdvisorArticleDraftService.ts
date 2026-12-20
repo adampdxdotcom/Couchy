@@ -1,9 +1,14 @@
 import { db } from '../../db.ts';
 import { postChatCompletion, type LlmChatMessage } from '../llm/llmClientService.ts';
 import type {
+  CivitaiAdvisorChartRequest,
+  CivitaiAdvisorChartSpec,
+} from '../../../shared/civitaiAdvisorChartTypes.ts';
+import type {
   CivitaiAdvisorArticleDraft,
   CivitaiAdvisorArticleTone,
 } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
+import { buildAdvisorChartFromSqlite } from './civitaiAdvisorChartBuilder.ts';
 import {
   CivitaiAnalyticsBriefError,
   resolveDefaultLlmInfo,
@@ -14,6 +19,7 @@ import {
 export const ARTICLE_DRAFT_TIMEOUT_MS = 240_000;
 const MAX_CONTEXT_TURNS = 16;
 const MAX_CONTEXT_CHARS = 14_000;
+const MAX_NEW_CHARTS_PER_DRAFT = 2;
 
 interface ChatTurnRecord {
   id: number;
@@ -22,6 +28,7 @@ interface ChatTurnRecord {
   window_days?: number;
   model_id_filter?: string | null;
   created_at?: string;
+  charts_json?: string | null;
 }
 
 export function normalizeArticleTone(raw: unknown): CivitaiAdvisorArticleTone {
@@ -29,6 +36,16 @@ export function normalizeArticleTone(raw: unknown): CivitaiAdvisorArticleTone {
   if (s === 'breakdown') return 'breakdown';
   if (s === 'recap') return 'recap';
   return 'musing';
+}
+
+function parseRowCharts(raw: string | null | undefined): CivitaiAdvisorChartSpec[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CivitaiAdvisorChartSpec[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -92,7 +109,7 @@ export function markdownToArticleHtml(markdown: string): string {
     if (headingMatch) {
       flushParagraph();
       flushList();
-      const level = headingMatch[1].length === 1 ? 'h2' : headingMatch[1].length === 2 ? 'h2' : 'h3';
+      const level = headingMatch[1].length <= 2 ? 'h2' : 'h3';
       blocks.push(`<${level}>${formatInlineMarkdown(headingMatch[2].trim())}</${level}>`);
       continue;
     }
@@ -147,14 +164,12 @@ export function selectBudgetedChatTurns(
   const picked: ChatTurnRecord[] = [];
   let usedChars = 0;
 
-  // Walk newest -> oldest so the clicked reply and most recent context are always preserved
   for (let i = windowSlice.length - 1; i >= 0; i--) {
     const turn = windowSlice[i];
     const turnLen = turn.question.length + turn.answer.length + 40;
     if (picked.length > 0 && usedChars + turnLen > maxChars) break;
 
     if (picked.length === 0 && turnLen > maxChars) {
-      // Always keep at least the focal turn, trimming only if unusually huge
       const maxAns = Math.max(800, maxChars - Math.min(turn.question.length, 600) - 40);
       picked.push({
         ...turn,
@@ -186,9 +201,11 @@ export function buildAdvisorArticlePromptMessages(params: {
   turns: ChatTurnRecord[];
   tone: CivitaiAdvisorArticleTone;
   angleNote?: string | null;
+  availableCharts?: CivitaiAdvisorChartSpec[];
+  allowNewCharts?: boolean;
   nowIso: string;
 }): LlmChatMessage[] {
-  const { turns, tone, angleNote, nowIso } = params;
+  const { turns, tone, angleNote, availableCharts = [], allowNewCharts = true, nowIso } = params;
   const dateLabel = nowIso.slice(0, 10);
 
   const transcript = turns
@@ -197,6 +214,18 @@ export function buildAdvisorArticlePromptMessages(params: {
       return `Turn ${idx + 1}${marker}\nCreator: ${t.question.trim()}\nAdvisor: ${t.answer.trim()}`;
     })
     .join('\n\n---\n\n');
+
+  const chartRules: string[] = [];
+  if (availableCharts.length > 0) {
+    chartRules.push(
+      '- Existing charts from this chat are listed below. Place `[CHART:<id>]` on its own line in `bodyMarkdown` where an existing chart fits naturally.'
+    );
+  }
+  if (allowNewCharts) {
+    chartRules.push(
+      '- You may optionally request up to 2 NEW SQLite-backed charts in `"newCharts"` (only if a visual genuinely enhances the article), using: `{"kind":"creator_score"|"growth"|"model_trend"|"bar_compare","days":30,"modelQuery":"...","metric":"downloads"|"reactions"|"thumbsUp"|"followers"|"creatorScore"|"generations","compareBy":"models_downloads"|"models_buzz"|"models_reactions"|"tags_reactions"|"posts_reactions"|"domains","title":"..."}`.'
+    );
+  }
 
   const systemPrompt = [
     'You are helping an AI image & LoRA creator draft a Civitai article based on their recent analytics chat.',
@@ -207,15 +236,31 @@ export function buildAdvisorArticlePromptMessages(params: {
     '- Avoid generic AI clichés ("dive into", "tapestry", "delve", "game-changer", "in today\'s landscape", "let\'s unpack").',
     '- Keep it readable and punchy (roughly 350–700 words) with 2–4 short `##` section headings and bullet points where helpful.',
     '- Do NOT include the main article title as a heading inside `bodyMarkdown`.',
+    ...chartRules,
     '- Return ONLY valid JSON with this exact shape:',
-    '  {"title":"...","tags":["tag1","tag2"],"bodyMarkdown":"..."}',
+    allowNewCharts
+      ? '  {"title":"...","tags":["tag1","tag2"],"bodyMarkdown":"...","newCharts":[]}'
+      : '  {"title":"...","tags":["tag1","tag2"],"bodyMarkdown":"..."}',
     '- Include 3 to 6 concise, lowercase Civitai tags relevant to the topic.',
   ].join('\n');
+
+  const chartContextLines =
+    availableCharts.length > 0
+      ? [
+          '',
+          'Eligible charts already generated in this chat (reference by [CHART:<id>] if relevant):',
+          ...availableCharts.map(
+            (c) => `- id="${c.id}" | title="${c.title}"${c.subtitle ? ` (${c.subtitle})` : ''}`
+          ),
+        ]
+      : [];
 
   const userLines = [
     `Date: ${dateLabel}`,
     `Requested style: ${tone}`,
     angleNote?.trim() ? `Creator's personal note / angle to weave in: ${angleNote.trim()}` : null,
+    ...chartContextLines,
+    '',
     'Use the full conversation context below, centering the article primarily around the [FOCAL TURN] while weaving in earlier context where relevant:',
     '',
     transcript,
@@ -229,14 +274,14 @@ export function buildAdvisorArticlePromptMessages(params: {
 
 /**
  * Parses LLM JSON output (with resilient fallback to plain Markdown) into
- * clean article title, normalized tags, and sanitized TipTap HTML.
+ * clean article title, normalized tags, sanitized TipTap HTML, and optional new chart requests.
  */
 export function parseAdvisorArticleOutput(rawContent: string): {
   title: string;
   tags: string[];
   contentHtml: string;
+  newChartRequests: Partial<CivitaiAdvisorChartRequest>[];
 } {
-  // Strip reasoning traces like <think>...</think> if emitted by reasoning models
   const cleaned = String(rawContent || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
@@ -278,14 +323,19 @@ export function parseAdvisorArticleOutput(rawContent: string): {
           )
         ).slice(0, 8)
       : [];
+    const newChartRequests = Array.isArray(parsed.newCharts)
+      ? parsed.newCharts
+          .filter((c: unknown): c is Partial<CivitaiAdvisorChartRequest> => Boolean(c && typeof c === 'object'))
+          .slice(0, MAX_NEW_CHARTS_PER_DRAFT)
+      : [];
     return {
       title,
       tags,
       contentHtml: markdownToArticleHtml(parsed.bodyMarkdown),
+      newChartRequests,
     };
   }
 
-  // Fallback: treat plain Markdown response directly as article body
   const lines = cleaned.split('\n');
   let title = 'Creator Notes & Musings';
   let bodyStart = 0;
@@ -304,21 +354,26 @@ export function parseAdvisorArticleOutput(rawContent: string): {
     title,
     tags: [],
     contentHtml: markdownToArticleHtml(bodyMd),
+    newChartRequests: [],
   };
 }
 
 /**
  * Generates a Civitai article draft from Advisor chat history up to `turnId` (inclusive),
- * using a budgeted multi-turn context window and a 4-minute local LLM timeout.
+ * reusing selected chat charts and optionally generating new SQLite-backed charts.
  */
 export async function generateArticleDraftFromAdvisorChat(params: {
   turnId?: number | null;
   tone?: CivitaiAdvisorArticleTone;
   angleNote?: string | null;
+  includeChartIds?: string[];
+  allowNewCharts?: boolean;
   deps?: BriefServiceDeps;
 }): Promise<CivitaiAdvisorArticleDraft> {
   const tone = normalizeArticleTone(params.tone);
-  const angleNote = typeof params.angleNote === 'string' ? params.angleNote.trim().slice(0, 400) : null;
+  const angleNote =
+    typeof params.angleNote === 'string' ? params.angleNote.trim().slice(0, 400) : null;
+  const allowNewCharts = params.allowNewCharts !== false;
   const nowIso = params.deps?.nowIso ?? new Date().toISOString();
 
   const hasTargetTurn =
@@ -326,7 +381,7 @@ export async function generateArticleDraftFromAdvisorChat(params: {
   const rawRows = hasTargetTurn
     ? (db
         .prepare(
-          `SELECT id, question, answer, window_days, model_id_filter, created_at
+          `SELECT id, question, answer, window_days, model_id_filter, created_at, charts_json
            FROM civitai_advisor_chat_messages
            WHERE id <= ?
            ORDER BY id DESC
@@ -335,7 +390,7 @@ export async function generateArticleDraftFromAdvisorChat(params: {
         .all(Number(params.turnId), MAX_CONTEXT_TURNS) as ChatTurnRecord[])
     : (db
         .prepare(
-          `SELECT id, question, answer, window_days, model_id_filter, created_at
+          `SELECT id, question, answer, window_days, model_id_filter, created_at, charts_json
            FROM civitai_advisor_chat_messages
            ORDER BY id DESC
            LIMIT ?`
@@ -351,6 +406,21 @@ export async function generateArticleDraftFromAdvisorChat(params: {
     );
   }
 
+  // Gather eligible charts from included chat turns (respecting explicit includeChartIds filter)
+  const chatCharts: CivitaiAdvisorChartSpec[] = [];
+  const seenChartIds = new Set<string>();
+  const includeFilter = Array.isArray(params.includeChartIds)
+    ? new Set(params.includeChartIds.map((id) => String(id)))
+    : null;
+  for (const t of turns) {
+    for (const c of parseRowCharts(t.charts_json)) {
+      if (!c?.id || seenChartIds.has(c.id)) continue;
+      if (includeFilter && !includeFilter.has(c.id)) continue;
+      seenChartIds.add(c.id);
+      chatCharts.push(c);
+    }
+  }
+
   const llmInfo = await (params.deps?.statusFn ?? resolveDefaultLlmInfo)();
   if (!llmInfo.online) {
     throw new CivitaiAnalyticsBriefError(
@@ -359,7 +429,14 @@ export async function generateArticleDraftFromAdvisorChat(params: {
     );
   }
   const model = llmInfo.selectedModel || 'local-model';
-  const messages = buildAdvisorArticlePromptMessages({ turns, tone, angleNote, nowIso });
+  const messages = buildAdvisorArticlePromptMessages({
+    turns,
+    tone,
+    angleNote,
+    availableCharts: chatCharts,
+    allowNewCharts,
+    nowIso,
+  });
 
   const chatFn = params.deps?.chatCompletionFn ?? postChatCompletion;
   const completion = await chatFn({
@@ -376,6 +453,18 @@ export async function generateArticleDraftFromAdvisorChat(params: {
   }
 
   const parsed = parseAdvisorArticleOutput(completion.content);
+
+  // Build any newly requested SQLite-backed charts and merge with selected chat charts
+  const finalCharts: CivitaiAdvisorChartSpec[] = [...chatCharts];
+  if (allowNewCharts && parsed.newChartRequests.length > 0) {
+    for (const req of parsed.newChartRequests.slice(0, MAX_NEW_CHARTS_PER_DRAFT)) {
+      const built = buildAdvisorChartFromSqlite(req, { nowIso });
+      if (built.chart) {
+        finalCharts.push(built.chart);
+      }
+    }
+  }
+
   return {
     title: parsed.title,
     tags: parsed.tags,
@@ -383,5 +472,6 @@ export async function generateArticleDraftFromAdvisorChat(params: {
     llmModel: completion.modelUsed || model,
     turnsUsed: turns.length,
     createdAt: nowIso,
+    charts: finalCharts,
   };
 }
