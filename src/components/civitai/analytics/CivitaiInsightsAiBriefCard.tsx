@@ -1,21 +1,18 @@
 import React, { useEffect } from 'react';
 import {
   AlertTriangle,
-  Bot,
+  FileBarChart2,
   History,
   Loader2,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { CivitaiBriefFollowupChat } from './CivitaiBriefFollowupChat.tsx';
 import {
-  askCivitaiBriefFollowup,
   deleteCivitaiBrief,
   generateCivitaiBrief,
   loadCivitaiBriefs,
   setBriefFocus,
   setCustomQuestionDraft,
-  setFollowupDraft,
   setSelectedBriefId,
   useCivitaiBriefStore,
 } from './civitaiBriefRunStore.ts';
@@ -47,9 +44,9 @@ function fmtTimestamp(iso: string): string {
 }
 
 /**
- * On-demand Local LLM Performance Brief card for the Civitai Advisor tab.
- * Feeds the deterministic SQLite digest into the configured Local LLM, saves briefs
- * for historical comparison, and supports scoped follow-up Q&A grounded in each brief's data.
+ * On-demand Local LLM Performance Overview card for the Civitai Advisor tab.
+ * Generates structured snapshot reports (findings, recommendations, caveats) saved
+ * in SQLite for historical comparison, independent of Live Data Chat.
  */
 export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProps> = ({
   windowDays,
@@ -62,11 +59,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
     selectedId,
     focus,
     customQuestion,
-    followupDraftByBriefId,
     isGenerating,
     pendingGenerateQuestion,
-    isAskingFollowup,
-    pendingFollowup,
     serverInFlightActive,
     error,
   } = useCivitaiBriefStore();
@@ -75,7 +69,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
     void loadCivitaiBriefs();
   }, []);
 
-  // If the page was refreshed mid-LLM call, poll gently until the server finishes saving the reply
+  // If the page was refreshed mid-LLM call, poll gently until the server finishes saving the brief
   useEffect(() => {
     if (!serverInFlightActive) return;
     const timer = setInterval(() => {
@@ -85,16 +79,9 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
   }, [serverInFlightActive]);
 
   const activeBrief = briefs.find((b) => b.id === selectedId) ?? briefs[0] ?? null;
-  const followupInput = activeBrief ? (followupDraftByBriefId[activeBrief.id] ?? '') : '';
 
   const handleGenerate = () => {
     void generateCivitaiBrief({ windowDays, modelIdFilter });
-  };
-
-  const handleFollowup = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeBrief) return;
-    void askCivitaiBriefFollowup(activeBrief.id, followupInput);
   };
 
   const handleDelete = (id: number) => {
@@ -107,14 +94,14 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
       <div className="px-4 py-3 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shrink-0">
-            <Bot className="w-4 h-4 text-indigo-400" />
+            <FileBarChart2 className="w-4 h-4 text-indigo-400" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-xs font-semibold text-zinc-100">Local LLM Performance Brief</h3>
+              <h3 className="text-xs font-semibold text-zinc-100">Performance Overview</h3>
               {llm && (
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border truncate max-w-[180px] ${
                     llm.online
                       ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                       : 'border-zinc-700 bg-zinc-950 text-zinc-400'
@@ -125,7 +112,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
               )}
             </div>
             <p className="text-[11px] text-zinc-400 truncate">
-              Grounded analysis for {windowDays}d
+              Saved overview snapshots · {windowDays}d
               {modelNameFilter ? ` · ${modelNameFilter}` : ' · All Models'}
             </p>
           </div>
@@ -160,12 +147,12 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{isGenerating ? 'Analyzing...' : 'Analyze with Local LLM'}</span>
+            <span>{isGenerating ? 'Analyzing...' : 'Run Overview'}</span>
           </button>
         </div>
       </div>
 
-      {/* Optional Custom Question Bar */}
+      {/* Optional Custom Focus Question & Saved History Picker */}
       <div className="px-4 py-2 bg-zinc-950/40 border-b border-zinc-800/70 flex flex-wrap items-center gap-2">
         <input
           type="text"
@@ -177,8 +164,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             }
           }}
           maxLength={400}
-          placeholder="Optional focus question for this run (e.g., Which tags drove the highest reaction lift?)"
-          className="flex-1 min-w-[220px] bg-transparent text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none"
+          placeholder="Optional focus angle for this overview (e.g., Which tags drove reaction lift?)"
+          className="flex-1 min-w-[200px] bg-transparent text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none"
         />
 
         {briefs.length > 0 && (
@@ -187,8 +174,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             <select
               value={activeBrief?.id ?? ''}
               onChange={(e) => setSelectedBriefId(Number(e.target.value))}
-              aria-label="Saved performance briefs"
-              className="rounded-md bg-zinc-900 border border-zinc-800 px-2 py-1 text-[11px] text-zinc-300 focus:outline-none focus:border-indigo-500 max-w-[240px]"
+              aria-label="Saved performance overviews"
+              className="rounded-md bg-zinc-900 border border-zinc-800 px-2 py-1 text-[11px] text-zinc-300 focus:outline-none focus:border-indigo-500 max-w-[230px]"
             >
               {briefs.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -201,8 +188,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
               <button
                 type="button"
                 onClick={() => handleDelete(activeBrief.id)}
-                title="Delete saved brief"
-                aria-label="Delete saved brief"
+                title="Delete saved overview"
+                aria-label="Delete saved overview"
                 className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -217,8 +204,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
           <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-400" />
           <span className="truncate">
             {pendingGenerateQuestion
-              ? `Analyzing with Local LLM: “${pendingGenerateQuestion}”`
-              : 'Analyzing telemetry digest with Local LLM…'}
+              ? `Generating overview for “${pendingGenerateQuestion}”…`
+              : 'Generating saved performance overview with Local LLM…'}
           </span>
         </div>
       )}
@@ -230,12 +217,12 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
         </div>
       )}
 
-      {/* Brief Content */}
+      {/* Overview Content */}
       {!activeBrief ? (
-        <div className="px-4 py-5 text-xs text-zinc-400">
+        <div className="px-4 py-6 text-xs text-zinc-400 leading-relaxed">
           {llm?.online === false
-            ? 'Start LM Studio or Ollama in Settings to run grounded performance briefs on your local telemetry.'
-            : 'Click "Analyze with Local LLM" to generate a saved performance brief grounded in your local Civitai telemetry.'}
+            ? 'Start LM Studio or Ollama in Settings to generate saved performance overviews.'
+            : 'Click "Run Overview" whenever you want a structured executive report saved to history for comparing progress over time.'}
         </div>
       ) : (
         <div className="p-4 space-y-4">
@@ -243,8 +230,8 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h4 className="text-sm font-semibold text-zinc-100">{activeBrief.brief.headline}</h4>
               <span className="text-[11px] text-zinc-500 tabular-nums">
-                {fmtTimestamp(activeBrief.createdAt)} · {activeBrief.windowDays}d · {activeBrief.llmModel} ·{' '}
-                {(activeBrief.durationMs / 1000).toFixed(1)}s
+                {fmtTimestamp(activeBrief.createdAt)} · {activeBrief.windowDays}d ·{' '}
+                {activeBrief.llmModel} · {(activeBrief.durationMs / 1000).toFixed(1)}s
               </span>
             </div>
             {activeBrief.customQuestion && (
@@ -252,7 +239,9 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
                 Prompted focus: &ldquo;{activeBrief.customQuestion}&rdquo;
               </p>
             )}
-            <p className="mt-1.5 text-xs text-zinc-300 leading-relaxed">{activeBrief.brief.summary}</p>
+            <p className="mt-1.5 text-xs text-zinc-300 leading-relaxed">
+              {activeBrief.brief.summary}
+            </p>
           </div>
 
           {activeBrief.brief.rawFallbackText ? (
@@ -260,7 +249,7 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
               {activeBrief.brief.rawFallbackText}
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3">
               {/* Key Findings */}
               {activeBrief.brief.findings.length > 0 && (
                 <div className="space-y-2">
@@ -280,9 +269,13 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
                         className={`rounded-lg border border-zinc-800/90 border-l-2 ${accent} bg-zinc-950/50 p-2.5`}
                       >
                         <div className="text-xs font-medium text-zinc-100">{f.title}</div>
-                        <p className="mt-0.5 text-[11px] text-zinc-300 leading-relaxed">{f.detail}</p>
+                        <p className="mt-0.5 text-[11px] text-zinc-300 leading-relaxed">
+                          {f.detail}
+                        </p>
                         {f.evidence && (
-                          <div className="mt-1 text-[10px] font-mono text-zinc-400">{f.evidence}</div>
+                          <div className="mt-1 text-[10px] font-mono text-zinc-400">
+                            {f.evidence}
+                          </div>
                         )}
                       </div>
                     );
@@ -316,7 +309,9 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
                             {r.impact}
                           </span>
                         </div>
-                        <p className="mt-1 text-[11px] text-zinc-300 leading-relaxed">{r.rationale}</p>
+                        <p className="mt-1 text-[11px] text-zinc-300 leading-relaxed">
+                          {r.rationale}
+                        </p>
                       </div>
                     );
                   })}
@@ -333,20 +328,6 @@ export const CivitaiInsightsAiBriefCard: React.FC<CivitaiInsightsAiBriefCardProp
               ))}
             </div>
           )}
-
-          {/* Scrollable Back-and-Forth Follow-Up Chat */}
-          <CivitaiBriefFollowupChat
-            briefId={activeBrief.id}
-            followups={activeBrief.followups}
-            pendingQuestion={
-              pendingFollowup?.briefId === activeBrief.id ? pendingFollowup.question : null
-            }
-            inputValue={followupInput}
-            isAsking={isAskingFollowup}
-            llmOffline={llm?.online === false}
-            onChangeInput={(val) => setFollowupDraft(activeBrief.id, val)}
-            onSubmit={handleFollowup}
-          />
         </div>
       )}
     </div>

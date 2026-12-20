@@ -38,6 +38,11 @@ import {
   generateCivitaiAnalyticsBrief,
   listCivitaiAnalyticsBriefs,
 } from '../services/civitai/civitaiAnalyticsBriefService.ts';
+import {
+  askCivitaiAdvisorLiveChat,
+  clearCivitaiAdvisorChatMessages,
+  listCivitaiAdvisorChatMessages,
+} from '../services/civitai/civitaiAdvisorChatService.ts';
 import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
 import {
   CivitaiModelEditValidationError,
@@ -229,6 +234,54 @@ civitaiModelsRouter.delete('/analytics/briefs/:briefId', (req, res) => {
   } catch (err) {
     const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
     res.status(status).json({ error: getErrorMessage(err, 'Failed to delete saved brief') });
+  }
+});
+
+/**
+ * GET /api/civitai/models/analytics/chat?limit=60
+ * Lists standalone live-data Advisor chat history alongside live Local LLM readiness.
+ */
+civitaiModelsRouter.get('/analytics/chat', async (req, res) => {
+  try {
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 60;
+    res.json(await listCivitaiAdvisorChatMessages({ limit }));
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to load Advisor chat history') });
+  }
+});
+
+/**
+ * POST /api/civitai/models/analytics/chat
+ * Answers a question directly against live local SQLite telemetry + read-only lookup tools.
+ */
+civitaiModelsRouter.post('/analytics/chat', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const turn = await askCivitaiAdvisorLiveChat({
+      question: typeof body.question === 'string' ? body.question : '',
+      windowDays: body.days !== undefined ? Number(body.days) : 30,
+      modelIdFilter: typeof body.modelId === 'string' ? body.modelId : null,
+      timeZone: typeof body.timeZone === 'string' ? body.timeZone : null,
+    });
+    res.status(201).json({ turn });
+  } catch (err) {
+    const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
+    const message = getErrorMessage(err, 'Failed to answer live Advisor chat question');
+    logger.warn('CivitaiAdvisorChat', 'POST /analytics/chat failed', message);
+    res.status(status).json({ error: message });
+  }
+});
+
+/**
+ * DELETE /api/civitai/models/analytics/chat
+ * Clears standalone Advisor live-data chat history for a fresh conversation.
+ */
+civitaiModelsRouter.delete('/analytics/chat', (_req, res) => {
+  try {
+    const cleared = clearCivitaiAdvisorChatMessages();
+    res.json({ cleared });
+  } catch (err) {
+    res.status(500).json({ error: getErrorMessage(err, 'Failed to clear Advisor chat history') });
   }
 });
 

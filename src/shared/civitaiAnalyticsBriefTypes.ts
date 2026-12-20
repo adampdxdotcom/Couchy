@@ -75,3 +75,29 @@ export interface CivitaiAnalyticsBriefGenerateRequest {
   customQuestion?: string | null;
   timeZone?: string | null;
 }
+
+export interface CivitaiAdvisorChatTurn {
+  id: number;
+  question: string;
+  answer: string;
+  windowDays: CivitaiDigestWindowDays;
+  modelIdFilter: string | null;
+  llmModel: string;
+  createdAt: string;
+}
+
+export interface CivitaiAdvisorChatListResponse {
+  llm: CivitaiAnalyticsBriefLlmInfo;
+  items: CivitaiAdvisorChatTurn[];
+  inFlight?: {
+    pendingQuestion: string | null;
+  };
+}
+
+export interface CivitaiAdvisorChatAskRequest {
+  question: string;
+  days?: CivitaiDigestWindowDays;
+  modelId?: string | null;
+  timeZone?: string | null;
+}
+

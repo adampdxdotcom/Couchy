@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+import { CivitaiAdvisorLiveChatCard } from './CivitaiAdvisorLiveChatCard.tsx';
 import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
 import {
   CIVITAI_DIGEST_WINDOW_OPTIONS,
@@ -10,6 +11,7 @@ import {
   getCachedCivitaiAnalyticsDigest,
   invalidateCivitaiAnalyticsDigestCache,
 } from './civitaiAnalyticsDigestCache.ts';
+import { loadCivitaiAdvisorChat } from './civitaiAdvisorChatStore.ts';
 import { loadCivitaiBriefs } from './civitaiBriefRunStore.ts';
 import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 
@@ -20,8 +22,8 @@ interface CivitaiAdvisorTabProps {
 
 /**
  * Dedicated Advisor sub-tab inside the Civitai workspace.
- * Houses the on-demand Local LLM Performance Brief and follow-up Q&A
- * with independent timeframe and optional single-model scope controls.
+ * Pairs a saved Performance Overview report generator side-by-side with
+ * a standalone Live Data Chat grounded directly in fresh local SQLite telemetry.
  */
 export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
   isActive = true,
@@ -60,6 +62,7 @@ export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
       invalidateCivitaiAnalyticsDigestCache();
       void loadModelOptions(true);
       void loadCivitaiBriefs();
+      void loadCivitaiAdvisorChat();
     },
   });
 
@@ -68,7 +71,7 @@ export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
     setIsRefreshing(true);
     try {
       invalidateCivitaiAnalyticsDigestCache();
-      await Promise.all([loadModelOptions(true), loadCivitaiBriefs()]);
+      await Promise.all([loadModelOptions(true), loadCivitaiBriefs(), loadCivitaiAdvisorChat()]);
     } finally {
       setIsRefreshing(false);
     }
@@ -82,7 +85,7 @@ export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
     <div className="space-y-4">
       <CivitaiAnalyticsToolbar
         title="Performance Advisor"
-        subtitle="On-demand local LLM performance briefs & follow-up Q&A grounded in your Civitai telemetry"
+        subtitle="Saved Local LLM performance overviews alongside live-data telemetry chat"
         period={{
           value: windowDays,
           options: CIVITAI_DIGEST_WINDOW_OPTIONS,
@@ -100,11 +103,19 @@ export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
         }}
       />
 
-      <CivitaiInsightsAiBriefCard
-        windowDays={windowDays}
-        modelIdFilter={modelIdFilter}
-        modelNameFilter={modelNameFilter}
-      />
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        <CivitaiInsightsAiBriefCard
+          windowDays={windowDays}
+          modelIdFilter={modelIdFilter}
+          modelNameFilter={modelNameFilter}
+        />
+
+        <CivitaiAdvisorLiveChatCard
+          windowDays={windowDays}
+          modelIdFilter={modelIdFilter}
+          modelNameFilter={modelNameFilter}
+        />
+      </div>
     </div>
   );
 };

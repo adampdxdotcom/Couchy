@@ -272,6 +272,57 @@ export function buildFollowupPromptMessages(params: {
   return messages;
 }
 
+/**
+ * Builds prompt messages for standalone live-data Advisor chat grounded in a freshly
+ * computed local SQLite analytics digest and read-only SQLite lookup tools.
+ */
+export function buildLiveAdvisorChatPromptMessages(params: {
+  compactDigestJson: string;
+  priorTurns: Array<{ question: string; answer: string }>;
+  question: string;
+  nowIso?: string;
+  timeZone?: string | null;
+  toolsEnabled?: boolean;
+}): Array<{ role: string; content: string }> {
+  const timeCtx = buildTimeContextAnchor(params.nowIso ?? new Date().toISOString(), params.timeZone);
+  const toolLines = params.toolsEnabled
+    ? [
+        'DATABASE LOOKUP TOOLS (IMPORTANT):',
+        '- The Live Analytics Digest JSON below summarizes the selected timeframe (including top 8 and bottom 5 posts).',
+        '- Whenever the user asks about a specific post, character, date ("today", "this morning", "yesterday", "last week"), or model not fully shown in the digest, CALL the read-only lookup tools (`search_posts`, `get_post_details`, `get_model_history`, `get_portfolio_period`) BEFORE answering.',
+        `- Use local YYYY-MM-DD dates anchored to today (${timeCtx.localDateYmd}) when calling date-filtered tools.`,
+        '- If a tool returns no matching post or no stats synced yet, tell the user clearly what was searched — NEVER guess, fabricate, or substitute an unrelated post.',
+      ]
+    : [
+        'If the live digest does not contain the specific post, character, or date the user asked about, say so clearly — NEVER guess or substitute an unrelated post.',
+      ];
+
+  const systemPrompt = [
+    'You are an analytical Civitai creator performance advisor chatting directly against the creator\'s live local telemetry database.',
+    timeCtx.anchorLine,
+    'Cite ONLY exact numbers, models, tags, dates, and posts present in the live digest or returned by tool calls.',
+    'Write in clear, plain creator-facing English — never paste raw camelCase JSON field names into your reply.',
+    ...toolLines,
+    ...CIVITAI_DOMAIN_RULES,
+    'Respond in concise plain text (no HTML, 1-3 short paragraphs or simple dash bullets).',
+    '',
+    'Live Analytics Digest JSON:',
+    params.compactDigestJson,
+  ].join('\n');
+
+  const messages: Array<{ role: string; content: string }> = [
+    { role: 'system', content: systemPrompt },
+  ];
+
+  // Sliding context window of recent turns keeps local LLM prompts fast with no hard thread cap
+  for (const turn of params.priorTurns.slice(-6)) {
+    messages.push({ role: 'user', content: turn.question });
+    messages.push({ role: 'assistant', content: turn.answer });
+  }
+  messages.push({ role: 'user', content: params.question });
+  return messages;
+}
+
 function normalizeSentiment(raw: unknown): 'positive' | 'neutral' | 'warning' {
   const s = String(raw || '').toLowerCase().trim();
   if (s === 'positive' || s === 'warning') return s;

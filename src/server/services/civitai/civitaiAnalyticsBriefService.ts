@@ -83,7 +83,7 @@ export function normalizeBriefFocus(raw: unknown): CivitaiAnalyticsBriefFocus {
   return VALID_FOCUSES.has(s) ? s : 'overall';
 }
 
-async function resolveDefaultLlmInfo(): Promise<CivitaiAnalyticsBriefLlmInfo> {
+export async function resolveDefaultLlmInfo(): Promise<CivitaiAnalyticsBriefLlmInfo> {
   const status = await checkLmStudioStatus();
   return {
     online: status.online,
@@ -128,7 +128,7 @@ function mapBriefRow(row: any): CivitaiAnalyticsBriefRecord {
  * Runs a bounded OpenAI tool-calling loop against the Local LLM for follow-up questions.
  * Gracefully falls back to a plain completion if the loaded model/server rejects `tools` (HTTP 400/422).
  */
-async function runFollowupWithTools(params: {
+export async function runFollowupWithTools(params: {
   baseUrl: string;
   model: string;
   initialMessages: LlmChatMessage[];

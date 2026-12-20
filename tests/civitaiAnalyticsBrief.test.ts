@@ -329,4 +329,54 @@ describe('Civitai Local LLM analytics briefs (Phase 2B)', () => {
     assert.equal(afterDone.items[0].followups.length, 1);
     assert.equal(afterDone.items[0].followups[0].answer, 'Model A led downloads.');
   });
+
+  it('supports standalone live-data Advisor chat beyond 10 turns with sliding context and clear', async () => {
+    const chatSvc = await import('../src/server/services/civitai/civitaiAdvisorChatService.ts');
+    const onlineStatus = async () => ({
+      online: true,
+      selectedModel: 'qwen3-14b-instruct',
+      baseUrl: 'http://127.0.0.1:1234',
+      error: null,
+    });
+
+    let lastSentMessageCount = 0;
+    for (let i = 1; i <= 12; i += 1) {
+      const turn = await chatSvc.askCivitaiAdvisorLiveChat({
+        question: `Live question #${i}`,
+        windowDays: 30,
+        deps: {
+          statusFn: onlineStatus,
+          chatCompletionFn: async ({ messages }) => {
+            lastSentMessageCount = messages.length;
+            return {
+              modelUsed: 'qwen3-14b-instruct',
+              content: `Live answer #${i}`,
+            };
+          },
+        },
+      });
+      assert.equal(turn.question, `Live question #${i}`);
+      assert.equal(turn.answer, `Live answer #${i}`);
+    }
+
+    // System prompt (1) + sliding last 6 Q&A turns (12) + current user question (1) = 14 messages
+    assert.equal(lastSentMessageCount, 14);
+
+    const listed = await chatSvc.listCivitaiAdvisorChatMessages({
+      limit: 50,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(listed.items.length, 12);
+    assert.equal(listed.items[0].question, 'Live question #1');
+    assert.equal(listed.items[11].question, 'Live question #12');
+
+    const cleared = chatSvc.clearCivitaiAdvisorChatMessages();
+    assert.equal(cleared, 12);
+    const afterClear = await chatSvc.listCivitaiAdvisorChatMessages({
+      limit: 50,
+      deps: { statusFn: onlineStatus },
+    });
+    assert.equal(afterClear.items.length, 0);
+  });
 });
+
