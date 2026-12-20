@@ -5,11 +5,15 @@ import { CivitaiArticleGalleryGrid } from './CivitaiArticleGalleryGrid.tsx';
 import { CivitaiArticleGalleryPickerModal } from './CivitaiArticleGalleryPickerModal.tsx';
 import { CivitaiArticleSelectorCard } from './CivitaiArticleSelectorCard.tsx';
 import { CivitaiArticleEditorForm } from './CivitaiArticleEditorForm.tsx';
-import { useCivitaiArticlesEditor } from './useCivitaiArticlesEditor.ts';
+import {
+  useCivitaiArticlesEditor,
+  type PendingArticleDraftPayload,
+} from './useCivitaiArticlesEditor.ts';
 
 interface CivitaiArticlesSectionProps {
   characters: CharacterProfile[];
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
+  pendingDraft?: PendingArticleDraftPayload | null;
 }
 
 /**
@@ -19,8 +23,9 @@ interface CivitaiArticlesSectionProps {
 export const CivitaiArticlesSection: React.FC<CivitaiArticlesSectionProps> = ({
   characters,
   onPushToast,
+  pendingDraft = null,
 }) => {
-  const editor = useCivitaiArticlesEditor();
+  const editor = useCivitaiArticlesEditor(pendingDraft);
   const isGallery = editor.mode === 'gallery';
 
   return (

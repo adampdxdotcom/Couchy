@@ -7,6 +7,7 @@ import type {
   CivitaiScheduledImagePostItem,
 } from '../../shared/civitaiUploadTypes.ts';
 import type { CivitaiShowcaseScheduleRecord } from '../../shared/civitaiShowcaseTypes.ts';
+import type { CivitaiAdvisorArticleDraft } from '../../shared/civitaiAnalyticsBriefTypes.ts';
 import { getErrorMessage } from '../../shared/errorUtils.ts';
 import { invalidateCivitaiScheduleCache } from './schedule/useCivitaiScheduleData.ts';
 import { subscribeCivitaiShowcaseSchedulesChanged } from './showcase/civitaiShowcaseCache.ts';
@@ -92,6 +93,10 @@ export function useCivitaiWorkspaceState({
     versionId: number | null;
     token: number;
   } | null>(null);
+  const [pendingArticleDraft, setPendingArticleDraft] = useState<{
+    draft: CivitaiAdvisorArticleDraft;
+    token: number;
+  } | null>(null);
 
   const toggleProfileRail = useCallback(() => {
     setIsProfileExpanded((prev) => {
@@ -132,6 +137,17 @@ export function useCivitaiWorkspaceState({
         token: (prev?.token ?? 0) + 1,
       }));
       selectTab('upload');
+    },
+    [selectTab]
+  );
+
+  const handleOpenArticleDraftFromAdvisor = useCallback(
+    (draft: CivitaiAdvisorArticleDraft) => {
+      setPendingArticleDraft((prev) => ({
+        draft,
+        token: (prev?.token ?? 0) + 1,
+      }));
+      selectTab('articles');
     },
     [selectTab]
   );
@@ -268,6 +284,8 @@ export function useCivitaiWorkspaceState({
     draftsError,
     pendingEditTarget,
     handleEditModelFromSchedule,
+    pendingArticleDraft,
+    handleOpenArticleDraftFromAdvisor,
     loadProfile,
     loadDrafts,
   };

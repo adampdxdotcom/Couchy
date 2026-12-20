@@ -1,14 +1,20 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  FileText,
   Loader2,
   MessageSquare,
   RotateCcw,
   Send,
   User,
 } from 'lucide-react';
+import type {
+  CivitaiAdvisorArticleDraft,
+  CivitaiAdvisorChatTurn,
+} from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+import { CivitaiArticleDraftModal } from './CivitaiArticleDraftModal.tsx';
 import { CivitaiChatReplyText } from './CivitaiChatReplyText.tsx';
 import {
   askCivitaiAdvisorChat,
@@ -22,6 +28,7 @@ interface CivitaiAdvisorLiveChatCardProps {
   windowDays: CivitaiDigestWindowDays;
   modelIdFilter: string;
   modelNameFilter: string | null;
+  onOpenArticleDraft?: (draft: CivitaiAdvisorArticleDraft) => void;
 }
 
 const STARTER_PROMPTS = [
@@ -46,6 +53,7 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
   windowDays,
   modelIdFilter,
   modelNameFilter,
+  onOpenArticleDraft,
 }) => {
   const {
     llm,
@@ -58,6 +66,7 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
     error,
   } = useCivitaiAdvisorChatStore();
 
+  const [draftTargetTurn, setDraftTargetTurn] = useState<CivitaiAdvisorChatTurn | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const llmOffline = llm?.online === false;
   const hasMessages = turns.length > 0 || Boolean(pendingQuestion);
@@ -212,6 +221,18 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
                   <div className="max-w-[92%] rounded-xl rounded-tl-xs border border-zinc-800 bg-zinc-950/75 px-3 py-2 text-xs text-zinc-300 leading-relaxed">
                     <CivitaiChatReplyText text={turn.answer} />
                   </div>
+                  {onOpenArticleDraft && !llmOffline && (
+                    <button
+                      type="button"
+                      disabled={isAsking}
+                      onClick={() => setDraftTargetTurn(turn)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium text-zinc-400 hover:text-indigo-200 bg-zinc-950/60 hover:bg-indigo-500/15 border border-zinc-800/80 hover:border-indigo-500/40 transition-colors cursor-pointer disabled:opacity-40"
+                      title="Draft a Civitai article from this conversation up to this reply"
+                    >
+                      <FileText className="w-2.5 h-2.5" />
+                      <span>Turn into Article Draft</span>
+                    </button>
+                  )}
                 </div>
               </React.Fragment>
             ))}
@@ -276,6 +297,20 @@ export const CivitaiAdvisorLiveChatCard: React.FC<CivitaiAdvisorLiveChatCardProp
           <span>Ask</span>
         </button>
       </form>
+
+      <CivitaiArticleDraftModal
+        targetTurn={draftTargetTurn}
+        turnsIncludedCount={
+          draftTargetTurn
+            ? Math.min(16, turns.filter((t) => t.id <= draftTargetTurn.id).length)
+            : 0
+        }
+        onClose={() => setDraftTargetTurn(null)}
+        onDraftReady={(articleDraft) => {
+          setDraftTargetTurn(null);
+          onOpenArticleDraft?.(articleDraft);
+        }}
+      />
     </div>
   );
 };

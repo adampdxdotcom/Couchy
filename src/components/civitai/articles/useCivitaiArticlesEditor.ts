@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../api/client.ts';
 import type { ImageRecord } from '../../../shared/types.ts';
+import type { CivitaiAdvisorArticleDraft } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import type {
   CivitaiArticleAttachment,
   CivitaiArticleCoverImage,
@@ -24,12 +25,18 @@ export interface ArticleInsertImageSignal {
   nonce: number;
 }
 
+export interface PendingArticleDraftPayload {
+  draft: CivitaiAdvisorArticleDraft;
+  token: number;
+}
+
 /**
  * Manages Civitai article list/detail fetching, rich-text composer state,
  * gallery image uploads, preserved Civitai block tracking, and draft/publish saves.
  */
-export function useCivitaiArticlesEditor() {
+export function useCivitaiArticlesEditor(pendingDraft?: PendingArticleDraftPayload | null) {
   const [mode, setMode] = useState<ArticleEditorMode>('gallery');
+  const lastConsumedDraftTokenRef = useRef<number>(0);
   const [articles, setArticles] = useState<CivitaiArticleSummary[]>([]);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -142,6 +149,17 @@ export function useCivitaiArticlesEditor() {
     resetFormForNew();
     setMode('new');
   }, [resetFormForNew]);
+
+  // Apply an incoming Advisor-generated draft once per token and switch straight into composer
+  useEffect(() => {
+    if (!pendingDraft || pendingDraft.token <= lastConsumedDraftTokenRef.current) return;
+    lastConsumedDraftTokenRef.current = pendingDraft.token;
+    resetFormForNew();
+    setTitle(pendingDraft.draft.title);
+    setTagsInput(pendingDraft.draft.tags.join(', '));
+    setContent(pendingDraft.draft.contentHtml);
+    setMode('new');
+  }, [pendingDraft, resetFormForNew]);
 
   const returnToGallery = useCallback(() => {
     setMode('gallery');

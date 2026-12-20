@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import type { CivitaiAdvisorArticleDraft } from '../../../shared/civitaiAnalyticsBriefTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 import { CivitaiAdvisorLiveChatCard } from './CivitaiAdvisorLiveChatCard.tsx';
 import { CivitaiInsightsAiBriefCard } from './CivitaiInsightsAiBriefCard.tsx';
@@ -18,6 +19,7 @@ import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 interface CivitaiAdvisorTabProps {
   isActive?: boolean;
   refreshToken: number;
+  onOpenArticleDraft?: (draft: CivitaiAdvisorArticleDraft) => void;
 }
 
 /**
@@ -28,6 +30,7 @@ interface CivitaiAdvisorTabProps {
 export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
   isActive = true,
   refreshToken,
+  onOpenArticleDraft,
 }) => {
   const [windowDays, setWindowDays] = useState<CivitaiDigestWindowDays>(30);
   const [modelIdFilter, setModelIdFilter] = useState<string>('');
@@ -114,6 +117,7 @@ export const CivitaiAdvisorTab: React.FC<CivitaiAdvisorTabProps> = ({
           windowDays={windowDays}
           modelIdFilter={modelIdFilter}
           modelNameFilter={modelNameFilter}
+          onOpenArticleDraft={onOpenArticleDraft}
         />
       </div>
     </div>

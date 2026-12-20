@@ -101,3 +101,21 @@ export interface CivitaiAdvisorChatAskRequest {
   timeZone?: string | null;
 }
 
+export type CivitaiAdvisorArticleTone = 'musing' | 'breakdown' | 'recap';
+
+export interface CivitaiAdvisorArticleDraftRequest {
+  turnId?: number | null;
+  tone?: CivitaiAdvisorArticleTone;
+  angleNote?: string | null;
+}
+
+export interface CivitaiAdvisorArticleDraft {
+  title: string;
+  tags: string[];
+  contentHtml: string;
+  llmModel: string;
+  turnsUsed: number;
+  createdAt: string;
+}
+
+

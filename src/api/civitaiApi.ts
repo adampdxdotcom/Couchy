@@ -26,6 +26,8 @@ import type {
   CivitaiDigestWindowDays,
 } from '../shared/civitaiAnalyticsDigestTypes.ts';
 import type {
+  CivitaiAdvisorArticleDraft,
+  CivitaiAdvisorArticleDraftRequest,
   CivitaiAdvisorChatAskRequest,
   CivitaiAdvisorChatListResponse,
   CivitaiAdvisorChatTurn,
@@ -227,6 +229,15 @@ export const civitaiApi = {
     requestJson<{ cleared: number }>('/api/civitai/models/analytics/chat', {
       method: 'DELETE',
     }),
+
+  draftCivitaiArticleFromChat: (payload: CivitaiAdvisorArticleDraftRequest) =>
+    requestJson<{ draft: CivitaiAdvisorArticleDraft }>(
+      '/api/civitai/models/analytics/chat/article-draft',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   getCivitaiTrends: (params?: {
     period?: CivitaiTrendsPeriod;

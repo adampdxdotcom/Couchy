@@ -44,6 +44,10 @@ import {
   listCivitaiAdvisorChatMessages,
 } from '../services/civitai/civitaiAdvisorChatService.ts';
 import {
+  generateArticleDraftFromAdvisorChat,
+  normalizeArticleTone,
+} from '../services/civitai/civitaiAdvisorArticleDraftService.ts';
+import {
   getCivitaiTrendsSummary,
   normalizeCivitaiTrendsDomain,
   normalizeCivitaiTrendsModelType,
@@ -307,6 +311,27 @@ civitaiModelsRouter.delete('/analytics/chat', (_req, res) => {
     res.json({ cleared });
   } catch (err) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to clear Advisor chat history') });
+  }
+});
+
+/**
+ * POST /api/civitai/models/analytics/chat/article-draft
+ * Drafts a Civitai article from budgeted Advisor chat history up to `turnId` using the Local LLM.
+ */
+civitaiModelsRouter.post('/analytics/chat/article-draft', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const draft = await generateArticleDraftFromAdvisorChat({
+      turnId: body.turnId !== undefined && body.turnId !== null ? Number(body.turnId) : null,
+      tone: normalizeArticleTone(body.tone),
+      angleNote: typeof body.angleNote === 'string' ? body.angleNote : null,
+    });
+    res.status(201).json({ draft });
+  } catch (err) {
+    const status = err instanceof CivitaiAnalyticsBriefError ? err.status : 500;
+    const message = getErrorMessage(err, 'Failed to draft article from Advisor chat');
+    logger.warn('CivitaiAdvisorArticleDraft', 'POST /analytics/chat/article-draft failed', message);
+    res.status(status).json({ error: message });
   }
 });
 

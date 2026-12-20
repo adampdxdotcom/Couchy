@@ -274,6 +274,15 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                 <CivitaiAdvisorTab
                   isActive={ws.activeTab === 'advisor'}
                   refreshToken={ws.performanceRefreshToken}
+                  onOpenArticleDraft={(draft) => {
+                    ws.handleOpenArticleDraftFromAdvisor(draft);
+                    onPushToast?.(
+                      `Article draft ready in editor (from ${draft.turnsUsed} chat ${
+                        draft.turnsUsed === 1 ? 'turn' : 'turns'
+                      }) — review and add a cover image before saving.`,
+                      'success'
+                    );
+                  }}
                 />
               </Suspense>
             </div>
@@ -282,7 +291,11 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           {ws.visitedTabs.has('articles') && (
             <div className={ws.activeTab === 'articles' ? 'block' : 'hidden'}>
               <Suspense fallback={<CivitaiSubTabFallback />}>
-                <CivitaiArticlesSection characters={characters} onPushToast={onPushToast} />
+                <CivitaiArticlesSection
+                  characters={characters}
+                  onPushToast={onPushToast}
+                  pendingDraft={ws.pendingArticleDraft}
+                />
               </Suspense>
             </div>
           )}
