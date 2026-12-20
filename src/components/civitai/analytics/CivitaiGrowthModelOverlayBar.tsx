@@ -3,6 +3,10 @@ import { Calendar, Download, ExternalLink, Plus, Search, X } from 'lucide-react'
 import type { CivitaiGrowthAvailableModel } from '../../../shared/civitaiPerformanceTypes.ts';
 import { OVERLAY_MODEL_COLORS } from './CivitaiGrowthChart.tsx';
 import { useCivitaiRedDomain } from '../civitaiDomainPref.ts';
+import {
+  formatCompactNumber as formatCompact,
+  formatShortDate as formatShortDateBase,
+} from '../civitaiFormatters.ts';
 
 const MAX_OVERLAYS = 3;
 
@@ -13,17 +17,8 @@ interface CivitaiGrowthModelOverlayBarProps {
   onClearOverlays: () => void;
 }
 
-function formatCompact(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
-
 function formatShortDate(iso: string | null): string {
-  if (!iso) return 'Unknown date';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return 'Unknown date';
-  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return formatShortDateBase(iso, { includeYear: true, fallback: 'Unknown date' });
 }
 
 /**

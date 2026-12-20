@@ -1,4 +1,5 @@
 import { db } from '../../db.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import type { CivitaiUserProfileResponse } from '../../../shared/apiTypes.ts';
 import type {
   CivitaiCreatorGrowthResponse,
@@ -43,14 +44,6 @@ interface ModelSnapshotRow {
   civitai_model_id: string;
   captured_at: string;
   download_count: number;
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 function getBucketInfo(tsMs: number, period: CivitaiPerformancePeriod): { key: string; label: string } {

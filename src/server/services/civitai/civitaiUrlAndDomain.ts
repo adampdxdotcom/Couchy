@@ -188,3 +188,31 @@ export function rewriteCivitaiDownloadUrl(
   if (!raw) return '';
   return raw.replace(/^https?:\/\/(www\.)?civitai\.(com|red)\//i, `https://${domain}/`);
 }
+
+/** Infers whether a Civitai URL belongs to `civitai.red` or `civitai.com`. */
+export function inferDomainFromUrl(rawUrl?: string | null): CivitaiDomain {
+  return rawUrl && rawUrl.toLowerCase().includes('civitai.red') ? 'civitai.red' : 'civitai.com';
+}
+
+/** Validates and normalizes an http/https URL string, returning `null` for unsafe or malformed values. */
+export function toSafeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Builds a Civitai CDN preview URL from either a full URL or an image UUID/key. */
+export function buildCivitaiImagePreviewUrl(rawUrl: string, width = 450): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${encodeURIComponent(s)}/width=${width}`;
+}
+

@@ -20,6 +20,7 @@ import {
   getScheduledDayStyles,
 } from './CivitaiScheduleDayTooltip.tsx';
 import { CivitaiScheduleSideList } from './CivitaiScheduleSideList.tsx';
+import { useSupportsHover } from './useSupportsHover.ts';
 
 interface CivitaiScheduleCalendarPickerProps {
   value: string;
@@ -34,22 +35,6 @@ interface CivitaiScheduleCalendarPickerProps {
 }
 
 const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-
-/** Detects whether the primary input device supports true hover (skips hover popovers on touch/mobile). */
-function useSupportsHover(): boolean {
-  const [canHover, setCanHover] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(hover: hover) and (pointer: fine)');
-    const sync = () => setCanHover(mq.matches);
-    sync();
-    mq.addEventListener?.('change', sync);
-    return () => mq.removeEventListener?.('change', sync);
-  }, []);
-
-  return canHover;
-}
 
 /**
  * Compact release-date calendar + time picker for scheduling Civitai models and image posts.

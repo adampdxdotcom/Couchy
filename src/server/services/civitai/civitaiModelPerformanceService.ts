@@ -4,6 +4,7 @@ import {
   type CivitaiCreatorModelsDeps,
 } from './civitaiCreatorModelsService.ts';
 import { recordCivitaiModelVersionMetricSnapshots } from './civitaiTelemetrySnapshotsService.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import type {
   CivitaiModelHistoryBucket,
   CivitaiModelPerformanceHistoryResponse,
@@ -33,14 +34,6 @@ interface SnapshotRow {
   generation_count: number;
   photo_reaction_count: number;
   photo_comment_count: number;
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CalendarClock, ChevronLeft, ChevronRight, Maximize2 } from 'lucide-react';
 import type {
   CivitaiDraftModelItem,
@@ -16,6 +16,7 @@ import {
   ScheduledImageThumb,
   getScheduledDayStyles,
 } from './CivitaiScheduleDayTooltip.tsx';
+import { useSupportsHover } from './useSupportsHover.ts';
 
 interface CivitaiSidebarReleaseCalendarProps {
   drafts: CivitaiDraftModelItem[];
@@ -25,22 +26,6 @@ interface CivitaiSidebarReleaseCalendarProps {
 }
 
 const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-
-/** Detects desktop pointer hover support so touch/mobile devices skip hover tooltips cleanly. */
-function useSupportsHover(): boolean {
-  const [canHover, setCanHover] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(hover: hover) and (pointer: fine)');
-    const sync = () => setCanHover(mq.matches);
-    sync();
-    mq.addEventListener?.('change', sync);
-    return () => mq.removeEventListener?.('change', sync);
-  }, []);
-
-  return canHover;
-}
 
 /** Formats a calm inline summary for the selected sidebar calendar day. */
 function formatSelectedDayMessage(entries: ScheduledReleaseEntry[]): string | null {

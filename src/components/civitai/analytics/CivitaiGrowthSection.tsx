@@ -18,20 +18,13 @@ import { CivitaiGrowthChart, GROWTH_METRIC_META } from './CivitaiGrowthChart.tsx
 import { CivitaiGrowthModelOverlayBar } from './CivitaiGrowthModelOverlayBar.tsx';
 import { CivitaiTelemetryCollectorCard } from './CivitaiTelemetryCollectorCard.tsx';
 import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
+import { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiGrowthSectionProps {
   isActive?: boolean;
   refreshToken: number;
   silentRefreshToken?: number;
-}
-
-function formatCompact(val: number): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
 }
 
 /**

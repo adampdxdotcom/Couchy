@@ -18,6 +18,7 @@ import type {
 } from '../../shared/civitaiUploadTypes.ts';
 import { CivitaiSidebarReleaseCalendar } from './schedule/CivitaiSidebarReleaseCalendar.tsx';
 import { useCivitaiRedDomain } from './civitaiDomainPref.ts';
+import { formatCompactNumber as formatCompactCount } from './civitaiFormatters.ts';
 
 const COLLAPSED_LIST_LIMIT = 5;
 
@@ -54,12 +55,6 @@ interface CivitaiProfileSidebarProps {
   onCoverError: () => void;
   onRefresh: () => void;
   onOpenFullCalendar?: () => void;
-}
-
-function formatCompactCount(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
 }
 
 function formatJoinDate(iso: string | null): string | null {

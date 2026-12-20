@@ -11,6 +11,7 @@ import {
 import { computePostsAndCorrelationsDigest } from './civitaiAnalyticsDigestPosts.ts';
 import { computeCivitaiStrategySignals } from './civitaiAnalyticsStrategySignals.ts';
 import { readCreatorJourneyDigest } from './civitaiCreatorJourneyParser.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 
 const VALID_WINDOWS = new Set<CivitaiDigestWindowDays>([7, 30, 90, 365]);
 
@@ -20,14 +21,6 @@ export function normalizeDigestWindowDays(raw: unknown): CivitaiDigestWindowDays
     return num as CivitaiDigestWindowDays;
   }
   return 30;
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 /**

@@ -7,6 +7,7 @@ import type {
   CivitaiPerformancePeriod,
 } from '../../../shared/apiTypes.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
+import { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
 
 interface CivitaiModelPerformanceChartProps {
   civitaiModelId: string;
@@ -46,12 +47,6 @@ const SERIES_META: Record<
     activeBgClass: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
   },
 };
-
-function formatCompact(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
 
 function getBucketValue(bucket: CivitaiModelHistoryBucket, series: SeriesKey, mode: ValueMode): number {
   if (series === 'downloads') return mode === 'delta' ? bucket.downloadsDelta : bucket.downloadsTotal;

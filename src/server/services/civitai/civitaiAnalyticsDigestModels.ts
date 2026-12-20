@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { extractEarnPotentialMetrics } from './civitaiTelemetryCollectorService.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import type {
   CivitaiAnalyticsDigestResponse,
   CivitaiDigestModelRow,
@@ -11,14 +12,6 @@ function roundRatio(numerator: number, denominator: number, decimals = 4): numbe
   if (!Number.isFinite(denominator) || denominator <= 0) return null;
   const factor = 10 ** decimals;
   return Math.round((numerator / denominator) * factor) / factor;
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 export interface ModelMetadataLookup {

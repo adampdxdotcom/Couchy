@@ -7,6 +7,7 @@ import {
   markCivitaiScheduledEventPublished,
   recordScheduledCivitaiPostByPostId,
 } from './civitaiScheduleHistoryService.ts';
+import { inferDomainFromUrl } from './civitaiUrlAndDomain.ts';
 import type {
   CivitaiDomain,
   CivitaiDraftRecord,
@@ -51,10 +52,6 @@ export function validatePostScheduleTimestamp(raw?: string | null): string {
     );
   }
   return parsed.toISOString();
-}
-
-function inferDomainFromUrl(rawUrl?: string | null): CivitaiDomain {
-  return rawUrl && rawUrl.toLowerCase().includes('civitai.red') ? 'civitai.red' : 'civitai.com';
 }
 
 /**

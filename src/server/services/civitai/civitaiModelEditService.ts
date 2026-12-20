@@ -20,6 +20,7 @@ import {
 import { clearCivitaiUserProfileCache } from './civitaiUserProfileService.ts';
 import { recordCivitaiModelStatusChange } from './civitaiAutoShareService.ts';
 import { CIVITAI_COMMERCIAL_USE_OPTIONS } from './civitaiModelDraftsService.ts';
+import { buildCivitaiImagePreviewUrl as buildCivitaiImagePreviewUrlBase } from './civitaiUrlAndDomain.ts';
 import {
   buildCivitaiPaidAccessPayload,
   buildCivitaiTagsOnModels,
@@ -109,10 +110,7 @@ function normalizeCommercialUse(raw: unknown): CivitaiCommercialUseOption[] {
 }
 
 function buildCivitaiImagePreviewUrl(rawUrl: string): string {
-  const s = String(rawUrl || '').trim();
-  if (!s) return '';
-  if (/^https?:\/\//i.test(s)) return s;
-  return `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${encodeURIComponent(s)}/width=320`;
+  return buildCivitaiImagePreviewUrlBase(rawUrl, 320);
 }
 
 function lookupLinkedCharacterForModel(

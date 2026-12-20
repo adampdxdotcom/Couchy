@@ -10,27 +10,17 @@ import {
 } from './civitaiLeaderboardRanks.ts';
 import { recordCivitaiCreatorProfileSnapshots } from './civitaiCreatorGrowthService.ts';
 import { readLatestCreatorScoreSummary } from './civitaiCreatorJourneyParser.ts';
+import {
+  getCivitaiAppSetting as getAppSetting,
+  setCivitaiAppSetting as setAppSetting,
+} from './civitaiParseUtils.ts';
+import { toSafeHttpUrl } from './civitaiUrlAndDomain.ts';
 import type {
   CivitaiUserProfileBadge,
   CivitaiUserProfileLink,
   CivitaiUserProfileResponse,
   CivitaiUserProfileStats,
 } from '../../../shared/apiTypes.ts';
-
-function getAppSetting(key: string): string | null {
-  const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
-    | { value: string }
-    | undefined;
-  return row?.value ?? null;
-}
-
-function setAppSetting(key: string, value: string): void {
-  db.prepare(
-    `INSERT INTO app_settings (key, value, updated_at)
-     VALUES (?, ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  ).run(key, value);
-}
 
 const PROFILE_CACHE_KEY = 'civitai_profile_cache_json';
 const PROFILE_CACHE_KEY_TAG = 'civitai_profile_cache_key_tag';
@@ -166,20 +156,6 @@ export async function syncDailyCivitaiProfileIfDue(options?: {
   }
 
   return { ran: true, connected: profile.connected, reason };
-}
-
-/** Validates external HTTP(S) URLs so untrusted/javascript: links are never rendered. */
-function toSafeHttpUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
 }
 
 /** Resolves either a full Civitai URL or a bare Civitai CDN image UUID into a renderable image URL. */

@@ -13,6 +13,7 @@ import type { CivitaiArticleDetail, CivitaiArticleSummary } from '../../../share
 import type { AppToastMessage } from '../../../shared/types.ts';
 import { CivitaiAddToShowcaseButton } from '../showcase/CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from '../civitaiDomainPref.ts';
+import { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
 
 interface CivitaiArticleSelectorCardProps {
   articles: CivitaiArticleSummary[];
@@ -24,12 +25,6 @@ interface CivitaiArticleSelectorCardProps {
   detailError: string | null;
   onSelectArticle: (articleId: number | null) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
-}
-
-function formatCompact(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
 }
 
 /**

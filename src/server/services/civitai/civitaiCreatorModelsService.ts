@@ -3,6 +3,11 @@ import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { CivitaiMcpClient } from './civitaiMcpClient.ts';
 import {
+  getCivitaiAppSetting as getAppSetting,
+  parseUtcMs as parseSqliteUtcMs,
+  setCivitaiAppSetting as setAppSetting,
+} from './civitaiParseUtils.ts';
+import {
   createLazyMcpListCommentsFn,
   fetchModelCommentsViaMcp,
   type ListCommentsFn,
@@ -58,21 +63,6 @@ let cachedUploadsMem: {
 
 function hashApiKeyShort(apiKey: string): string {
   return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
-}
-
-function getAppSetting(key: string): string | null {
-  const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
-    | { value: string }
-    | undefined;
-  return row?.value ?? null;
-}
-
-function setAppSetting(key: string, value: string): void {
-  db.prepare(
-    `INSERT INTO app_settings (key, value, updated_at)
-     VALUES (?, ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  ).run(key, value);
 }
 
 /**
@@ -547,14 +537,6 @@ export async function autoMatchOwnCivitaiUploads(options?: {
     newlyLinkedCount,
     updatedOwnFlagsCount,
   };
-}
-
-function parseSqliteUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 /**

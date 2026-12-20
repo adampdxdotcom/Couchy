@@ -12,12 +12,9 @@ import {
   parseUtcTimestampMs,
   resolveSafeTimeZone,
 } from './civitaiAnalyticsTimeContext.ts';
+import { round1 } from './civitaiParseUtils.ts';
 
 const DAY_MS = 86_400_000;
-
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
-}
 
 /**
  * Curated read-only SQLite tools exposed to the Civitai Insights Local LLM during follow-up chat.

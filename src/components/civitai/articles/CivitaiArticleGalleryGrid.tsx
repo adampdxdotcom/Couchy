@@ -14,6 +14,10 @@ import type { CivitaiArticleSummary } from '../../../shared/apiTypes.ts';
 import type { AppToastMessage } from '../../../shared/types.ts';
 import { CivitaiAddToShowcaseButton } from '../showcase/CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from '../civitaiDomainPref.ts';
+import {
+  formatCompactNumber as formatCompactCount,
+  formatShortDate,
+} from '../civitaiFormatters.ts';
 
 type ArticleStatusFilter = 'all' | 'Published' | 'Draft';
 
@@ -25,21 +29,8 @@ interface CivitaiArticleGalleryGridProps {
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
-function formatCompactCount(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
-
 function formatArticleDate(iso: string | null): string | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return formatShortDate(iso, { includeYear: true }) || null;
 }
 
 /**

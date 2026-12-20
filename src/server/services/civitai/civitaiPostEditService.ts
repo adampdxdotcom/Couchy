@@ -12,6 +12,10 @@ import {
 import { type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { fetchCivitaiPostEditUnfiltered } from './civitaiDualDomainPostFetch.ts';
 import {
+  buildCivitaiImagePreviewUrl,
+  inferDomainFromUrl,
+} from './civitaiUrlAndDomain.ts';
+import {
   maxCivitaiNsfwLevel,
   normalizeCivitaiNsfwLevel,
 } from '../../../shared/civitaiNsfwRating.ts';
@@ -53,17 +57,6 @@ interface LocalDraftMatchRow {
   scheduled_at: string | null;
   model_version_id: number | null;
   filename: string | null;
-}
-
-function buildCivitaiImagePreviewUrl(rawUrl: string): string {
-  const s = String(rawUrl || '').trim();
-  if (!s) return '';
-  if (/^https?:\/\//i.test(s)) return s;
-  return `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${encodeURIComponent(s)}/width=450`;
-}
-
-function inferDomainFromUrl(rawUrl?: string | null): CivitaiDomain {
-  return rawUrl && rawUrl.toLowerCase().includes('civitai.red') ? 'civitai.red' : 'civitai.com';
 }
 
 function resolvePostStatus(publishedAt: string | null): CivitaiPostStatus {

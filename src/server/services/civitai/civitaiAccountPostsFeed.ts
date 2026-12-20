@@ -1,4 +1,6 @@
 import { getCivitaiHeaders, type CivitaiDomain } from './civitaiHttpAndParse.ts';
+import { parseUtcMs, safeParseJsonArray } from './civitaiParseUtils.ts';
+import { toSafeHttpUrl } from './civitaiUrlAndDomain.ts';
 import type { CivitaiPostImageStats } from '../../../shared/apiTypes.ts';
 import { isAbortError } from '../../../shared/errorUtils.ts';
 
@@ -41,36 +43,8 @@ export interface GroupedAccountPost {
   postImages: CivitaiPostImageStats[];
 }
 
-export function parseSqliteUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-export function toSafeHttpUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-export function safeParseJsonArray<T>(raw: unknown): T[] {
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
-}
+export const parseSqliteUtcMs = parseUtcMs;
+export { toSafeHttpUrl, safeParseJsonArray };
 
 /** Fetches up to `maxPages` of a creator's newest images on a given Civitai domain. */
 export async function fetchCreatorImagesForDomain(

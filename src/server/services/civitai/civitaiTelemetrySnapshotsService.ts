@@ -1,4 +1,5 @@
 import { db } from '../../db.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import type { CivitaiUploadedModelVersionMetric } from '../../../shared/civitaiPerformanceTypes.ts';
 
 const HEARTBEAT_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -21,14 +22,6 @@ export interface ModelVersionSnapshotBatchItem {
     CivitaiUploadedModelVersionMetric,
     'versionId' | 'versionName' | 'baseModel' | 'downloadCount' | 'thumbsUpCount' | 'thumbsDownCount'
   >[];
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 /**

@@ -3,6 +3,8 @@
  * interpret relative phrases like "today", "this morning", and "last week" accurately.
  */
 
+import { parseUtcMs } from './civitaiParseUtils.ts';
+
 const DAY_MS = 86_400_000;
 
 /**
@@ -30,17 +32,7 @@ export function resolveSafeTimeZone(raw?: string | null): string {
 /**
  * Parses SQLite UTC timestamps (`YYYY-MM-DD HH:MM:SS`) or ISO strings into epoch milliseconds.
  */
-export function parseUtcTimestampMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T')
-    ? s.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(s)
-      ? s
-      : `${s}Z`
-    : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
-}
+export const parseUtcTimestampMs = parseUtcMs;
 
 /**
  * Formats a timestamp as `YYYY-MM-DD` in the given IANA timezone.

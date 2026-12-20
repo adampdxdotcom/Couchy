@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { getCivitaiHeaders } from './civitaiHttpClient.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 const ENGAGEMENT_ENDPOINT = 'https://civitai.com/api/v1/creator/engagement';
@@ -14,14 +15,6 @@ export interface EngagementCollectResult {
   scannedItems: number;
   hasViews: boolean;
   note: string | null;
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 function toOptionalNonNegInt(val: unknown): number | null {

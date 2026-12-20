@@ -5,6 +5,10 @@ import type {
   CivitaiCreatorScoreBreakdown,
 } from '../../../shared/civitaiCreatorJourneyTypes.ts';
 import type { CivitaiDigestWindowDays } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
+import {
+  formatCompactNumber as fmtCompact,
+  formatShortDate,
+} from '../civitaiFormatters.ts';
 
 interface CivitaiCreatorJourneyPanelProps {
   journey: CivitaiCreatorJourneyDigest;
@@ -49,19 +53,8 @@ const TRACK_META: Record<string, { label: string; dotClass: string }> = {
   hidden: { label: 'Special', dotClass: 'bg-purple-400' },
 };
 
-function fmtCompact(val: number): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
-
 function fmtShortDate(iso: string | null): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return formatShortDate(iso, { includeYear: true }) || null;
 }
 
 /**

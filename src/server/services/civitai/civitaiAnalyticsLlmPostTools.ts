@@ -1,6 +1,12 @@
 import { db } from '../../db.ts';
 import { buildModelMetadataLookup } from './civitaiAnalyticsDigestModels.ts';
 import { formatLocalDateYmd, parseUtcTimestampMs, resolveSafeTimeZone } from './civitaiAnalyticsTimeContext.ts';
+import {
+  round1,
+  safeParseJsonArray as parseJsonArray,
+  stripHtml,
+} from './civitaiParseUtils.ts';
+import { inferDomainFromUrl } from './civitaiUrlAndDomain.ts';
 
 export interface InsightsToolContext {
   nowIso: string;
@@ -34,33 +40,6 @@ interface CatalogPost {
   topVisualTags: string[];
   imageHashes: string[];
   commentsJson: string | null;
-}
-
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
-}
-
-function parseJsonArray<T>(raw: string | null | undefined): T[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function stripHtml(raw: string): string {
-  return raw
-    .replace(/<\/?(?:p|div|br|li|blockquote|h[1-6])[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function inferDomainFromUrl(url: string | null | undefined): string {
-  if (!url) return 'civitai.com';
-  return url.toLowerCase().includes('civitai.red') ? 'civitai.red' : 'civitai.com';
 }
 
 /**

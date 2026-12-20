@@ -4,6 +4,7 @@ import { logger } from '../../logger.ts';
 import { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
 import { collectCivitaiCreatorEngagement } from './civitaiTelemetryEngagementCollector.ts';
 import { parseCreatorJourneyPayload } from './civitaiCreatorJourneyParser.ts';
+import { parseUtcMs } from './civitaiParseUtils.ts';
 import type {
   CivitaiTelemetrySourceHealth,
   CivitaiTelemetrySourceKey,
@@ -26,14 +27,6 @@ export interface CivitaiTelemetrySweepResult {
   insertedTotal: number;
   skippedNotDue: number;
   errors: string[];
-}
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 function isSourceDue(sourceKey: CivitaiTelemetrySourceKey, nowMs: number, force: boolean): boolean {

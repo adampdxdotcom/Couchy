@@ -8,45 +8,21 @@ import type {
   CivitaiDigestTagCorrelation,
 } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 import type { ModelMetadataLookup } from './civitaiAnalyticsDigestModels.ts';
+import {
+  parseUtcMs,
+  round1,
+  safeParseJsonArray as parseJsonArray,
+  stripHtml,
+} from './civitaiParseUtils.ts';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_MS = 86_400_000;
-
-function parseUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
-}
 
 function median(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-function stripHtml(raw: string): string {
-  return raw
-    .replace(/<\/?(?:p|div|br|li|blockquote|h[1-6])[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function parseJsonArray<T>(raw: string | null | undefined): T[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
 }
 
 interface InternalPostRecord extends CivitaiDigestPostSummary {

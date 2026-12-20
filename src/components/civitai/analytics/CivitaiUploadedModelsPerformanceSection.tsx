@@ -26,6 +26,7 @@ import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx
 import { CivitaiAddToShowcaseButton } from '../showcase/CivitaiAddToShowcaseButton.tsx';
 import { useCivitaiRedDomain } from '../civitaiDomainPref.ts';
 import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
+import { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 interface CivitaiUploadedModelsPerformanceSectionProps {
@@ -35,12 +36,6 @@ interface CivitaiUploadedModelsPerformanceSectionProps {
   silentRefreshToken?: number;
   onOpenCharacter: (characterId: number) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
-}
-
-function formatCompact(val: number): string {
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
 }
 
 /**

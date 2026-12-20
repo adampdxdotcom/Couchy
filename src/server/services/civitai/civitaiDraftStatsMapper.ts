@@ -1,4 +1,6 @@
 import type { CivitaiDomain } from './civitaiHttpAndParse.ts';
+import { parseUtcMs, safeParseJsonArray } from './civitaiParseUtils.ts';
+import { inferDomainFromUrl } from './civitaiUrlAndDomain.ts';
 import {
   maxCivitaiNsfwLevel,
   normalizeCivitaiNsfwLevel,
@@ -41,30 +43,9 @@ export interface ImageCivitaiDraftRow {
   created_at?: string | null;
 }
 
-/** Parses a SQLite UTC timestamp (`YYYY-MM-DD HH:MM:SS` or ISO) into epoch milliseconds. */
-export function parseSqliteUtcMs(raw: string | null | undefined): number {
-  if (!raw || !String(raw).trim()) return 0;
-  const s = String(raw).trim();
-  const normalized = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-/** Infers whether a Civitai draft/published URL belongs to `civitai.red` or `civitai.com`. */
-export function inferDomainFromDraftUrl(url: string | null | undefined): CivitaiDomain {
-  return String(url || '').toLowerCase().includes('civitai.red') ? 'civitai.red' : 'civitai.com';
-}
-
-/** Safely parses a JSON-encoded array column, returning `[]` on empty or malformed data. */
-export function safeParseJsonArray<T>(raw: unknown): T[] {
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
-}
+export const parseSqliteUtcMs = parseUtcMs;
+export const inferDomainFromDraftUrl = inferDomainFromUrl;
+export { safeParseJsonArray };
 
 /** Returns true when a published draft row has total reactions but lacks per-emoji breakdown counts. */
 export function needsReactionBreakdownBackfill(row: ImageCivitaiDraftRow): boolean {

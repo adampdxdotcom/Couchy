@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, CalendarClock } from 'lucide-react';
 import type { ScheduledReleaseEntry } from './civitaiScheduleCalendarUtils.ts';
 import { ScheduledImageThumb } from './CivitaiScheduleDayTooltip.tsx';
+import { formatShortDate } from '../civitaiFormatters.ts';
 
 interface CivitaiScheduleSideListProps {
   selectedDayKey: string;
@@ -10,12 +11,6 @@ interface CivitaiScheduleSideListProps {
   monthHeading: string;
   monthEntries: ScheduledReleaseEntry[];
   fallbackUpcomingEntries: ScheduledReleaseEntry[];
-}
-
-function formatShortDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 /**

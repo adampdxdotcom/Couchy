@@ -69,13 +69,7 @@ export const GROWTH_METRIC_META: Record<
   },
 };
 
-export function formatCompact(val: number): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return val.toLocaleString();
-}
+export { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
 
 export function getCreatorCountValue(
   bucket: CivitaiGrowthBucket,
