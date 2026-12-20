@@ -48,7 +48,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['env', 'environment', 'variable', 'variables', 'port', 'api', 'key', 'token'],
   ['agent', 'prompt', 'prompts', 'concept', 'batch', 'expand', 'expansion', 'preset'],
   ['lora', 'loras', 'civitai', 'huggingface', 'download', 'downloader', 'early', 'access'],
-  ['civitai', 'reactions', 'comments', 'buzz', 'draft', 'publish', 'schedule', 'scheduled', 'article', 'articles', 'notifications', 'stats', 'link'],
+  ['civitai', 'reactions', 'comments', 'buzz', 'draft', 'publish', 'schedule', 'scheduled', 'article', 'articles', 'showcase', 'notifications', 'stats', 'insights', 'advisor', 'brief', 'overview', 'link'],
   ['character', 'characters', 'portrait', 'physical', 'personality', 'analyze', 'bio', 'face'],
   ['split', 'compare', 'loupe', 'zoom', 'stack', 'series', 'branch', 'iterate', 'inspo'],
   ['collection', 'collections', 'album', 'albums', 'folder', 'folders', 'curate', 'curated', 'group', 'grouping'],
