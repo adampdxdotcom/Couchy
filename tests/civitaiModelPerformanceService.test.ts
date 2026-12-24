@@ -290,4 +290,119 @@ describe('civitaiModelPerformanceService', () => {
     assert.equal(yearHist.buckets[2].bucketKey, '2026-12');
     assert.equal(yearHist.buckets[2].downloadsDelta, 35); // 210 - 175
   });
+
+  it('includes deduplicated linked photo post markers within the period window and positions them on a true time scale', async () => {
+    ctx.db.prepare('DELETE FROM civitai_model_metric_snapshots').run();
+    ctx.db.prepare('DELETE FROM civitai_model_version_metric_snapshots').run();
+    ctx.db.prepare('DELETE FROM civitai_account_posts').run();
+    ctx.db.prepare('DELETE FROM image_civitai_drafts').run();
+    ctx.db.prepare('DELETE FROM image_characters').run();
+    ctx.db.prepare('DELETE FROM character_loras').run();
+    ctx.db.prepare('DELETE FROM characters').run();
+    ctx.db.prepare('DELETE FROM models').run();
+    ctx.db.prepare('DELETE FROM images').run();
+
+    // Create a character + local model + version snapshot for model 8888 (version 88881)
+    const imgId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO images (filename, relative_path, content_hash, file_size, width, height, file_mtime)
+           VALUES ('julie.png', 'julie.png', 'hash-julie-1', 1024, 512, 512, '2026-12-10T00:00:00.000Z')`
+        )
+        .run().lastInsertRowid
+    );
+    const charId = Number(
+      ctx.db
+        .prepare(`INSERT INTO characters (name, portrait_image_id) VALUES ('Julie', ?)`)
+        .run(imgId).lastInsertRowid
+    );
+    const localModelId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO models (name, filename, model_type, civitai_id, civitai_version_id)
+           VALUES ('Julie LoRA', 'julie.safetensors', 'lora', '8888', '88881')`
+        )
+        .run().lastInsertRowid
+    );
+    ctx.db
+      .prepare(`INSERT INTO character_loras (character_id, model_id, lora_name) VALUES (?, ?, 'julie.safetensors')`)
+      .run(charId, localModelId);
+    ctx.db
+      .prepare(
+        `INSERT INTO image_characters (image_id, image_content_hash, character_id, status)
+         VALUES (?, 'hash-julie-1', ?, 'confirmed')`
+      )
+      .run(imgId, charId);
+
+    // Snapshots with an offline gap between Dec 20 and Dec 23
+    const snapInsert = ctx.db.prepare(`
+      INSERT INTO civitai_model_metric_snapshots (
+        civitai_model_id, captured_at, download_count, thumbs_up_count, photo_reaction_count
+      ) VALUES (?, ?, ?, ?, ?)
+    `);
+    snapInsert.run('8888', '2026-12-19T12:00:00.000Z', 100, 4, 40);
+    snapInsert.run('8888', '2026-12-20T12:00:00.000Z', 105, 4, 42);
+    snapInsert.run('8888', '2026-12-23T12:00:00.000Z', 120, 4, 50);
+    snapInsert.run('8888', '2026-12-24T12:00:00.000Z', 127, 4, 52);
+
+    // Post 9001: in BOTH account_posts and drafts (deduped, merges title + local thumb + authoritative time) on gap day Dec 21
+    ctx.db
+      .prepare(
+        `INSERT INTO civitai_account_posts (
+          civitai_post_id, username, published_url, thumbnail_url, image_count,
+          reaction_count, comment_count, post_created_at, model_version_ids_json
+        ) VALUES
+          (9001, 'creator1', 'https://civitai.com/posts/9001', 'https://img/9001.jpg', 3, 18, 2, '2026-12-21T12:00:00.000Z', '["88881"]'),
+          (9002, 'creator1', 'https://civitai.com/posts/9002', 'https://img/9002.jpg', 1, 9, 0, '2026-12-01T12:00:00.000Z', '["88881"]')`
+      )
+      .run();
+    ctx.db
+      .prepare(
+        `INSERT INTO image_civitai_drafts (
+          image_id, image_content_hash, civitai_post_id, draft_url, title,
+          model_version_id, status, reaction_count, created_at
+        ) VALUES
+          (?, 'hash-julie-1', 9001, 'https://civitai.com/posts/9001', 'Winter Cafe Set', 88881, 'published', 18, '2026-12-21T10:00:00.000Z'),
+          (?, 'hash-julie-1', 9003, 'https://civitai.com/posts/9003', 'Portrait Study', NULL, 'published', 7, '2026-12-21T14:00:00.000Z')`
+      )
+      .run(imgId, imgId);
+
+    const nowMs = Date.parse('2026-12-24T18:00:00.000Z');
+    const weekHist = getCivitaiModelPerformanceHistory('8888', 'week', nowMs);
+
+    // Week window includes Dec 21 posts (9001 + character-matched 9003), excludes Dec 1 post (9002)
+    assert.equal(weekHist.postMarkers.length, 2);
+    assert.equal(weekHist.postMarkers[0].postId, 9001);
+    assert.equal(weekHist.postMarkers[0].title, 'Winter Cafe Set');
+    assert.equal(weekHist.postMarkers[0].thumbnailUrl, `/api/images/${imgId}/thumbnail`);
+    assert.equal(weekHist.postMarkers[0].imageCount, 3);
+    assert.equal(weekHist.postMarkers[1].postId, 9003);
+
+    // Month window includes all 3 posts sorted chronologically
+    const monthHist = getCivitaiModelPerformanceHistory('8888', 'month', nowMs);
+    assert.equal(monthHist.postMarkers.length, 3);
+    assert.deepEqual(
+      monthHist.postMarkers.map((p) => p.postId),
+      [9002, 9001, 9003]
+    );
+
+    // Verify true time-scaled layout: Dec 20 -> Dec 23 gap is 3x Dec 19 -> Dec 20, and close Dec 21 posts cluster
+    const { buildTimeScaledChartLayout } = await import(
+      '../src/components/civitai/analytics/civitaiModelChartScale.ts'
+    );
+    const layout = buildTimeScaledChartLayout({
+      buckets: weekHist.buckets,
+      postMarkers: weekHist.postMarkers,
+      period: 'week',
+      padLeft: 46,
+      plotW: 500,
+    });
+    const [pt19, pt20, pt23] = layout.bucketPoints;
+    const step1Day = pt20.x - pt19.x;
+    const gap3Days = pt23.x - pt20.x;
+    assert.ok(Math.abs(gap3Days / step1Day - 3) < 0.05);
+    assert.equal(layout.postClusters.length, 1);
+    assert.equal(layout.postClusters[0].posts.length, 2);
+    assert.ok(layout.postClusters[0].x > pt20.x && layout.postClusters[0].x < pt23.x);
+  });
 });

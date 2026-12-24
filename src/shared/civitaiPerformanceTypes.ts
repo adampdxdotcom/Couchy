@@ -62,12 +62,24 @@ export interface CivitaiModelHistoryBucket {
   photoReactionsDelta: number;
 }
 
+export interface CivitaiModelPostMarker {
+  postId: number;
+  postedAt: string;
+  title: string | null;
+  imageCount: number;
+  reactionCount: number;
+  commentCount: number;
+  thumbnailUrl: string | null;
+  civitaiUrl: string;
+}
+
 export interface CivitaiModelPerformanceHistoryResponse {
   civitaiModelId: string;
   period: CivitaiPerformancePeriod;
   firstTrackedAt: string | null;
   snapshotCount: number;
   buckets: CivitaiModelHistoryBucket[];
+  postMarkers: CivitaiModelPostMarker[];
 }
 
 export type CivitaiGrowthMetricKey =

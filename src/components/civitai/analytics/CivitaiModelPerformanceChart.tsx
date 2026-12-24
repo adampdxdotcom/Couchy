@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2, TrendingUp } from 'lucide-react';
+import { Camera, Loader2, TrendingUp } from 'lucide-react';
 import { api } from '../../../api/client.ts';
 import type {
   CivitaiModelHistoryBucket,
@@ -8,6 +8,8 @@ import type {
 } from '../../../shared/apiTypes.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 import { formatCompactNumber as formatCompact } from '../civitaiFormatters.ts';
+import { buildTimeScaledChartLayout } from './civitaiModelChartScale.ts';
+import { CivitaiModelPostMarkerPopover } from './CivitaiModelPostMarkerPopover.tsx';
 
 interface CivitaiModelPerformanceChartProps {
   civitaiModelId: string;
@@ -55,8 +57,8 @@ function getBucketValue(bucket: CivitaiModelHistoryBucket, series: SeriesKey, mo
 }
 
 /**
- * Interactive D/W/M/Y performance chart displaying Downloads, Model Thumbs Up,
- * and separated Photo Reactions from Couchy's local SQLite snapshot history.
+ * Interactive D/W/M/Y time-scaled performance chart displaying Downloads, Model Thumbs Up,
+ * separated Photo Reactions, and clickable Photo Post markers from Couchy's local SQLite history.
  */
 export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChartProps> = ({
   civitaiModelId,
@@ -69,10 +71,13 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
     thumbsUp: true,
     photoReactions: true,
   });
+  const [showPostMarkers, setShowPostMarkers] = useState<boolean>(true);
   const [history, setHistory] = useState<CivitaiModelPerformanceHistoryResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
+  const [pinnedClusterId, setPinnedClusterId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +89,8 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
       setIsLoading(true);
       setError(null);
       setHoveredIdx(null);
+      setHoveredClusterId(null);
+      setPinnedClusterId(null);
     }
 
     api
@@ -111,6 +118,7 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
   }, [civitaiModelId, period, refreshToken]);
 
   const buckets = history?.buckets ?? [];
+  const postMarkers = history?.postMarkers ?? [];
   // Default to Cumulative Total when only 1 baseline point exists, otherwise Growth (+)
   const activeMode: ValueMode = modeOverride ?? (buckets.length > 1 ? 'delta' : 'total');
   const activeSeriesKeys = (Object.keys(SERIES_META) as SeriesKey[]).filter((k) => visibleSeries[k]);
@@ -118,16 +126,15 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
   const toggleSeries = (key: SeriesKey) => {
     setVisibleSeries((prev) => {
       const next = { ...prev, [key]: !prev[key] };
-      // Ensure at least one series stays visible
       if (!next.downloads && !next.thumbsUp && !next.photoReactions) return prev;
       return next;
     });
   };
 
-  // Chart geometry
+  // Chart geometry (extra top padding accommodates photo-post pin badges cleanly)
   const width = 640;
-  const height = 205;
-  const pad = { top: 14, right: 16, bottom: 26, left: 46 };
+  const height = 212;
+  const pad = { top: 22, right: 16, bottom: 26, left: 46 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
@@ -146,22 +153,30 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
     };
   }, [buckets, activeSeriesKeys, activeMode]);
 
-  const xForIndex = (idx: number) => {
-    if (buckets.length <= 1) return pad.left + plotW / 2;
-    return pad.left + (idx / (buckets.length - 1)) * plotW;
-  };
+  const layout = useMemo(
+    () =>
+      buildTimeScaledChartLayout({
+        buckets,
+        postMarkers: showPostMarkers ? postMarkers : [],
+        period,
+        padLeft: pad.left,
+        plotW,
+      }),
+    [buckets, postMarkers, showPostMarkers, period, pad.left, plotW]
+  );
+
   const yForValue = (val: number) => pad.top + plotH - (val / Math.max(1, maxVal)) * plotH;
 
-  const xTickIndices = useMemo(() => {
-    if (buckets.length <= 6) return buckets.map((_, i) => i);
-    const step = Math.ceil((buckets.length - 1) / 5);
-    const idxs: number[] = [];
-    for (let i = 0; i < buckets.length; i += step) idxs.push(i);
-    if (idxs[idxs.length - 1] !== buckets.length - 1) idxs.push(buckets.length - 1);
-    return idxs;
-  }, [buckets]);
-
   const focusedBucket = hoveredIdx !== null ? buckets[hoveredIdx] ?? null : buckets[buckets.length - 1] ?? null;
+  const activeClusterId = pinnedClusterId ?? hoveredClusterId;
+  const activeCluster = useMemo(
+    () =>
+      showPostMarkers && activeClusterId
+        ? layout.postClusters.find((c) => c.id === activeClusterId) ?? null
+        : null,
+    [showPostMarkers, activeClusterId, layout.postClusters]
+  );
+
   const trackedSince = history?.firstTrackedAt
     ? new Date(history.firstTrackedAt).toLocaleDateString(undefined, {
         month: 'short',
@@ -169,6 +184,18 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
         year: 'numeric',
       })
     : null;
+
+  const handleSvgMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (layout.bucketPoints.length === 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const svgX = ((e.clientX - rect.left) / rect.width) * width;
+    if (svgX < pad.left - 8 || svgX > width - pad.right + 8) {
+      setHoveredIdx(null);
+      return;
+    }
+    setHoveredIdx(layout.findNearestBucketIdx(svgX));
+  };
 
   return (
     <div className="space-y-3">
@@ -226,7 +253,7 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
         </div>
       </div>
 
-      {/* Separated Series Toggles + Live Readout */}
+      {/* Separated Series Toggles + Photo Post Markers Toggle + Live Readout */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-1.5">
           {(Object.keys(SERIES_META) as SeriesKey[]).map((key) => {
@@ -248,6 +275,31 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowPostMarkers((prev) => {
+                if (prev) {
+                  setHoveredClusterId(null);
+                  setPinnedClusterId(null);
+                }
+                return !prev;
+              });
+            }}
+            title="Show vertical markers where photos of this model were posted on Civitai"
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+              showPostMarkers && postMarkers.length > 0
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                : 'border-zinc-800 bg-zinc-950/60 text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <Camera className="w-3 h-3" />
+            <span>Photo Posts</span>
+            {postMarkers.length > 0 && (
+              <span className="text-[10px] font-mono opacity-80">({postMarkers.length})</span>
+            )}
+          </button>
         </div>
 
         {focusedBucket && (
@@ -278,21 +330,25 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
       {/* Chart Canvas */}
       <div className="relative rounded-lg bg-zinc-950/80 border border-zinc-800/80 px-2 pt-2 pb-1">
         {isLoading && !history ? (
-          <div className="h-[205px] flex items-center justify-center gap-2 text-zinc-400 text-xs">
+          <div className="h-[212px] flex items-center justify-center gap-2 text-zinc-400 text-xs">
             <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
             <span>Loading history…</span>
           </div>
         ) : error ? (
-          <div className="h-[205px] flex items-center justify-center text-rose-300 text-xs">{error}</div>
+          <div className="h-[212px] flex items-center justify-center text-rose-300 text-xs">{error}</div>
         ) : buckets.length === 0 ? (
-          <div className="h-[205px] flex items-center justify-center text-zinc-500 text-xs">
+          <div className="h-[212px] flex items-center justify-center text-zinc-500 text-xs">
             No snapshots recorded for this model yet.
           </div>
         ) : (
           <svg
             viewBox={`0 0 ${width} ${height}`}
             className="w-full h-auto block select-none"
-            onMouseLeave={() => setHoveredIdx(null)}
+            onMouseMove={handleSvgMouseMove}
+            onMouseLeave={() => {
+              setHoveredIdx(null);
+              setHoveredClusterId(null);
+            }}
           >
             {/* Horizontal hairline gridlines + Y labels */}
             {yTicks.map((tick) => {
@@ -320,12 +376,31 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
               );
             })}
 
-            {/* Series lines + points */}
+            {/* Photo post vertical guide lines (behind data lines for visual clarity) */}
+            {showPostMarkers &&
+              layout.postClusters.map((cluster) => {
+                const isActive = activeClusterId === cluster.id;
+                return (
+                  <line
+                    key={`guide-${cluster.id}`}
+                    x1={cluster.x}
+                    y1={pad.top - 4}
+                    x2={cluster.x}
+                    y2={pad.top + plotH}
+                    stroke="#f59e0b"
+                    strokeOpacity={isActive ? 0.85 : 0.35}
+                    strokeWidth={isActive ? 1.5 : 1}
+                    strokeDasharray="3 3"
+                  />
+                );
+              })}
+
+            {/* Series lines + points on true time scale */}
             {activeSeriesKeys.map((seriesKey) => {
               const color = SERIES_META[seriesKey].color;
-              const pts = buckets.map((b, i) => ({
-                x: xForIndex(i),
-                y: yForValue(getBucketValue(b, seriesKey, activeMode)),
+              const pts = layout.bucketPoints.map((pt) => ({
+                x: pt.x,
+                y: yForValue(getBucketValue(pt.bucket, seriesKey, activeMode)),
               }));
               const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
               const areaPath =
@@ -366,12 +441,12 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
               );
             })}
 
-            {/* Hover vertical guide */}
-            {hoveredIdx !== null && buckets[hoveredIdx] && (
+            {/* Hover vertical guide on nearest snapshot bucket */}
+            {hoveredIdx !== null && layout.bucketPoints[hoveredIdx] && (
               <line
-                x1={xForIndex(hoveredIdx)}
+                x1={layout.bucketPoints[hoveredIdx].x}
                 y1={pad.top}
-                x2={xForIndex(hoveredIdx)}
+                x2={layout.bucketPoints[hoveredIdx].x}
                 y2={pad.top + plotH}
                 stroke="#52525b"
                 strokeWidth={1}
@@ -379,38 +454,95 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
               />
             )}
 
-            {/* X-axis tick labels */}
-            {xTickIndices.map((idx) => (
+            {/* Interactive photo post top pins (rendered on top for crisp hit targets) */}
+            {showPostMarkers &&
+              layout.postClusters.map((cluster) => {
+                const isActive = activeClusterId === cluster.id;
+                const count = cluster.posts.length;
+                const pinY = pad.top - 10;
+                return (
+                  <g
+                    key={`pin-${cluster.id}`}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredClusterId(cluster.id)}
+                    onMouseLeave={() => setHoveredClusterId((prev) => (prev === cluster.id ? null : prev))}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPinnedClusterId((prev) => (prev === cluster.id ? null : cluster.id));
+                    }}
+                  >
+                    {/* Generous invisible hit strip along the pin & upper guide */}
+                    <rect
+                      x={cluster.x - 10}
+                      y={2}
+                      width={20}
+                      height={26}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={cluster.x}
+                      cy={pinY}
+                      r={isActive ? 7.5 : 6}
+                      fill={isActive ? '#f59e0b' : '#27272a'}
+                      stroke="#f59e0b"
+                      strokeWidth={isActive ? 1.5 : 1.2}
+                    />
+                    {count > 1 ? (
+                      <text
+                        x={cluster.x}
+                        y={pinY + 3}
+                        textAnchor="middle"
+                        className={`text-[8.5px] font-mono font-bold ${
+                          isActive ? 'fill-zinc-950' : 'fill-amber-300'
+                        }`}
+                      >
+                        {count}
+                      </text>
+                    ) : (
+                      <circle
+                        cx={cluster.x}
+                        cy={pinY}
+                        r={2}
+                        fill={isActive ? '#09090b' : '#fbbf24'}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+
+            {/* Evenly spaced time-scaled X-axis ticks */}
+            {layout.xTicks.map((tick, idx) => (
               <text
-                key={idx}
-                x={xForIndex(idx)}
+                key={`${tick.label}-${idx}`}
+                x={tick.x}
                 y={height - 6}
-                textAnchor="middle"
+                textAnchor={
+                  idx === 0
+                    ? 'start'
+                    : idx === layout.xTicks.length - 1
+                      ? 'end'
+                      : 'middle'
+                }
                 className="fill-zinc-500 text-[10px] font-mono"
               >
-                {buckets[idx].label}
+                {tick.label}
               </text>
             ))}
-
-            {/* Invisible hover hit zones per bucket */}
-            {buckets.map((_, i) => {
-              const cx = xForIndex(i);
-              const sliceW = buckets.length > 1 ? plotW / (buckets.length - 1) : plotW;
-              return (
-                <rect
-                  key={i}
-                  x={Math.max(pad.left, cx - sliceW / 2)}
-                  y={pad.top}
-                  width={Math.max(12, sliceW)}
-                  height={plotH}
-                  fill="transparent"
-                  onMouseEnter={() => setHoveredIdx(i)}
-                />
-              );
-            })}
           </svg>
         )}
       </div>
+
+      {/* Hovered or pinned Photo Post detail strip */}
+      {activeCluster && (
+        <CivitaiModelPostMarkerPopover
+          cluster={activeCluster}
+          isPinned={pinnedClusterId === activeCluster.id}
+          onClose={() => {
+            setPinnedClusterId(null);
+            setHoveredClusterId(null);
+          }}
+        />
+      )}
 
       {/* Local Tracking Status Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
@@ -420,6 +552,9 @@ export const CivitaiModelPerformanceChart: React.FC<CivitaiModelPerformanceChart
             : `Local snapshot history · ${history?.snapshotCount.toLocaleString()} snapshots${
                 trackedSince ? ` since ${trackedSince}` : ''
               }`}
+          {showPostMarkers && postMarkers.length > 0 && (
+            <span className="text-amber-300/80"> · Hover or click any amber pin for photo post details</span>
+          )}
         </span>
         <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
           {period === 'day' ? '24h' : period === 'week' ? '7d' : period === 'month' ? '30d' : '12m'}

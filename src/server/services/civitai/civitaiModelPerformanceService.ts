@@ -4,6 +4,7 @@ import {
   type CivitaiCreatorModelsDeps,
 } from './civitaiCreatorModelsService.ts';
 import { recordCivitaiModelVersionMetricSnapshots } from './civitaiTelemetrySnapshotsService.ts';
+import { getCivitaiModelPostMarkers } from './civitaiModelPostMarkers.ts';
 import { parseUtcMs } from './civitaiParseUtils.ts';
 import type {
   CivitaiModelHistoryBucket,
@@ -473,16 +474,6 @@ export function getCivitaiModelPerformanceHistory(
     `)
     .all(modelId) as SnapshotRow[];
 
-  if (rows.length === 0) {
-    return {
-      civitaiModelId: modelId,
-      period,
-      firstTrackedAt: null,
-      snapshotCount: 0,
-      buckets: [],
-    };
-  }
-
   const windowSpanMs: Record<CivitaiPerformancePeriod, number> = {
     day: 24 * 60 * 60 * 1000,
     week: 7 * 24 * 60 * 60 * 1000,
@@ -490,6 +481,22 @@ export function getCivitaiModelPerformanceHistory(
     year: 365 * 24 * 60 * 60 * 1000,
   };
   const windowStartMs = nowMs - windowSpanMs[period];
+  const postMarkers = getCivitaiModelPostMarkers({
+    civitaiModelId: modelId,
+    windowStartMs,
+    nowMs,
+  });
+
+  if (rows.length === 0) {
+    return {
+      civitaiModelId: modelId,
+      period,
+      firstTrackedAt: null,
+      snapshotCount: 0,
+      buckets: [],
+      postMarkers,
+    };
+  }
 
   let baselineBeforeWindow: SnapshotRow | null = null;
   const inWindow: Array<{ row: SnapshotRow; tsMs: number }> = [];
@@ -526,6 +533,7 @@ export function getCivitaiModelPerformanceHistory(
           photoReactionsDelta: 0,
         },
       ],
+      postMarkers,
     };
   }
 
@@ -571,5 +579,6 @@ export function getCivitaiModelPerformanceHistory(
     firstTrackedAt: rows[0].captured_at,
     snapshotCount: rows.length,
     buckets,
+    postMarkers,
   };
 }
