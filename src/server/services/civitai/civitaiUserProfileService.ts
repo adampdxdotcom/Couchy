@@ -1,4 +1,3 @@
-import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { getCivitaiHeaders } from './civitaiHttpClient.ts';
 import { CivitaiMcpClient } from './civitaiMcpClient.ts';
@@ -14,104 +13,42 @@ import {
   getCivitaiAppSetting as getAppSetting,
   setCivitaiAppSetting as setAppSetting,
 } from './civitaiParseUtils.ts';
-import { toSafeHttpUrl } from './civitaiUrlAndDomain.ts';
+import {
+  clearCivitaiUserProfileCache,
+  DAILY_PROFILE_SYNC_HOUR_PT,
+  DAILY_PROFILE_SYNC_MINUTE_PT,
+  getInMemoryProfileCache,
+  getLastDailyProfileSyncDate,
+  getPacificClockParts,
+  readPersistedProfileCache,
+  setInMemoryProfileCache,
+  setLastDailyProfileSyncDate,
+  writePersistedProfileCache,
+  type CivitaiUserProfileDeps,
+} from './civitaiUserProfileCache.ts';
+import {
+  buildDisconnectedUserProfileResponse,
+  extractBadgesAndNameplate,
+  extractLinks,
+  fetchJsonWithTimeout,
+  readCouchyCivitaiSummary,
+  resolveCivitaiImageUrl,
+  stripHtmlToText,
+  toFiniteNumberOrNull,
+  unwrapTrpcPayload,
+} from './civitaiUserProfileParser.ts';
 import type {
-  CivitaiUserProfileBadge,
-  CivitaiUserProfileLink,
   CivitaiUserProfileResponse,
   CivitaiUserProfileStats,
 } from '../../../shared/apiTypes.ts';
 
-const PROFILE_CACHE_KEY = 'civitai_profile_cache_json';
-const PROFILE_CACHE_KEY_TAG = 'civitai_profile_cache_key_tag';
-const PROFILE_DAILY_SYNC_DATE_KEY = 'civitai_profile_daily_sync_date';
-export const DAILY_PROFILE_SYNC_HOUR_PT = 17;
-export const DAILY_PROFILE_SYNC_MINUTE_PT = 45;
-
-const CIVITAI_IMAGE_CDN_BASE = 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA';
-
-let cachedProfile: { fetchedAt: number; keyPrefix: string; data: CivitaiUserProfileResponse } | null =
-  null;
-
-export interface CivitaiUserProfileDeps {
-  apiKey?: string;
-  fetchFn?: typeof fetch;
-  whoamiFn?: () => Promise<{
-    userId?: number | null;
-    username: string | null;
-    tier?: string | null;
-    muted?: boolean;
-    isOnboarded?: boolean;
-    isModerator?: boolean;
-    raw?: Record<string, any> | null;
-  }>;
-}
-
-/** Clears cached Civitai user profile from memory and SQLite (for tests or key changes). */
-export function clearCivitaiUserProfileCache(): void {
-  cachedProfile = null;
-  try {
-    db.prepare(
-      `DELETE FROM app_settings WHERE key IN (?, ?, ?)`
-    ).run(PROFILE_CACHE_KEY, PROFILE_CACHE_KEY_TAG, PROFILE_DAILY_SYNC_DATE_KEY);
-  } catch {
-    // Ignore if DB not initialized
-  }
-}
-
-/** Returns current Pacific calendar date (`YYYY-MM-DD`) and minutes since midnight in America/Los_Angeles. */
-export function getPacificClockParts(now: Date = new Date()): {
-  dateKey: string;
-  hour: number;
-  minute: number;
-  totalMinutes: number;
-} {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const parts = formatter.formatToParts(now);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
-  const year = get('year');
-  const month = get('month');
-  const day = get('day');
-  const rawHour = Number(get('hour'));
-  const hour = rawHour === 24 ? 0 : rawHour;
-  const minute = Number(get('minute'));
-  return {
-    dateKey: `${year}-${month}-${day}`,
-    hour,
-    minute,
-    totalMinutes: hour * 60 + minute,
-  };
-}
-
-function readPersistedProfileCache(keyPrefix: string): CivitaiUserProfileResponse | null {
-  try {
-    if (getAppSetting(PROFILE_CACHE_KEY_TAG) !== keyPrefix) return null;
-    const raw = getAppSetting(PROFILE_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CivitaiUserProfileResponse;
-    if (!parsed || typeof parsed !== 'object' || !parsed.connected) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function writePersistedProfileCache(keyPrefix: string, data: CivitaiUserProfileResponse): void {
-  try {
-    setAppSetting(PROFILE_CACHE_KEY_TAG, keyPrefix);
-    setAppSetting(PROFILE_CACHE_KEY, JSON.stringify(data));
-  } catch {
-    // Non-fatal if settings write fails
-  }
-}
+export {
+  clearCivitaiUserProfileCache,
+  DAILY_PROFILE_SYNC_HOUR_PT,
+  DAILY_PROFILE_SYNC_MINUTE_PT,
+  getPacificClockParts,
+  type CivitaiUserProfileDeps,
+};
 
 /**
  * Checks whether the daily 5:45 PM PT profile/badges/leaderboard sync is due (or if no cached
@@ -120,7 +57,11 @@ function writePersistedProfileCache(keyPrefix: string, data: CivitaiUserProfileR
 export async function syncDailyCivitaiProfileIfDue(options?: {
   now?: Date;
   deps?: CivitaiUserProfileDeps;
-}): Promise<{ ran: boolean; connected: boolean; reason: 'initial' | 'daily_1745_pt' | 'cached' | 'no_key' }> {
+}): Promise<{
+  ran: boolean;
+  connected: boolean;
+  reason: 'initial' | 'daily_1745_pt' | 'cached' | 'no_key';
+}> {
   const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
   if (!apiKey) {
     return { ran: false, connected: false, reason: 'no_key' };
@@ -131,7 +72,7 @@ export async function syncDailyCivitaiProfileIfDue(options?: {
   const pt = getPacificClockParts(now);
   const targetMinutes = DAILY_PROFILE_SYNC_HOUR_PT * 60 + DAILY_PROFILE_SYNC_MINUTE_PT;
   const hasCache = Boolean(readPersistedProfileCache(keyPrefix));
-  const lastDailyDate = getAppSetting(PROFILE_DAILY_SYNC_DATE_KEY);
+  const lastDailyDate = getLastDailyProfileSyncDate();
   const isPastDailySlot = pt.totalMinutes >= targetMinutes;
   const dailySlotDue = isPastDailySlot && lastDailyDate !== pt.dateKey;
 
@@ -151,207 +92,11 @@ export async function syncDailyCivitaiProfileIfDue(options?: {
       writePersistedProfileCache(keyPrefix, profile);
     }
     if (isPastDailySlot) {
-      setAppSetting(PROFILE_DAILY_SYNC_DATE_KEY, pt.dateKey);
+      setLastDailyProfileSyncDate(pt.dateKey);
     }
   }
 
   return { ran: true, connected: profile.connected, reason };
-}
-
-/** Resolves either a full Civitai URL or a bare Civitai CDN image UUID into a renderable image URL. */
-function resolveCivitaiImageUrl(raw: unknown, opts?: { original?: boolean }): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const direct = toSafeHttpUrl(trimmed);
-  if (direct) return direct;
-  // Civitai tRPC often returns bare image UUIDs for avatars, banners, and cosmetic badges
-  if (/^[a-zA-Z0-9_-]{12,}$/.test(trimmed)) {
-    return opts?.original
-      ? `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/original=true/${encodeURIComponent(trimmed)}`
-      : `${CIVITAI_IMAGE_CDN_BASE}/${encodeURIComponent(trimmed)}/width=450/${encodeURIComponent(trimmed)}.jpeg`;
-  }
-  return null;
-}
-
-/** Strips HTML tags cleanly into readable plain text for bios/descriptions. */
-function stripHtmlToText(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return cleaned || null;
-}
-
-function toFiniteNumberOrNull(val: unknown): number | null {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-function readCouchyCivitaiSummary(): CivitaiUserProfileResponse['couchySummary'] {
-  const charRow = db
-    .prepare(
-      `SELECT
-         COUNT(*) AS totalCount,
-         SUM(CASE WHEN COALESCE(allow_civitai_share, 0) = 1 THEN 1 ELSE 0 END) AS eligibleCount
-       FROM characters
-       WHERE COALESCE(is_retired, 0) = 0`
-    )
-    .get() as { totalCount?: number; eligibleCount?: number } | undefined;
-
-  const draftRow = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftCount
-       FROM image_civitai_drafts`
-    )
-    .get() as { draftCount?: number } | undefined;
-
-  const publishedPostsRow = db
-    .prepare(
-      `SELECT COUNT(*) AS publishedCount FROM (
-         SELECT civitai_post_id FROM image_civitai_drafts WHERE status = 'published'
-         UNION
-         SELECT civitai_post_id FROM civitai_account_posts
-       )`
-    )
-    .get() as { publishedCount?: number } | undefined;
-
-  const modelRow = db
-    .prepare(
-      `SELECT COUNT(*) AS ownCount FROM models WHERE COALESCE(is_own_civitai_upload, 0) = 1`
-    )
-    .get() as { ownCount?: number } | undefined;
-
-  return {
-    eligibleCharacterCount: Number(charRow?.eligibleCount || 0),
-    totalCharacterCount: Number(charRow?.totalCount || 0),
-    sharedDraftCount: Number(draftRow?.draftCount || 0),
-    publishedPostCount: Number(publishedPostsRow?.publishedCount || 0),
-    ownUploadedModelsCount: Number(modelRow?.ownCount || 0),
-  };
-}
-
-async function fetchJsonWithTimeout(
-  url: string,
-  headers: Record<string, string>,
-  fetchFn: typeof fetch,
-  timeoutMs = 6000
-): Promise<any | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchFn(url, { headers, signal: controller.signal });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function unwrapTrpcPayload(raw: any): any | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const data = raw?.result?.data;
-  if (!data || typeof data !== 'object') return null;
-  return data.json ?? data;
-}
-
-function extractBadgesAndNameplate(profileObj: any): {
-  badges: CivitaiUserProfileBadge[];
-  nameplate: { name: string | null; color: string | null } | null;
-} {
-  const badgeEntries: Array<{
-    badge: CivitaiUserProfileBadge;
-    sortTimeMs: number;
-    sortNumericId: number;
-    originalIndex: number;
-  }> = [];
-  const seenBadgeKeys = new Set<string>();
-  let nameplate: { name: string | null; color: string | null } | null = null;
-
-  const cosmetics: any[] = Array.isArray(profileObj?.cosmetics) ? profileObj.cosmetics : [];
-  for (let idx = 0; idx < cosmetics.length; idx++) {
-    const entry = cosmetics[idx];
-    const cosmetic = entry?.cosmetic ?? entry;
-    if (!cosmetic || typeof cosmetic !== 'object') continue;
-    const type = String(cosmetic.type || '').toLowerCase();
-    const data = cosmetic.data && typeof cosmetic.data === 'object' ? cosmetic.data : {};
-
-    if (type === 'badge') {
-      const id = cosmetic.id ?? cosmetic.name ?? `badge-${badgeEntries.length}`;
-      const name = String(cosmetic.name || data.name || 'Badge').trim();
-      const dedupeKey = `${id}:${name.toLowerCase()}`;
-      if (seenBadgeKeys.has(dedupeKey)) continue;
-      seenBadgeKeys.add(dedupeKey);
-
-      const rawDate =
-        entry?.obtainedAt ??
-        entry?.equippedAt ??
-        cosmetic?.availableStart ??
-        cosmetic?.createdAt ??
-        null;
-      const parsedTime = rawDate ? Date.parse(String(rawDate)) : NaN;
-      const numericId = Number(cosmetic.id);
-
-      badgeEntries.push({
-        badge: {
-          id,
-          name,
-          description: stripHtmlToText(cosmetic.description ?? data.description),
-          imageUrl: resolveCivitaiImageUrl(data.url ?? cosmetic.url, { original: true }),
-          animated: Boolean(data.animated),
-        },
-        sortTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
-        sortNumericId: Number.isFinite(numericId) ? numericId : 0,
-        originalIndex: idx,
-      });
-    } else if (type === 'nameplate' && !nameplate) {
-      const color =
-        typeof data.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(data.color.trim())
-          ? data.color.trim()
-          : null;
-      nameplate = {
-        name: typeof cosmetic.name === 'string' ? cosmetic.name.trim() : null,
-        color,
-      };
-    }
-  }
-
-  // Order badges newest-first (acquisition/equipped timestamp, then higher cosmetic ID)
-  badgeEntries.sort((a, b) => {
-    if (b.sortTimeMs !== a.sortTimeMs) return b.sortTimeMs - a.sortTimeMs;
-    if (b.sortNumericId !== a.sortNumericId) return b.sortNumericId - a.sortNumericId;
-    return a.originalIndex - b.originalIndex;
-  });
-
-  return { badges: badgeEntries.map((item) => item.badge), nameplate };
-}
-
-function extractLinks(profileObj: any): CivitaiUserProfileLink[] {
-  const rawLinks = Array.isArray(profileObj?.links) ? profileObj.links : [];
-  const result: CivitaiUserProfileLink[] = [];
-  const seen = new Set<string>();
-  for (const item of rawLinks) {
-    const safeUrl = toSafeHttpUrl(item?.url);
-    if (!safeUrl || seen.has(safeUrl)) continue;
-    seen.add(safeUrl);
-    result.push({
-      url: safeUrl,
-      type: typeof item?.type === 'string' && item.type.trim() ? item.type.trim() : 'Website',
-    });
-  }
-  return result;
 }
 
 /**
@@ -375,59 +120,18 @@ export async function getCivitaiUserProfile(options?: {
   };
 
   if (!hasCivitaiKey) {
-    return {
-      hasCivitaiKey: false,
-      connected: false,
-      error: 'CIVITAI_API_KEY is not configured.',
-      syncedAt: new Date().toISOString(),
-      userId: null,
-      username: null,
-      tier: null,
-      status: null,
-      isMember: false,
-      subscriptions: [],
-      isOnboarded: null,
-      muted: false,
-      isModerator: false,
-      createdAt: null,
-      avatarUrl: null,
-      coverImageUrl: null,
-      bio: null,
-      location: null,
-      nameplate: null,
-      badges: [],
-      leaderboardRanks: [],
-      leaderboardRanksByDomain: {
-        'civitai.com': [],
-        'civitai.red': [],
-      },
-      links: [],
-      stats: {
-        uploadCount: null,
-        followerCount: null,
-        followingCount: null,
-        downloadCount: null,
-        thumbsUpCount: null,
-        generationCount: null,
-        tippedAmountCount: null,
-        leaderboardPosition: null,
-        leaderboardId: null,
-      },
-      profileUrl: null,
-      accountSettingsUrl: 'https://civitai.com/user/account',
-      couchySummary,
-      eligibleCharacterStats,
-    };
+    return buildDisconnectedUserProfileResponse(couchySummary, eligibleCharacterStats);
   }
 
   const keyPrefix = apiKey.slice(0, 8);
   if (!options?.forceRefresh && !options?.deps) {
-    if (cachedProfile && cachedProfile.keyPrefix === keyPrefix) {
-      return { ...cachedProfile.data, ...creatorScoreFields, couchySummary, eligibleCharacterStats };
+    const inMemory = getInMemoryProfileCache(keyPrefix);
+    if (inMemory) {
+      return { ...inMemory, ...creatorScoreFields, couchySummary, eligibleCharacterStats };
     }
     const persisted = readPersistedProfileCache(keyPrefix);
     if (persisted) {
-      cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: persisted };
+      setInMemoryProfileCache(keyPrefix, persisted);
       return { ...persisted, ...creatorScoreFields, couchySummary, eligibleCharacterStats };
     }
   }
@@ -553,7 +257,9 @@ export async function getCivitaiUserProfile(options?: {
     tippedAmountCount: toFiniteNumberOrNull(
       statsObj.tippedAmountCountAllTime ?? statsObj.tippedAmountCount
     ),
-    leaderboardPosition: toFiniteNumberOrNull(rankObj.leaderboardRank ?? rankObj.leaderboardPosition),
+    leaderboardPosition: toFiniteNumberOrNull(
+      rankObj.leaderboardRank ?? rankObj.leaderboardPosition
+    ),
     leaderboardId:
       typeof rankObj.leaderboardId === 'string' && rankObj.leaderboardId.trim()
         ? rankObj.leaderboardId.trim()
@@ -573,7 +279,6 @@ export async function getCivitaiUserProfile(options?: {
     // Do not fabricate a .com featured rank into .red if .red returned no positions
     featuredLeaderboardPosition: null,
   });
-  const leaderboardRanks = comLeaderboardRanks;
 
   const response: CivitaiUserProfileResponse = {
     hasCivitaiKey: true,
@@ -585,7 +290,8 @@ export async function getCivitaiUserProfile(options?: {
     userId: resolvedUserId,
     username,
     tier,
-    status: typeof restMe?.status === 'string' && restMe.status.trim() ? restMe.status.trim() : null,
+    status:
+      typeof restMe?.status === 'string' && restMe.status.trim() ? restMe.status.trim() : null,
     isMember: Boolean(restMe?.isMember || (tier && tier.toLowerCase() !== 'free')),
     subscriptions,
     isOnboarded: whoami ? Boolean(whoami.isOnboarded) : null,
@@ -613,7 +319,7 @@ export async function getCivitaiUserProfile(options?: {
         : null,
     nameplate,
     badges,
-    leaderboardRanks,
+    leaderboardRanks: comLeaderboardRanks,
     leaderboardRanksByDomain: {
       'civitai.com': comLeaderboardRanks,
       'civitai.red': redLeaderboardRanks,
@@ -636,7 +342,7 @@ export async function getCivitaiUserProfile(options?: {
   }
 
   if (!options?.deps && connected) {
-    cachedProfile = { fetchedAt: Date.now(), keyPrefix, data: response };
+    setInMemoryProfileCache(keyPrefix, response);
     writePersistedProfileCache(keyPrefix, response);
   }
 
