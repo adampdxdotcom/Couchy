@@ -1,40 +1,32 @@
-import { appConfig } from '../config.ts';
 import { db } from '../db.ts';
-import { logger } from '../logger.ts';
-import {
-  COUCHY_COMFY_CLIENT_ID,
-  invalidateComfyQueueCache,
-  isBatchCancelled,
-  markPromptsCancelled,
-  markPromptSubmitted,
-  notifyImageIndexed,
-  recordComfyExecutionError,
-} from './comfyuiLiveMonitor.ts';
-import { pollComfyPromptCompletion } from './comfyuiService.ts';
+import { invalidateComfyQueueCache, isBatchCancelled } from './comfyuiLiveMonitor.ts';
 import { normalizeBatchCharacterIds, parseBatchCharacterIds } from './characterBatchUtils.ts';
 import {
-  copyImageMetadataToDerivedImage,
   createUploadedInspirationFromImageId,
   indexUploadedInspirationImage,
 } from './scannerService.ts';
 import {
-  attachGenerationItemOutputToSeries,
-  preserveFailedGenerationConversation,
-} from './seriesService.ts';
-import {
-  compileUpscaleWorkflow,
-  compileWorkflowForGeneration,
   computeDimensionsFromMegapixels,
-  findInlineUpscaleNodes,
   getWorkflowDefaults,
 } from './workflowCompilerService.ts';
+import {
+  listGenerationBatches,
+  touchBatchPendingItems,
+  isPendingGenerationItemActive,
+} from './generation/generationBatchQuery.ts';
+import { submitItemToComfyUi } from './generation/generationItemSubmitter.ts';
 import {
   normalizeResolutionSelectorRatio,
   type GenerationBatchRecord,
   type GenerationLoraSelection,
   type QuickGenChatMessage,
 } from '../../shared/types.ts';
-import { getErrorMessage } from '../../shared/errorUtils.ts';
+
+export {
+  listGenerationBatches,
+  touchBatchPendingItems,
+  isPendingGenerationItemActive,
+};
 
 export interface DispatchGenerationBatchInput {
   characterId?: number | null;
@@ -64,322 +56,6 @@ export interface PendingBatchSlot {
   itemId: number;
   itemIndex: number;
   seed: string;
-}
-
-/**
- * Lists recent generation batches with their individual item records and resolved thumbnails.
- */
-export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
-  const batchRows = db
-    .prepare(
-      `SELECT gb.*, c.name as character_name, w.name as workflow_name
-       FROM generation_batches gb
-       LEFT JOIN characters c ON c.id = gb.character_id
-       LEFT JOIN workflows w ON w.id = gb.workflow_id
-       ORDER BY gb.id DESC
-       LIMIT ?`
-    )
-    .all(limit) as any[];
-
-  const allCharIds = new Set<number>();
-  const batchCharIdsMap = new Map<number, number[]>();
-  for (const b of batchRows) {
-    const ids = parseBatchCharacterIds(b.character_ids_json, b.character_id);
-    batchCharIdsMap.set(b.id, ids);
-    for (const id of ids) allCharIds.add(id);
-  }
-
-  const charNameById = new Map<number, string>();
-  if (allCharIds.size > 0) {
-    const idsList = Array.from(allCharIds);
-    const placeholders = idsList.map(() => '?').join(',');
-    for (const row of db
-      .prepare(`SELECT id, name FROM characters WHERE id IN (${placeholders})`)
-      .all(...idsList) as { id: number; name: string }[]) {
-      charNameById.set(row.id, row.name);
-    }
-  }
-
-  const itemStmt = db.prepare(
-    `SELECT gi.*, i.id as resolved_image_id
-     FROM generation_items gi
-     LEFT JOIN images i ON i.id = gi.output_image_id
-     WHERE gi.batch_id = ?
-     ORDER BY gi.item_index ASC`
-  );
-
-  return batchRows.map((b) => {
-    const items = (itemStmt.all(b.id) as any[]).map((it) => ({
-      id: it.id,
-      batchId: it.batch_id,
-      itemIndex: it.item_index,
-      prompt: it.prompt,
-      negativePrompt: it.negative_prompt || '',
-      seed: it.seed,
-      comfyuiPromptId: it.comfyui_prompt_id,
-      status: it.status,
-      errorMessage: it.error_message,
-      outputImageId: it.resolved_image_id || null,
-      outputThumbnailUrl: it.resolved_image_id
-        ? `/api/images/${it.resolved_image_id}/thumbnail`
-        : null,
-      createdAt: it.created_at,
-      completedAt: it.completed_at,
-    }));
-
-    const resolvedCharIds = batchCharIdsMap.get(b.id) || [];
-    const resolvedNames = resolvedCharIds
-      .map((id) => charNameById.get(id))
-      .filter((name): name is string => Boolean(name));
-
-    return {
-      id: b.id,
-      characterId: resolvedCharIds[0] ?? b.character_id ?? null,
-      ...(resolvedCharIds.length > 0 ? { characterIds: resolvedCharIds } : {}),
-      characterName: resolvedNames.length > 0 ? resolvedNames.join(' · ') : b.character_name || null,
-      workflowId: b.workflow_id,
-      workflowName: b.workflow_name || null,
-      themeTitle: b.theme_title || null,
-      mode: b.mode,
-      totalCount: b.total_count,
-      aspectRatio: b.aspect_ratio || '2:3 (Portrait Photo)',
-      megapixels: Number(b.megapixels ?? 1.0),
-      width: b.width,
-      height: b.height,
-      createdAt: b.created_at,
-      items,
-    };
-  });
-}
-
-/**
- * Tracks a submitted generation item via the unified ComfyUI poller, chaining
- * `upscale_workflow.json` only if a legacy workflow without inline upscale ran >3MP.
- */
-function trackGenerationItem(
-  itemId: number,
-  promptId: string,
-  characterIds: number[],
-  fallbackUpscaleMp?: number,
-  baseImageId?: number | null
-): void {
-  pollComfyPromptCompletion({
-    promptId,
-    characterId: characterIds[0] ?? null,
-    characterIds,
-    onSuccess: async ({ firstImageId, firstOutputSpec }) => {
-      if (fallbackUpscaleMp && fallbackUpscaleMp > 3.0 && firstOutputSpec) {
-        try {
-          const upscalePayload = compileUpscaleWorkflow({
-            imageFilename: firstOutputSpec.filename,
-            subfolder: firstOutputSpec.subfolder,
-            targetMegapixels: fallbackUpscaleMp,
-          });
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
-          const upRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              prompt: upscalePayload,
-              client_id: COUCHY_COMFY_CLIENT_ID,
-            }),
-          });
-          clearTimeout(timer);
-
-          if (upRes.ok) {
-            const upData = (await upRes.json()) as { prompt_id?: string };
-            if (upData.prompt_id) {
-              db.prepare(
-                `UPDATE generation_items
-                 SET comfyui_prompt_id = ?, output_image_id = COALESCE(?, output_image_id)
-                 WHERE id = ?`
-              ).run(upData.prompt_id, firstImageId, itemId);
-              markPromptSubmitted(upData.prompt_id);
-              trackGenerationItem(itemId, upData.prompt_id, characterIds, undefined, firstImageId);
-              return;
-            }
-          }
-        } catch (upErr) {
-          console.warn('Automatic upscale pass failed, falling back to 3MP base image:', upErr);
-        }
-      }
-
-      if (baseImageId && firstImageId && baseImageId !== firstImageId) {
-        copyImageMetadataToDerivedImage(baseImageId, firstImageId);
-      }
-
-      const resolvedOutputImageId = firstImageId ?? baseImageId ?? null;
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'completed', output_image_id = COALESCE(?, output_image_id), completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(resolvedOutputImageId, itemId);
-
-      if (resolvedOutputImageId) {
-        try {
-          attachGenerationItemOutputToSeries(itemId, resolvedOutputImageId);
-        } catch (seriesErr) {
-          logger.warn(
-            'ComfyUI',
-            `Failed to attach generated image #${resolvedOutputImageId} to series`,
-            seriesErr
-          );
-        }
-      }
-      logger.info(
-        'ComfyUI',
-        `Completed generation item #${itemId} (${promptId}) -> image #${resolvedOutputImageId ?? 'none'}`
-      );
-    },
-    onError: (errMsg) => {
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'failed', error_message = ?, completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(errMsg, itemId);
-      const recovery = preserveFailedGenerationConversation(itemId);
-      recordComfyExecutionError({
-        promptId,
-        message: errMsg,
-        recovery,
-      });
-      notifyImageIndexed();
-    },
-    onTimeout: () => {
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'failed',
-             error_message = 'Job left ComfyUI queue or timed out before completing',
-             completed_at = datetime('now')
-         WHERE id = ? AND status IN ('pending', 'submitted')`
-      ).run(itemId);
-    },
-  });
-}
-
-async function submitItemToComfyUi(params: {
-  batchId: number;
-  itemId: number;
-  prompt: string;
-  seed: string;
-  workflowId: number;
-  aspectRatio: string;
-  megapixels: number;
-  steps?: number;
-  width: number;
-  height: number;
-  loras: GenerationLoraSelection[];
-  checkpointName: string | null;
-  triggerWord?: string;
-  negativePrompt?: string;
-  characterId?: number | null;
-  characterIds?: number[];
-}): Promise<void> {
-  const {
-    batchId,
-    itemId,
-    prompt,
-    seed,
-    workflowId,
-    aspectRatio,
-    megapixels,
-    steps,
-    width,
-    height,
-    loras,
-    checkpointName,
-    triggerWord,
-    negativePrompt,
-    characterId,
-    characterIds,
-  } = params;
-  const resolvedCharacterIds = normalizeBatchCharacterIds(characterIds, characterId);
-
-  try {
-    const apiPayload = compileWorkflowForGeneration({
-      workflowId,
-      positivePrompt: prompt,
-      triggerWord: triggerWord !== undefined ? String(triggerWord) : undefined,
-      negativePrompt: (negativePrompt || '').trim(),
-      seed,
-      aspectRatio,
-      megapixels,
-      steps,
-      width,
-      height,
-      loras,
-      checkpointName: checkpointName || undefined,
-    });
-    const hasInlineUpscale = Boolean(findInlineUpscaleNodes(apiPayload));
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const comfyRes = await fetch(`${appConfig.comfyuiUrl}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        prompt: apiPayload,
-        client_id: COUCHY_COMFY_CLIENT_ID,
-      }),
-    });
-    clearTimeout(timer);
-
-    if (!comfyRes.ok) {
-      const errText = await comfyRes.text();
-      throw new Error(`ComfyUI HTTP ${comfyRes.status}: ${errText}`);
-    }
-
-    const data = (await comfyRes.json()) as { prompt_id?: string };
-    const promptId = data.prompt_id || `prompt-${Date.now()}-${itemId}`;
-
-    // If the user cancelled this batch while /prompt was in flight, immediately remove it
-    if (isBatchCancelled(batchId)) {
-      markPromptsCancelled([promptId], batchId);
-      fetch(`${appConfig.comfyuiUrl}/queue`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ delete: [promptId] }),
-      }).catch(() => {});
-      db.prepare(
-        `UPDATE generation_items
-         SET comfyui_prompt_id = ?, status = 'cancelled', error_message = 'Cancelled by user', completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(promptId, itemId);
-      return;
-    }
-
-    db.prepare(
-      `UPDATE generation_items
-       SET comfyui_prompt_id = ?, status = 'submitted'
-       WHERE id = ?`
-    ).run(promptId, itemId);
-    markPromptSubmitted(promptId);
-
-    trackGenerationItem(
-      itemId,
-      promptId,
-      resolvedCharacterIds,
-      megapixels > 3.0 && !hasInlineUpscale ? megapixels : undefined
-    );
-    logger.info(
-      'ComfyUI',
-      `Submitted batch #${batchId} item #${itemId} (${promptId}) [${width}x${height}]`
-    );
-  } catch (err: unknown) {
-    const errMsg = getErrorMessage(err, 'Failed to submit to ComfyUI');
-    logger.error('ComfyUI', `Failed to submit batch #${batchId} item #${itemId}`, errMsg);
-    if (db.open) {
-      db.prepare(
-        `UPDATE generation_items
-         SET status = 'failed', error_message = ?, completed_at = datetime('now')
-         WHERE id = ?`
-      ).run(errMsg, itemId);
-      preserveFailedGenerationConversation(itemId);
-    }
-  }
 }
 
 /**
@@ -594,30 +270,6 @@ export async function dispatchGenerationBatch(
   return pendingSlots.length > 0
     ? { batch: createdBatch, batches, pendingSlots }
     : { batch: createdBatch, batches };
-}
-
-/**
- * Refreshes timestamps on remaining pending slots while background prompt generation is active
- * so live ghost-card tracking does not treat multi-shot LLM waits as orphaned jobs.
- */
-export function touchBatchPendingItems(batchId: number): void {
-  if (!db.open || batchId <= 0) return;
-  db.prepare(
-    `UPDATE generation_items
-     SET created_at = datetime('now')
-     WHERE batch_id = ? AND status = 'pending'`
-  ).run(batchId);
-}
-
-/**
- * Checks whether a pre-allocated progressive batch slot is still pending (not individually cancelled).
- */
-export function isPendingGenerationItemActive(itemId: number): boolean {
-  if (!db.open || itemId <= 0) return false;
-  const row = db
-    .prepare(`SELECT status FROM generation_items WHERE id = ?`)
-    .get(itemId) as { status?: string } | undefined;
-  return row?.status === 'pending';
 }
 
 /**
