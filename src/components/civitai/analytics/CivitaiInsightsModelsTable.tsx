@@ -80,7 +80,7 @@ export const CivitaiInsightsModelsTable: React.FC<CivitaiInsightsModelsTableProp
                 </th>
                 <th
                   className="py-2 px-3 font-medium text-right"
-                  title={`Buzz compensation earned over last ${windowDays}d`}
+                  title={`Generation Buzz earned (compensation + tips) over last ${windowDays}d`}
                 >
                   Buzz ({windowDays}d)
                 </th>

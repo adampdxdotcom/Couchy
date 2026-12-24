@@ -35,8 +35,8 @@ const SOURCE_META: Record<CivitaiTelemetrySourceKey, { label: string; descriptio
     description: 'Per-model-version downloads & ratings (piggybacked on model sync)',
   },
   buzz_compensation: {
-    label: 'Daily Gen Comp',
-    description: 'Daily per-version on-site generation Buzz compensation',
+    label: 'Daily Gen Buzz',
+    description: 'Daily per-version generation compensation & tips',
   },
   earn_potential: {
     label: '30d Reach & Jobs',

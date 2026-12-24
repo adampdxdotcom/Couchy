@@ -154,7 +154,7 @@ export const CivitaiBuzzCategoryBreakdown: React.FC<CivitaiBuzzCategoryBreakdown
         <div className="mt-4 pt-3 border-t border-zinc-800/80">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-medium text-zinc-300">
-              Top Model Gen Comp (period)
+              Top Earning Models (Comp + Tips)
             </span>
             <span className="text-[11px] text-zinc-500">By version</span>
           </div>

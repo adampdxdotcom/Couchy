@@ -267,7 +267,7 @@ function getModelHistoryForLlm(
       .prepare(
         `SELECT COALESCE(SUM(total_buzz), 0) AS total
          FROM civitai_buzz_compensation_daily
-         WHERE civitai_version_id IN (${placeholders}) AND comp_date >= ?`
+         WHERE civitai_version_id IN (${placeholders}) AND comp_date >= ? AND account_type != 'cash_cents'`
       )
       .get(...versionIds, cutoffDateYmd) as { total: number } | undefined;
     buzzCompEarnedBuzz = Number(compRow?.total || 0);
@@ -372,7 +372,7 @@ function getPortfolioPeriodForLlm(
     .prepare(
       `SELECT COALESCE(SUM(total_buzz), 0) AS total
        FROM civitai_buzz_compensation_daily
-       WHERE comp_date >= ? AND comp_date <= ?`
+       WHERE comp_date >= ? AND comp_date <= ? AND account_type != 'cash_cents'`
     )
     .get(dateFrom, dateTo) as { total: number } | undefined;
 

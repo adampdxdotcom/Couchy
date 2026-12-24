@@ -275,6 +275,21 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
     }
   }
 
+  // Roll up banked per-version Buzz earned (compensation + generation tips, excluding cash)
+  const earnedBuzzByVersion = new Map<string, number>();
+  const earnedBuzzRows = db
+    .prepare(
+      `SELECT civitai_version_id, COALESCE(SUM(total_buzz), 0) AS total
+       FROM civitai_buzz_compensation_daily
+       WHERE account_type != 'cash_cents'
+       GROUP BY civitai_version_id`
+    )
+    .all() as Array<{ civitai_version_id: string; total: number }>;
+  for (const row of earnedBuzzRows) {
+    const vid = String(row.civitai_version_id || '').trim();
+    if (vid) earnedBuzzByVersion.set(vid, Math.max(0, Math.round(Number(row.total || 0))));
+  }
+
   const enriched: CivitaiUploadedModelPerformanceItem[] = uploads.items.map((item) => {
     const localIds = new Set<number>(modelIdsByCivitaiId.get(item.civitaiId) || []);
     const versionIdSet = new Set<string>();
@@ -329,6 +344,11 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
       }
     }
 
+    let bankedBuzzEarned = 0;
+    for (const vid of versionIdSet) {
+      bankedBuzzEarned += earnedBuzzByVersion.get(vid) || 0;
+    }
+
     return {
       civitaiId: item.civitaiId,
       name: item.name,
@@ -344,7 +364,7 @@ export async function getCivitaiUploadedModelsPerformance(options?: {
         thumbsDownCount: Math.max(0, Number(item.stats.thumbsDownCount || 0)),
         collectedCount: Math.max(0, Number(item.stats.collectedCount || 0)),
         commentCount: Math.max(0, Number(item.stats.commentCount || 0)),
-        tippedAmountCount: Math.max(0, Number(item.stats.tippedAmountCount || 0)),
+        tippedAmountCount: Math.max(0, Number(item.stats.tippedAmountCount || 0), bankedBuzzEarned),
         generationCount: Math.max(0, Number(item.stats.generationCount || 0)),
         photoReactionCount,
         photoCommentCount,

@@ -12,6 +12,7 @@ interface ScheduledImageThumbProps {
   imgClassName?: string;
   iconClassName?: string;
   badgeText?: string | null;
+  badgeClassName?: string;
 }
 
 /**
@@ -24,6 +25,7 @@ export const ScheduledImageThumb: React.FC<ScheduledImageThumbProps> = ({
   imgClassName = 'w-full h-full object-cover',
   iconClassName = 'w-3.5 h-3.5 text-sky-400/80',
   badgeText = null,
+  badgeClassName = 'text-sky-200',
 }) => {
   const [failed, setFailed] = useState(false);
 
@@ -45,7 +47,7 @@ export const ScheduledImageThumb: React.FC<ScheduledImageThumbProps> = ({
         <ImageIcon className={iconClassName} aria-hidden="true" />
       )}
       {badgeText && (
-        <span className="absolute bottom-0 right-0 px-0.5 bg-zinc-950/90 text-[8px] font-mono text-sky-200 leading-tight">
+        <span className={`absolute bottom-0 right-0 px-1 py-0.5 bg-zinc-950/90 text-[8px] font-mono leading-tight ${badgeClassName}`}>
           {badgeText}
         </span>
       )}

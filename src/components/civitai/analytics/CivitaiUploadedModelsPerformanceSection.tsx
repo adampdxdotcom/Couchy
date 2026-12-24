@@ -435,7 +435,7 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
               </div>
             </div>
 
-            <div>
+            <div title="Generation Buzz earned (compensation + generation tips)">
               <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
                 {selectedModel.stats.generationCount > 0 ? (
                   <>
@@ -445,7 +445,7 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
                 ) : (
                   <>
                     <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Buzz Tipped</span>
+                    <span>Buzz Earned</span>
                   </>
                 )}
               </div>

@@ -22,6 +22,7 @@ import type {
 import type { ScheduledReleaseEntry } from './civitaiScheduleCalendarUtils.ts';
 import { CivitaiScheduleCalendarPicker } from './CivitaiScheduleCalendarPicker.tsx';
 import { ScheduledImageThumb } from './CivitaiScheduleDayTooltip.tsx';
+import { useCivitaiModelPreviewImage } from './useCivitaiModelPreviewImage.ts';
 import {
   formatDateTimeLabel,
   getDefaultScheduleLocalValue,
@@ -93,6 +94,11 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
   const [localError, setLocalError] = useState<string | null>(null);
   const [upcomingExpanded, setUpcomingExpanded] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const modelPreview = useCivitaiModelPreviewImage(
+    selectedEntry?.modelId,
+    selectedEntry?.versionId ?? selectedEntry?.versionIds?.[0] ?? null,
+    Boolean(selectedEntry && selectedEntry.kind === 'model')
+  );
 
   useEffect(() => {
     setLocalError(null);
@@ -415,11 +421,33 @@ export const CivitaiCalendarSidePanel: React.FC<CivitaiCalendarSidePanelProps> =
           )}
         </div>
       ) : (
-        <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          {selectedEntry.modelId && (
-            <span className="font-mono text-zinc-500">Model #{selectedEntry.modelId}</span>
-          )}
-          {selectedEntry.baseModel && <span>Base: {selectedEntry.baseModel}</span>}
+        <div className="space-y-1.5">
+          {modelPreview.isLoading ? (
+            <div className="w-full h-24 rounded-lg border border-amber-500/25 bg-zinc-900/80 flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400/70" />
+              <span>Loading preview…</span>
+            </div>
+          ) : modelPreview.url ? (
+            <ScheduledImageThumb
+              src={modelPreview.url}
+              alt={selectedEntry.label}
+              className={`w-full min-h-[96px] max-h-44 rounded-lg border bg-zinc-900 ${
+                isPastEntry ? 'border-amber-500/25' : 'border-amber-500/35'
+              }`}
+              imgClassName="w-full max-h-44 object-contain"
+              iconClassName="w-7 h-7 text-amber-400/70"
+              badgeClassName="text-amber-200"
+              badgeText={
+                modelPreview.imageCount > 1 ? `${modelPreview.imageCount} images` : null
+              }
+            />
+          ) : null}
+          <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {selectedEntry.modelId && (
+              <span className="font-mono text-zinc-500">Model #{selectedEntry.modelId}</span>
+            )}
+            {selectedEntry.baseModel && <span>Base: {selectedEntry.baseModel}</span>}
+          </div>
         </div>
       )}
 

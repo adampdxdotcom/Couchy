@@ -8,6 +8,7 @@ import {
   readBuzzSyncMeta,
   syncCivitaiBuzzLedger,
 } from '../services/civitai/civitaiBuzzSyncService.ts';
+import { syncCivitaiBuzzCompensationIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
 import type {
   CivitaiBuzzAccountFilter,
   CivitaiBuzzPeriod,
@@ -70,7 +71,10 @@ civitaiBuzzRouter.post('/sync', async (req, res) => {
       : 90;
     const forceFullRange = Boolean(req.body?.forceFullRange);
 
-    const result = await syncCivitaiBuzzLedger({ backfillDays, forceFullRange });
+    const [result] = await Promise.all([
+      syncCivitaiBuzzLedger({ backfillDays, forceFullRange }),
+      syncCivitaiBuzzCompensationIfDue({ force: !onlyIfStale }).catch(() => 0),
+    ]);
     res.json(result);
   } catch (err: unknown) {
     res.status(500).json({ error: getErrorMessage(err, 'Failed to sync Civitai Buzz ledger.') });

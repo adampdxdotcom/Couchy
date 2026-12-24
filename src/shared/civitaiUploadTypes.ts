@@ -338,6 +338,10 @@ export interface CivitaiModelEditDetailsResponse {
     url: string;
     images: CivitaiEditablePostImage[];
   } | null;
+  /** First showcase image URL (falls back to version images if post lookup is empty). */
+  coverImageUrl?: string | null;
+  /** Total showcase image count for the selected version. */
+  coverImageCount?: number;
   linkedCharacter: {
     id: number;
     name: string;

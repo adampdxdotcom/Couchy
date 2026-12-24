@@ -92,6 +92,8 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
       const url = String(input);
       if (url.includes('buzz.getDailyBuzzCompensation')) {
         compCalls.push(url);
+        const decoded = decodeURIComponent(url);
+        const isTip = decoded.includes('"source":"tip"');
         return makeJsonResponse({
           result: {
             data: {
@@ -102,7 +104,7 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
                     id: 90011,
                     name: 'v1.0',
                     modelName: 'Donna LoRA',
-                    data: [{ createdAt: '2026-12-12', total: 350 }],
+                    data: [{ createdAt: '2026-12-12', total: isTip ? 120 : 350 }],
                     cashData: [],
                   },
                 ],
@@ -179,8 +181,30 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
 
     assert.equal(first.errors.length, 0);
     assert.equal(first.ranSources.length, 5);
-    // First run backfills current + previous 2 months
-    assert.equal(compCalls.length, 3);
+    // First run backfills current + previous 2 months for both compensation and generation tips
+    assert.equal(compCalls.length, 6);
+    assert.equal(
+      compCalls.filter((u) => decodeURIComponent(u).includes('"source":"compensation"')).length,
+      3
+    );
+    assert.equal(
+      compCalls.filter((u) => decodeURIComponent(u).includes('"source":"tip"')).length,
+      3
+    );
+
+    const sourcesSaved = ctx.db
+      .prepare(
+        `SELECT source, SUM(total_buzz) AS total
+         FROM civitai_buzz_compensation_daily
+         WHERE civitai_version_id = '90011'
+         GROUP BY source
+         ORDER BY source ASC`
+      )
+      .all() as Array<{ source: string; total: number }>;
+    assert.deepEqual(sourcesSaved, [
+      { source: 'compensation', total: 350 },
+      { source: 'tip', total: 120 },
+    ]);
 
     // Immediate second non-forced call respects cooldowns
     const second = await collectorSvc.syncCivitaiTelemetryIfDue({
@@ -194,8 +218,64 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
     assert.equal(status.highlights.users30d, 148);
     assert.equal(status.highlights.jobs30d, 2450);
     assert.equal(status.highlights.creatorScore, 8420);
+    assert.equal(status.highlights.buzzCompTotal30d, 470);
     assert.equal(status.highlights.trackedViewEntities, 1);
-    assert.ok(status.totalRows >= 8);
+    assert.ok(status.totalRows >= 9);
+  });
+
+  it('auto-backfills generation tips on existing compensation-only installs and refreshes prior month during rollover', async () => {
+    // Simulate legacy install: compensation rows exist, no tip rows, and next_due_at is still in the future
+    ctx.db.prepare(`DELETE FROM civitai_buzz_compensation_daily WHERE source = 'tip'`).run();
+    ctx.db
+      .prepare(
+        `UPDATE civitai_telemetry_collector_state
+         SET status = 'active', next_due_at = '2026-12-20T00:00:00.000Z', meta_json = NULL
+         WHERE source_key = 'buzz_compensation'`
+      )
+      .run();
+
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = decodeURIComponent(String(input));
+      calls.push(url);
+      const isTip = url.includes('"source":"tip"');
+      return makeJsonResponse({
+        result: {
+          data: {
+            json: {
+              hasPublishedResources: true,
+              resources: [
+                {
+                  id: 90022,
+                  name: 'v1.0',
+                  modelName: 'Clara LoRA',
+                  data: [{ createdAt: '2026-12-14', total: isTip ? 24 : 23 }],
+                  cashData: [],
+                },
+              ],
+            },
+          },
+        },
+      });
+    };
+
+    // Even with force=false and future next_due_at, upgrade backfill runs once (1 comp month + 3 tip months)
+    const upserted = await collectorSvc.syncCivitaiBuzzCompensationIfDue({
+      force: false,
+      deps: { apiKey: 'test-key', fetchFn: mockFetch, nowIso: '2026-12-15T12:00:00.000Z' },
+    });
+    assert.ok(upserted > 0);
+    assert.equal(calls.filter((u) => u.includes('"source":"compensation"')).length, 1);
+    assert.equal(calls.filter((u) => u.includes('"source":"tip"')).length, 3);
+
+    // Month rollover (Jan 2): refreshes current + prior month for both sources (2 + 2 = 4 calls)
+    calls.length = 0;
+    await collectorSvc.syncCivitaiBuzzCompensationIfDue({
+      force: true,
+      deps: { apiKey: 'test-key', fetchFn: mockFetch, nowIso: '2027-01-02T12:00:00.000Z' },
+    });
+    assert.equal(calls.filter((u) => u.includes('"source":"compensation"')).length, 2);
+    assert.equal(calls.filter((u) => u.includes('"source":"tip"')).length, 2);
   });
 
   it('backs off gracefully when /api/v1/creator/engagement returns HTTP 404 (rollout gated)', async () => {
@@ -257,7 +337,14 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
             data: {
               json: {
                 items: [
-                  { id: 1001, rank: { collectedCountAllTime: 24, generationCountAllTime: 95 } },
+                  {
+                    id: 1001,
+                    rank: {
+                      collectedCountAllTime: 24,
+                      generationCountAllTime: 95,
+                      tippedAmountCountAllTime: 60,
+                    },
+                  },
                 ],
               },
             },
@@ -271,6 +358,10 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
               json: {
                 id: 1002,
                 rank: { collectedCountAllTime: 11, generationCountAllTime: 37 },
+                modelVersions: [
+                  { id: 2001, rank: { earnedAmountAllTime: 23 } },
+                  { id: 2002, rank: { earnedAmountAllTime: 24 } },
+                ],
               },
             },
           },
@@ -286,9 +377,13 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
       fetchFn: mockFetch,
     });
     assert.equal(enrichedCount, 2);
+    assert.equal((entries[0].model.stats as any).downloadCount, 120);
     assert.equal((entries[0].model.stats as any).collectedCount, 24);
     assert.equal((entries[0].model.stats as any).generationCount, 95);
+    assert.equal((entries[0].model.stats as any).tippedAmountCount, 60);
+    assert.equal((entries[1].model.stats as any).downloadCount, 80);
     assert.equal((entries[1].model.stats as any).collectedCount, 11);
     assert.equal((entries[1].model.stats as any).generationCount, 37);
+    assert.equal((entries[1].model.stats as any).tippedAmountCount, 47);
   });
 });

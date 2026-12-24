@@ -80,12 +80,25 @@ describe('civitaiModelPerformanceService', () => {
 
   it('returns ALL uploaded models (character-linked and unlinked) with separated model vs photo reactions', async () => {
     ctx.db.prepare('DELETE FROM civitai_model_metric_snapshots').run();
+    ctx.db.prepare('DELETE FROM civitai_buzz_compensation_daily').run();
     ctx.db.prepare('DELETE FROM image_civitai_drafts').run();
     ctx.db.prepare('DELETE FROM image_characters').run();
     ctx.db.prepare('DELETE FROM character_loras').run();
     ctx.db.prepare('DELETE FROM characters').run();
     ctx.db.prepare('DELETE FROM models').run();
     ctx.db.prepare('DELETE FROM images').run();
+
+    // Seed banked Buzz (23 compensation + 24 generation tips = 47; cash_cents excluded) for version 6002
+    ctx.db
+      .prepare(
+        `INSERT INTO civitai_buzz_compensation_daily (
+          comp_date, civitai_version_id, account_type, source, model_name, version_name, total_buzz
+        ) VALUES
+          ('2026-12-01', '6002', 'yellow', 'compensation', 'Neon Lighting Style', 'v1.0', 23),
+          ('2026-12-01', '6002', 'yellow', 'tip', 'Neon Lighting Style', 'v1.0', 24),
+          ('2026-12-01', '6002', 'cash_cents', 'licenseFee', 'Neon Lighting Style', 'v1.0', 999)`
+      )
+      .run();
 
     const imgId = Number(
       ctx.db
@@ -224,10 +237,11 @@ describe('civitaiModelPerformanceService', () => {
     assert.equal(aria.stats.generationCount, 310);
     assert.equal(aria.snapshotCount, 1);
 
-    // Non-character uploaded model is still included!
+    // Non-character uploaded model is still included and rolls up banked Comp + Gen Tips Buzz
     assert.equal(neon.linkedCharacter, null);
     assert.equal(neon.stats.downloadCount, 240);
     assert.equal(neon.stats.thumbsUpCount, 31);
+    assert.equal(neon.stats.tippedAmountCount, 47);
     assert.equal(neon.stats.photoReactionCount, 0);
   });
 

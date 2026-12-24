@@ -28,7 +28,10 @@ import {
   getCivitaiCreatorGrowthHistory,
   recordCivitaiCreatorProfileSnapshots,
 } from '../services/civitai/civitaiCreatorGrowthService.ts';
-import { syncCivitaiTelemetryIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
+import {
+  syncCivitaiBuzzCompensationIfDue,
+  syncCivitaiTelemetryIfDue,
+} from '../services/civitai/civitaiTelemetryCollectorService.ts';
 import { getCivitaiTelemetryStatus } from '../services/civitai/civitaiTelemetryStatusService.ts';
 import { buildCivitaiAnalyticsDigest } from '../services/civitai/civitaiAnalyticsDigestService.ts';
 import {
@@ -76,6 +79,8 @@ const VALID_PERIODS = new Set<CivitaiPerformancePeriod>(['day', 'week', 'month',
 civitaiModelsRouter.get('/performance', async (req, res) => {
   try {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    // Fast-path sync: runs immediately on manual refresh or one-time tips backfill (<1ms no-op otherwise)
+    await syncCivitaiBuzzCompensationIfDue({ force: forceRefresh }).catch(() => {});
     const data = await getCivitaiUploadedModelsPerformance({ forceRefresh });
     res.json(data);
   } catch (err) {

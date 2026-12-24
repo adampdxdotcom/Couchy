@@ -4,6 +4,8 @@ import type { CivitaiDomain } from './civitaiUrlAndDomain.ts';
 interface TrpcModelMetricPatch {
   collectedCount: number;
   generationCount: number;
+  tippedAmountCount: number;
+  earnedAmountCount: number;
 }
 
 const MAX_BY_ID_FALLBACKS = 24;
@@ -36,11 +38,28 @@ function extractMetricsFromTrpcModel(raw: any): TrpcModelMetricPatch | null {
     raw.generationCountAllTime,
     raw.generationCount
   );
+  let tippedAmountCount = readNumeric(
+    rank.tippedAmountCountAllTime,
+    stats.tippedAmountCountAllTime,
+    stats.tippedAmountCount,
+    raw.tippedAmountCountAllTime,
+    raw.tippedAmountCount
+  );
+  // Civitai's public model page lightning counter displays version-level earnedAmountAllTime (comp + gen tips)
+  let earnedAmountCount = readNumeric(
+    rank.earnedAmountAllTime,
+    stats.earnedAmountAllTime,
+    stats.earnedAmount,
+    raw.earnedAmountAllTime,
+    raw.earnedAmount
+  );
 
-  // Sum per-version rank counts if model-level rank fields are absent
-  if ((collectedCount === 0 || generationCount === 0) && Array.isArray(raw.modelVersions)) {
+  // Sum per-version rank counts if model-level fields are absent (model.getById exposes earnedAmountAllTime per version)
+  if (Array.isArray(raw.modelVersions) && raw.modelVersions.length > 0) {
     let verCol = 0;
     let verGen = 0;
+    let verTip = 0;
+    let verEarned = 0;
     for (const v of raw.modelVersions) {
       const vr = v?.rank && typeof v.rank === 'object' ? v.rank : {};
       const vs = v?.stats && typeof v.stats === 'object' ? v.stats : {};
@@ -50,12 +69,24 @@ function extractMetricsFromTrpcModel(raw: any): TrpcModelMetricPatch | null {
         vs.generationCountAllTime,
         vs.generationCount
       );
+      verTip += readNumeric(
+        vr.tippedAmountCountAllTime,
+        vs.tippedAmountCountAllTime,
+        vs.tippedAmountCount
+      );
+      verEarned += readNumeric(
+        vr.earnedAmountAllTime,
+        vs.earnedAmountAllTime,
+        vs.earnedAmount
+      );
     }
     if (collectedCount === 0 && verCol > 0) collectedCount = verCol;
     if (generationCount === 0 && verGen > 0) generationCount = verGen;
+    if (tippedAmountCount === 0 && verTip > 0) tippedAmountCount = verTip;
+    if (verEarned > earnedAmountCount) earnedAmountCount = verEarned;
   }
 
-  return { collectedCount, generationCount };
+  return { collectedCount, generationCount, tippedAmountCount, earnedAmountCount };
 }
 
 function applyPatchToModel(model: any, patch: TrpcModelMetricPatch): void {
@@ -73,12 +104,20 @@ function applyPatchToModel(model: any, patch: TrpcModelMetricPatch): void {
       patch.generationCount
     );
   }
+  const bestBuzz = Math.max(patch.tippedAmountCount, patch.earnedAmountCount);
+  if (bestBuzz > 0) {
+    model.stats.tippedAmountCount = Math.max(
+      Number(model.stats.tippedAmountCount || 0),
+      bestBuzz
+    );
+  }
 }
 
 /**
- * Enriches REST `/api/v1/models` records with `collectedCount` and `generationCount`
- * from authenticated Civitai tRPC (`model.getAll`, with `model.getById` fallback),
- * because the v1 REST API omits those two counters.
+ * Enriches REST `/api/v1/models` records with `collectedCount`, `generationCount`,
+ * and combined Buzz (`tippedAmountCount` / `earnedAmountAllTime`) from authenticated
+ * Civitai tRPC (`model.getAll`, with `model.getById` fallback), because the v1 REST API
+ * omits or under-reports those counters.
  */
 export async function enrichCreatorModelsWithTrpcMetrics(params: {
   entries: Array<{ model: any; domain: CivitaiDomain }>;

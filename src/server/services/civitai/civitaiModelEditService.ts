@@ -296,6 +296,18 @@ export async function getCivitaiModelEditDetails(
       : 'Created';
   const normalizedType = normalizeCivitaiModelType(rawModel.type);
 
+  // Resolve a cover preview from the attached post, falling back to version.images on published models
+  const rawSelectedVersion =
+    rawVersions.find((v) => Number(v?.id) === selectedVersion?.id) ?? rawVersions[0] ?? null;
+  const fallbackVersionImages: string[] = Array.isArray(rawSelectedVersion?.images)
+    ? rawSelectedVersion.images
+        .map((img: any) => buildCivitaiImagePreviewUrl(String(img?.url || '')))
+        .filter(Boolean)
+    : [];
+  const coverImageUrl = post?.images?.[0]?.url || fallbackVersionImages[0] || null;
+  const coverImageCount =
+    post?.images && post.images.length > 0 ? post.images.length : fallbackVersionImages.length;
+
   return {
     civitaiModelId: Number(rawModel.id),
     name: String(rawModel.name || ''),
@@ -326,6 +338,8 @@ export async function getCivitaiModelEditDetails(
     versions,
     selectedVersionId: selectedVersion?.id ?? null,
     post,
+    coverImageUrl,
+    coverImageCount,
     linkedCharacter: lookupLinkedCharacterForModel(
       Number(rawModel.id),
       versions.map((v) => v.id)

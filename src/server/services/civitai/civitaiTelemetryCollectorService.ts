@@ -47,6 +47,14 @@ function isSourceDue(sourceKey: CivitaiTelemetrySourceKey, nowMs: number, force:
   ) {
     return true;
   }
+  // One-time upgrade backfill: collect generation tips alongside compensation on existing installs
+  if (
+    sourceKey === 'buzz_compensation' &&
+    row.status === 'active' &&
+    (!row.meta_json || !row.meta_json.includes('"tipsBackfilled":true'))
+  ) {
+    return true;
+  }
   const dueMs = parseUtcMs(row.next_due_at);
   return dueMs <= 0 || nowMs >= dueMs;
 }
@@ -89,32 +97,31 @@ function saveCollectorState(params: {
   );
 }
 
+const BUZZ_COMPENSATION_SOURCES = ['compensation', 'tip'] as const;
+type BuzzCompSource = (typeof BUZZ_COMPENSATION_SOURCES)[number];
+
 /**
- * Collects per-model-version daily Buzz compensation from ClickHouse via tRPC.
- * Automatically backfills the previous 2 calendar months on the first run.
+ * Collects per-model-version daily Buzz generation compensation AND generation tips
+ * from ClickHouse via `buzz.getDailyBuzzCompensation`.
+ * Backfills the previous 2 calendar months per source on first run and refreshes the
+ * prior month during the first 5 UTC days of each month to catch late-settled payouts.
  */
 async function collectBuzzCompensation(
   trpc: CivitaiTrpcClient,
   nowMs: number,
   nowIso: string
-): Promise<number> {
-  const existingCount = Number(
-    (
-      db.prepare(`SELECT COUNT(*) AS c FROM civitai_buzz_compensation_daily`).get() as {
-        c: number;
-      }
-    )?.c || 0
-  );
-
-  // Query current month always; backfill prior 2 months on first collection
+): Promise<{ count: number; meta: Record<string, unknown> }> {
   const baseDate = new Date(nowMs);
-  const monthsToQuery = existingCount === 0 ? [0, 1, 2] : [0];
+  const isMonthRolloverWindow = baseDate.getUTCDate() <= 5;
+  const countBySourceStmt = db.prepare(
+    `SELECT COUNT(*) AS c FROM civitai_buzz_compensation_daily WHERE source = ?`
+  );
 
   const upsertStmt = db.prepare(
     `INSERT INTO civitai_buzz_compensation_daily (
        comp_date, civitai_version_id, account_type, source,
        model_name, version_name, total_buzz, updated_at
-     ) VALUES (?, ?, ?, 'compensation', ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(comp_date, civitai_version_id, account_type, source) DO UPDATE SET
        model_name = COALESCE(excluded.model_name, model_name),
        version_name = COALESCE(excluded.version_name, version_name),
@@ -123,63 +130,94 @@ async function collectBuzzCompensation(
   );
 
   let upserted = 0;
+  let tipsSucceeded = false;
 
-  for (const offset of monthsToQuery) {
-    const targetDate = new Date(
-      Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() - offset, 15)
+  for (const source of BUZZ_COMPENSATION_SOURCES) {
+    const existingForSource = Number(
+      (countBySourceStmt.get(source) as { c: number } | undefined)?.c || 0
     );
-    const res = await trpc.query<{
-      resources?: Array<{
-        id: number;
-        name?: string;
-        modelName?: string;
-        data?: Array<{ createdAt: string; total: number }>;
-        cashData?: Array<{ createdAt: string; total: number }>;
-      }>;
-    }>('buzz.getDailyBuzzCompensation', {
-      date: targetDate.toISOString(),
-      source: 'compensation',
-    });
+    const monthsToQuery =
+      existingForSource === 0 ? [0, 1, 2] : isMonthRolloverWindow ? [0, 1] : [0];
 
-    const resources = Array.isArray(res?.resources) ? res.resources : [];
-    const tx = db.transaction(() => {
-      for (const r of resources) {
-        const versionId = String(r.id || '').trim();
-        if (!versionId) continue;
-        for (const pt of Array.isArray(r.data) ? r.data : []) {
-          const day = String(pt.createdAt || '').slice(0, 10);
-          if (!day) continue;
-          upsertStmt.run(
-            day,
-            versionId,
-            'yellow',
-            r.modelName || null,
-            r.name || null,
-            Math.max(0, Math.round(Number(pt.total || 0))),
-            nowIso
-          );
-          upserted += 1;
-        }
-        for (const pt of Array.isArray(r.cashData) ? r.cashData : []) {
-          const day = String(pt.createdAt || '').slice(0, 10);
-          if (!day) continue;
-          upsertStmt.run(
-            day,
-            versionId,
-            'cash_cents',
-            r.modelName || null,
-            r.name || null,
-            Math.max(0, Math.round(Number(pt.total || 0))),
-            nowIso
-          );
-          upserted += 1;
-        }
+    try {
+      for (const offset of monthsToQuery) {
+        const targetDate = new Date(
+          Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() - offset, 15)
+        );
+        const res = await trpc.query<{
+          resources?: Array<{
+            id: number;
+            name?: string;
+            modelName?: string;
+            data?: Array<{ createdAt: string; total: number }>;
+            cashData?: Array<{ createdAt: string; total: number }>;
+          }>;
+        }>('buzz.getDailyBuzzCompensation', {
+          date: targetDate.toISOString(),
+          source,
+        });
+
+        const resources = Array.isArray(res?.resources) ? res.resources : [];
+        const tx = db.transaction(() => {
+          for (const r of resources) {
+            const versionId = String(r.id || '').trim();
+            if (!versionId) continue;
+            for (const pt of Array.isArray(r.data) ? r.data : []) {
+              const day = String(pt.createdAt || '').slice(0, 10);
+              if (!day) continue;
+              upsertStmt.run(
+                day,
+                versionId,
+                'yellow',
+                source,
+                r.modelName || null,
+                r.name || null,
+                Math.max(0, Math.round(Number(pt.total || 0))),
+                nowIso
+              );
+              upserted += 1;
+            }
+            for (const pt of Array.isArray(r.cashData) ? r.cashData : []) {
+              const day = String(pt.createdAt || '').slice(0, 10);
+              if (!day) continue;
+              upsertStmt.run(
+                day,
+                versionId,
+                'cash_cents',
+                source,
+                r.modelName || null,
+                r.name || null,
+                Math.max(0, Math.round(Number(pt.total || 0))),
+                nowIso
+              );
+              upserted += 1;
+            }
+          }
+        });
+        tx();
       }
-    });
-    tx();
+      if (source === 'tip') {
+        tipsSucceeded = true;
+      }
+    } catch (err: unknown) {
+      // Compensation is primary; surface its errors, while keeping generation tips non-fatal
+      if (source === 'compensation') {
+        throw err;
+      }
+      logger.warn(
+        'CivitaiTelemetry',
+        `Generation tips sync skipped: ${getErrorMessage(err, 'request failed')}`
+      );
+    }
   }
 
-  return upserted;
+  const collectedSources: BuzzCompSource[] = tipsSucceeded
+    ? ['compensation', 'tip']
+    : ['compensation'];
+  return {
+    count: upserted,
+    meta: { sources: collectedSources, tipsBackfilled: tipsSucceeded },
+  };
 }
 
 export interface ParsedEarnPotential {
@@ -399,6 +437,71 @@ async function collectCreatorScore(
 }
 
 let isTelemetrySweepRunning = false;
+let inFlightBuzzCompSync: Promise<number> | null = null;
+
+/**
+ * Targeted fast-path collector for `buzz_compensation` (compensation + generation tips).
+ * Used by manual Model Stats / Buzz refreshes and first-load tips backfill without
+ * running the full multi-source telemetry sweep.
+ */
+export async function syncCivitaiBuzzCompensationIfDue(options?: {
+  force?: boolean;
+  deps?: CivitaiTelemetryCollectorDeps;
+}): Promise<number> {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) return 0;
+
+  const force = Boolean(options?.force);
+  const nowIso = options?.deps?.nowIso ?? new Date().toISOString();
+  const nowMs = parseUtcMs(nowIso) || Date.now();
+  if (!isSourceDue('buzz_compensation', nowMs, force)) return 0;
+
+  if (inFlightBuzzCompSync && !options?.deps) {
+    return inFlightBuzzCompSync;
+  }
+
+  const run = async (): Promise<number> => {
+    const trpc = new CivitaiTrpcClient(apiKey, {
+      fetchFn: options?.deps?.fetchFn,
+      timeoutMs: 12_000,
+    });
+    try {
+      const outcome = await collectBuzzCompensation(trpc, nowMs, nowIso);
+      saveCollectorState({
+        sourceKey: 'buzz_compensation',
+        status: 'active',
+        nowIso,
+        succeeded: true,
+        nextDueMs: nowMs + BUZZ_COMP_COOLDOWN_MS,
+        itemsLastRun: outcome.count,
+        lastError: null,
+        meta: outcome.meta,
+      });
+      return outcome.count;
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to collect buzz_compensation');
+      const isGated = getErrorStatus(err) === 404 || getErrorStatus(err) === 403;
+      saveCollectorState({
+        sourceKey: 'buzz_compensation',
+        status: isGated ? 'gated' : 'error',
+        nowIso,
+        succeeded: false,
+        nextDueMs: nowMs + (isGated ? GATED_BACKOFF_COOLDOWN_MS : ERROR_RETRY_COOLDOWN_MS),
+        itemsLastRun: 0,
+        lastError: msg.slice(0, 300),
+      });
+      return 0;
+    }
+  };
+
+  if (options?.deps) {
+    return run();
+  }
+  inFlightBuzzCompSync = run().finally(() => {
+    inFlightBuzzCompSync = null;
+  });
+  return inFlightBuzzCompSync;
+}
 
 /**
  * Runs due background Civitai Creator Dashboard & engagement telemetry collectors.
