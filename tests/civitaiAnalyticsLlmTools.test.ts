@@ -229,7 +229,7 @@ describe('Civitai Insights DB lookup tools & time context', () => {
         chatWithToolsFn: async (req) => {
           callCount += 1;
           if (callCount === 1) {
-            assert.ok(Array.isArray(req.tools) && req.tools.length === 4);
+            assert.ok(Array.isArray(req.tools) && req.tools.length === 5);
             assert.ok(String(req.messages[0].content).includes('2026-12-17'));
             return {
               modelUsed: 'qwen3.6-35b-a3b',

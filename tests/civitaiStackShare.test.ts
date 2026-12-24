@@ -426,18 +426,21 @@ describe('Civitai Stack Draft Sharing', () => {
       { image_id: idA, upload_mode: 'original_png', civitai_post_id: 909090 },
     ]);
 
-    // Verify activity sync uses limit=20
-    let requestedUrl = '';
+    // Verify activity sync queries images endpoint with limit=20 (alongside follow-up post.getEdit checks)
+    const requestedUrls: string[] = [];
     await syncCivitaiActivityForImage(idA, {
       minIntervalMs: 0,
       deps: {
         fetchFn: async (url) => {
-          requestedUrl = String(url);
+          requestedUrls.push(String(url));
           return new Response(JSON.stringify({ items: [] }), { status: 200 });
         },
       },
     });
-    assert.ok(requestedUrl.includes('limit=20'), `Expected limit=20 in sync URL, got: ${requestedUrl}`);
+    assert.ok(
+      requestedUrls.some((u) => u.includes('limit=20')),
+      `Expected limit=20 in one of the sync URLs, got: ${requestedUrls.join(', ')}`
+    );
   });
 
   it('batch-checks eligibility and uploads a Custom Set across stacks & standalone photos in exact cover-first order', async () => {
