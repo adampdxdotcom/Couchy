@@ -110,6 +110,15 @@ export interface DatabaseBackupEntry {
   type: 'sqlite_binary';
 }
 
+export interface DatabaseRestoreResult {
+  restoredFrom: string;
+  safetyBackupFilename: string;
+  sourceSchemaVersion: number;
+  currentSchemaVersion: number;
+  integrityOk: boolean;
+  reauthMayBeRequired: boolean;
+}
+
 export interface DownloadJobRecord {
   id: number;
   provider: string;

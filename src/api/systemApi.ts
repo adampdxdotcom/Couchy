@@ -12,6 +12,7 @@ import type {
   AuthStatusResponse,
   AuthUser,
   DatabaseBackupEntry,
+  DatabaseRestoreResult,
   GenerationReadinessResponse,
   HealthConfigSnapshot,
   HealthResponse,
@@ -115,6 +116,48 @@ export const systemApi = {
 
   getBackupDownloadUrl: (filename: string) =>
     `/api/backups/${encodeURIComponent(filename)}/download`,
+
+  restoreBackupSnapshot: (filename: string) =>
+    requestJson<{ ok: boolean; result: DatabaseRestoreResult }>('/api/backups/restore', {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
+    }),
+
+  restoreBackupUpload: async (
+    file: File
+  ): Promise<{ ok: boolean; result: DatabaseRestoreResult }> => {
+    // Strip non-ASCII chars for safe HTTP header transport; server only uses this for display/logging
+    const headerName = file.name.replace(/[^\x20-\x7E]/g, '_').slice(0, 120) || 'uploaded-backup.db';
+    const res = await fetch('/api/backups/restore-upload', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Requested-With': 'Couchy',
+        'X-Backup-Filename': headerName,
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      let errCode: string | undefined;
+      try {
+        const body = await res.json();
+        if (body.error) errMsg = body.error;
+        if (body.code) errCode = String(body.code);
+      } catch {
+        // ignore parse error
+      }
+      if (res.status === 401 && errCode === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('couchy:auth-required'));
+      }
+      const err = new Error(errMsg) as Error & { code?: string; status?: number };
+      err.code = errCode;
+      err.status = res.status;
+      throw err;
+    }
+    return res.json() as Promise<{ ok: boolean; result: DatabaseRestoreResult }>;
+  },
 
   // Visual Keyword Tagger (WD14 ONNX)
   getVisualTaggerStatus: () => requestJson<VisualTaggerStatus>('/api/tagger/status'),

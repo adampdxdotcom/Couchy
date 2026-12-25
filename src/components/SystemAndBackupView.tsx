@@ -313,6 +313,8 @@ export const SystemAndBackupView: React.FC<SystemAndBackupViewProps> = ({
           integrityOk={sys.integrityOk}
           backups={sys.backups}
           onCreateBackup={sys.handleCreateBackup}
+          onRestoreSnapshot={sys.handleRestoreSnapshot}
+          onRestoreUpload={sys.handleRestoreUpload}
         />
       )}
 

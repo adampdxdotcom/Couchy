@@ -356,6 +356,25 @@ export function useSystemConfigAndTools({
     flashBanner(`Created SQLite backup: ${res.backup.filename}`, 3500);
   };
 
+  const finishRestore = (restoredFrom: string, safetyBackupFilename: string) => {
+    setBackupMsg(
+      `Restored database from ${restoredFrom}. Pre-restore safety backup saved as ${safetyBackupFilename}. Reloading…`
+    );
+    setTimeout(() => {
+      window.location.reload();
+    }, 900);
+  };
+
+  const handleRestoreSnapshot = async (filename: string) => {
+    const res = await api.restoreBackupSnapshot(filename);
+    finishRestore(res.result.restoredFrom, res.result.safetyBackupFilename);
+  };
+
+  const handleRestoreUpload = async (file: File) => {
+    const res = await api.restoreBackupUpload(file);
+    finishRestore(res.result.restoredFrom, res.result.safetyBackupFilename);
+  };
+
   return {
     comfyuiUrl,
     setComfyuiUrl,
@@ -401,5 +420,7 @@ export function useSystemConfigAndTools({
     handleTaggerConfigChange,
     handleTaggerControl,
     handleCreateBackup,
+    handleRestoreSnapshot,
+    handleRestoreUpload,
   };
 }

@@ -78,6 +78,7 @@ async function startServer() {
         { civitaiShowcaseRouter },
         { notifyWorkspaceDataChanged },
         { restoreScheduledBackupsFromSettings },
+        { rejectWhileDatabaseRestoring },
       ] = await Promise.all([
         import('./src/server/db.ts'),
         import('./src/server/services/authService.ts'),
@@ -95,6 +96,7 @@ async function startServer() {
         import('./src/server/routes/civitaiShowcaseRoutes.ts'),
         import('./src/server/services/comfyuiLiveMonitor.ts'),
         import('./src/server/services/backupService.ts'),
+        import('./src/server/services/backupRestoreService.ts'),
       ]);
 
       runMigrations();
@@ -121,6 +123,7 @@ async function startServer() {
         '/generation/civitai-image',
       ]);
 
+      apiApp.use('/api', rejectWhileDatabaseRestoring);
       apiApp.use('/api', attachAuthSession);
       apiApp.use('/api/auth', authRouter);
       apiApp.use('/api', requireAuth);
@@ -203,28 +206,95 @@ async function startServer() {
                 runDirectoryScan,
                 startFilesystemWatcher,
                 startThumbnailHealthScheduler,
+                stopFilesystemWatcher,
+                stopThumbnailHealthScheduler,
               },
               { syncModelInventory },
-              { startModelFilesystemWatcher },
+              { startModelFilesystemWatcher, stopModelFilesystemWatcher },
               { ensureComfyUiWsMonitor },
-              { getTaggerSettings, isTaggerModelDownloaded, startVisualTaggerQueue },
-              { startDownloadScheduler },
-              { scanAndCleanCopiedDownloads, startModelCleanupScheduler },
-              { startLoraHeadshotWatcher },
-              { startCivitaiActivityScheduler },
-              { startCivitaiShowcaseScheduler },
+              { stopComfyUiWsMonitor },
+              {
+                controlVisualTaggerQueue,
+                getTaggerSettings,
+                isTaggerModelDownloaded,
+                startVisualTaggerQueue,
+              },
+              { startDownloadScheduler, stopDownloadScheduler },
+              {
+                scanAndCleanCopiedDownloads,
+                startModelCleanupScheduler,
+                stopModelCleanupScheduler,
+              },
+              { startLoraHeadshotWatcher, stopLoraHeadshotWatcher },
+              { startCivitaiActivityScheduler, stopCivitaiActivityScheduler },
+              { startCivitaiShowcaseScheduler, stopCivitaiShowcaseScheduler },
+              { registerRestoreLifecycleHooks },
             ] = await Promise.all([
               import('./src/server/services/scannerService.ts'),
               import('./src/server/services/modelInventoryService.ts'),
               import('./src/server/services/modelWatcherService.ts'),
               import('./src/server/services/comfyuiLiveMonitor.ts'),
+              import('./src/server/services/liveMonitor/comfyuiTransportMonitor.ts'),
               import('./src/server/services/visualTaggerService.ts'),
               import('./src/server/services/downloadSchedulerService.ts'),
               import('./src/server/services/modelCleanupService.ts'),
               import('./src/server/services/characterDownloadAutomationService.ts'),
               import('./src/server/services/civitai/civitaiActivitySyncService.ts'),
               import('./src/server/services/civitai/civitaiShowcaseSchedulerService.ts'),
+              import('./src/server/services/backupRestoreService.ts'),
             ]);
+
+            const startReconcileTimer = () => {
+              if (reconcileTimer) clearInterval(reconcileTimer);
+              reconcileTimer = setInterval(() => {
+                runDirectoryScan('reconcile').catch(() => {});
+                syncModelInventory().catch(() => {});
+              }, 5 * 60 * 1000);
+            };
+
+            // Pause background writers cleanly during an in-process SQLite restore, then resume & reconcile
+            registerRestoreLifecycleHooks({
+              pauseBackgroundServices: async () => {
+                if (reconcileTimer) {
+                  clearInterval(reconcileTimer);
+                  reconcileTimer = null;
+                }
+                try {
+                  controlVisualTaggerQueue('pause');
+                } catch {
+                  // ignore if tagger is idle
+                }
+                await Promise.all([
+                  Promise.resolve(stopCivitaiActivityScheduler()).catch(() => {}),
+                  Promise.resolve(stopCivitaiShowcaseScheduler()).catch(() => {}),
+                  Promise.resolve(stopModelFilesystemWatcher()).catch(() => {}),
+                  Promise.resolve(stopComfyUiWsMonitor()).catch(() => {}),
+                  Promise.resolve(stopThumbnailHealthScheduler()).catch(() => {}),
+                  Promise.resolve(stopFilesystemWatcher()).catch(() => {}),
+                  Promise.resolve(stopDownloadScheduler()).catch(() => {}),
+                  Promise.resolve(stopModelCleanupScheduler()).catch(() => {}),
+                  Promise.resolve(stopLoraHeadshotWatcher()).catch(() => {}),
+                ]);
+              },
+              resumeBackgroundServices: async () => {
+                startFilesystemWatcher();
+                startModelFilesystemWatcher();
+                ensureComfyUiWsMonitor();
+                startDownloadScheduler();
+                startLoraHeadshotWatcher();
+                startModelCleanupScheduler();
+                startCivitaiActivityScheduler();
+                startCivitaiShowcaseScheduler();
+                startThumbnailHealthScheduler();
+                startReconcileTimer();
+                if (getTaggerSettings().enabled && isTaggerModelDownloaded()) {
+                  startVisualTaggerQueue().catch(() => {});
+                }
+                // Reconcile restored DB entries against files currently on disk
+                runDirectoryScan('reconcile').catch(() => {});
+                syncModelInventory().catch(() => {});
+              },
+            });
 
             backfillMissingImagePrompts(false);
             startFilesystemWatcher();
@@ -245,10 +315,7 @@ async function startServer() {
               startVisualTaggerQueue().catch(() => {});
             }
 
-            reconcileTimer = setInterval(() => {
-              runDirectoryScan('reconcile').catch(() => {});
-              syncModelInventory().catch(() => {});
-            }, 5 * 60 * 1000);
+            startReconcileTimer();
           } catch (err) {
             logger.error('Server', 'Background startup scan error', err);
           }

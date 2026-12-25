@@ -7,6 +7,13 @@ import {
   resolveBackupFilePath,
 } from '../services/backupService.ts';
 import {
+  BackupRestoreError,
+  restoreDatabaseFromSnapshot,
+  restoreDatabaseFromUploadedFile,
+  streamRestoreUploadToTempFile,
+} from '../services/backupRestoreService.ts';
+import { requireRole } from '../middleware/authMiddleware.ts';
+import {
   controlVisualTaggerQueue,
   getVisualTaggerStatus,
   updateVisualTaggerConfig,
@@ -68,6 +75,53 @@ systemMaintenanceRouter.get('/backups/:filename/download', (req, res) => {
   }
   res.setHeader('Content-Type', 'application/octet-stream');
   res.download(filePath, path.basename(filePath));
+});
+
+/**
+ * POST /api/backups/restore
+ * Restores the live SQLite database from an existing stored snapshot in BACKUP_PATH.
+ */
+systemMaintenanceRouter.post('/backups/restore', requireRole('admin'), async (req, res) => {
+  try {
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+    if (!filename) {
+      res.status(400).json({ error: 'Backup filename is required.' });
+      return;
+    }
+    const result = await restoreDatabaseFromSnapshot(filename);
+    res.json({ ok: true, result });
+  } catch (err: unknown) {
+    if (err instanceof BackupRestoreError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: getErrorMessage(err, 'Database restore failed') });
+  }
+});
+
+/**
+ * POST /api/backups/restore-upload
+ * Streams an uploaded SQLite `.db` binary directly to disk, validates it, and restores it live.
+ */
+systemMaintenanceRouter.post('/backups/restore-upload', requireRole('admin'), async (req, res) => {
+  try {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      res.status(415).json({ error: 'Send raw SQLite binary data with Content-Type: application/octet-stream.' });
+      return;
+    }
+    const rawHeaderName = req.headers['x-backup-filename'];
+    const originalFilename = Array.isArray(rawHeaderName) ? rawHeaderName[0] : rawHeaderName;
+    const tempUploadPath = await streamRestoreUploadToTempFile(req);
+    const result = await restoreDatabaseFromUploadedFile(tempUploadPath, originalFilename);
+    res.json({ ok: true, result });
+  } catch (err: unknown) {
+    if (err instanceof BackupRestoreError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: getErrorMessage(err, 'Uploaded database restore failed') });
+  }
 });
 
 /**

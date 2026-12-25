@@ -28,14 +28,53 @@ import { migrationsV50 } from './db/migrationsV50.ts';
 import { seedPromptsAndLlmSettings } from './db/seedPromptsAndLlm.ts';
 import { seedWorkflowsAndInstances } from './db/seedWorkflowsAndInstances.ts';
 
-/**
- * Initialize SQLite database in WAL mode with foreign keys enabled.
- */
-export const db = new Database(appConfig.databasePath);
+/** Opens a SQLite connection with Couchy's standard WAL, FK, and busy_timeout pragmas. */
+function openSqliteConnection(dbPath: string): Database.Database {
+  const conn = new Database(dbPath);
+  conn.pragma('journal_mode = WAL');
+  conn.pragma('foreign_keys = ON');
+  conn.pragma('busy_timeout = 5000');
+  return conn;
+}
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
+let currentDb: Database.Database = openSqliteConnection(appConfig.databasePath);
+
+/**
+ * Live proxy over the active SQLite connection so all modules automatically
+ * observe the new handle after an in-process database restore.
+ */
+export const db: Database.Database = new Proxy({} as Database.Database, {
+  get(_target, prop) {
+    const value = Reflect.get(currentDb, prop, currentDb);
+    return typeof value === 'function' ? value.bind(currentDb) : value;
+  },
+  set(_target, prop, value) {
+    return Reflect.set(currentDb, prop, value, currentDb);
+  },
+  has(_target, prop) {
+    return Reflect.has(currentDb, prop);
+  },
+});
+
+/** Checkpoints WAL and closes the active SQLite connection cleanly. */
+export function closeDatabase(): void {
+  if (!currentDb.open) return;
+  try {
+    currentDb.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Ignore checkpoint errors if the handle is already closing or read-only
+  }
+  currentDb.close();
+}
+
+/** Closes any open connection and opens a fresh SQLite handle at `dbPath`. */
+export function reopenDatabase(dbPath: string = appConfig.databasePath): Database.Database {
+  if (currentDb.open) {
+    closeDatabase();
+  }
+  currentDb = openSqliteConnection(dbPath);
+  return currentDb;
+}
 
 const ALL_MIGRATIONS: SchemaMigration[] = [
   ...migrationsCore,
@@ -65,10 +104,16 @@ const ALL_MIGRATIONS: SchemaMigration[] = [
   ...migrationsV50,
 ];
 
+/** Highest schema migration version supported by this build of Couchy. */
+export const LATEST_SCHEMA_MIGRATION_VERSION = ALL_MIGRATIONS.reduce(
+  (max, m) => Math.max(max, m.version),
+  0
+);
+
 /**
  * Runs pending versioned schema migrations and idempotent startup seeders.
  */
-export function runMigrations(targetDb: Database.Database = db): void {
+export function runMigrations(targetDb: Database.Database = currentDb): void {
   targetDb.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
