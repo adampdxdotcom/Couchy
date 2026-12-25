@@ -391,14 +391,34 @@ describe('Civitai Campaigns engine, routes, LLM coach fallback, and Advisor tool
     const coachMod = await import('../src/server/services/civitai/civitaiCampaignCoachService.ts');
     const serviceMod = await import('../src/server/services/civitai/civitaiCampaignService.ts');
 
-    // Verify each archetype has distinct Civitai platform-specific mechanics
+    // Verify each archetype & leaderboard category has distinct Civitai platform-specific mechanics
     assert.match(
-      playbookMod.getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank').join('\n'),
-      /thumbs-up.*3x|PG\/PG-13/i
+      playbookMod
+        .getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank', 'character', 'Character Creators')
+        .join('\n'),
+      /thumbs-up.*3x.*30-day Season/is
+    );
+    assert.match(
+      playbookMod
+        .getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank', 'writers', 'Guide Writers')
+        .join('\n'),
+      /article views, bookmarks/i
+    );
+    assert.match(
+      playbookMod
+        .getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank', 'images-overall', 'Master Generators')
+        .join('\n'),
+      /Master Generators.*5–8 standout frames/is
+    );
+    assert.match(
+      playbookMod
+        .getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank', 'creators-90d', 'Creators (90 Days)')
+        .join('\n'),
+      /90-day rolling window/i
     );
     assert.match(
       playbookMod.getArchetypeTacticalPlaybook('model_push', 'model_downloads').join('\n'),
-      /ONE Model Showcase|Remix metadata/i
+      /ONE Model Showcase|Profile Showcase/i
     );
     assert.match(
       playbookMod.getArchetypeTacticalPlaybook('follower_sprint', 'followers_delta').join('\n'),
@@ -406,7 +426,7 @@ describe('Civitai Campaigns engine, routes, LLM coach fallback, and Advisor tool
     );
     assert.match(
       playbookMod.getArchetypeTacticalPlaybook('buzz_run', 'buzz_earned').join('\n'),
-      /40,000 Creator Score|on-site generation jobs/i
+      /Blue Buzz.*Green Buzz.*Yellow Buzz.*Price Steps/is
     );
     assert.match(
       playbookMod.getArchetypeTacticalPlaybook('consistency_engagement', 'posts_published').join('\n'),

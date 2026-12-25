@@ -215,7 +215,82 @@ describe('Civitai deterministic growth strategy signals', () => {
 
     const gate = signals.find((s) => s.id === 'creator_score_milestone')!;
     assert.ok(gate.title.includes('40K+'));
+    assert.match(gate.play, /Membership/i);
     assert.ok(signals.some((s) => s.id === 'monetization_readiness'));
     assert.ok(!signals.some((s) => s.id === 'articles_roster_multiplier'));
   });
+
+  it('distinguishes <10K growth mode from 10K-40K intermediate tier and suppresses 2-post noise on split signals', () => {
+    const basePortfolio = {
+      followers: 25,
+      followersDelta: 5,
+      downloads: 400,
+      downloadsDelta: 80,
+      generations: 40,
+      generationsDelta: 10,
+      creatorScore: 5_200,
+      creatorScoreDelta: 300,
+      users30d: null,
+      jobs30d: null,
+      avgJobCost: null,
+      buzzCompWindow: 20,
+      buzzGainedWindow: 20,
+      buzzSpentWindow: 0,
+    };
+
+    const lowSignals = computeCivitaiStrategySignals({
+      portfolio: basePortfolio,
+      models: [
+        makeModel({ civitaiModelId: '1', name: 'm1' }),
+        makeModel({ civitaiModelId: '2', name: 'm2' }),
+        makeModel({ civitaiModelId: '3', name: 'm3' }),
+        makeModel({ civitaiModelId: '4', name: 'm4' }),
+      ],
+      formatBreakdown: {
+        overallAvgReactions: 15,
+        overallAvgReactionsPerImage: 5,
+        byDomain: [
+          { key: 'civitai.com', label: 'civitai.com', postCount: 2, avgImageCount: 3, avgReactions: 30, avgReactionsPerImage: 10, avgComments: 1 },
+          { key: 'civitai.red', label: 'civitai.red', postCount: 2, avgImageCount: 3, avgReactions: 12, avgReactionsPerImage: 4, avgComments: 1 },
+        ],
+        byStackType: [],
+        byPostType: [],
+        byDayOfWeek: [],
+      },
+      modelPublishedMsById: new Map(),
+      curatedMultiStack: { postCount: 2, avgReactionsPerImage: 10 },
+      largeMultiStack: { postCount: 2, avgReactionsPerImage: 4 },
+      nowMs: Date.parse('2026-12-13T12:00:00.000Z'),
+    });
+
+    const lowGate = lowSignals.find((s) => s.id === 'creator_score_milestone')!;
+    assert.match(lowGate.title, /10K Tools & 40K Program/i);
+    // 2 posts per bucket must NOT fire domain_funnel_split or reaction_splitting
+    assert.ok(!lowSignals.some((s) => s.id === 'domain_funnel_split'));
+    assert.ok(!lowSignals.some((s) => s.id === 'reaction_splitting'));
+    // 4+ models should trigger Profile Showcase curation lever
+    assert.ok(lowSignals.some((s) => s.id === 'profile_showcase_curation'));
+
+    // 10K-39.9K intermediate tier
+    const midSignals = computeCivitaiStrategySignals({
+      portfolio: { ...basePortfolio, creatorScore: 18_500 },
+      models: [makeModel({ civitaiModelId: '1', name: 'm1' })],
+      formatBreakdown: {
+        overallAvgReactions: 0,
+        overallAvgReactionsPerImage: 0,
+        byDomain: [],
+        byStackType: [],
+        byPostType: [],
+        byDayOfWeek: [],
+      },
+      modelPublishedMsById: new Map(),
+      curatedMultiStack: { postCount: 0, avgReactionsPerImage: 0 },
+      largeMultiStack: { postCount: 0, avgReactionsPerImage: 0 },
+      nowMs: Date.parse('2026-12-13T12:00:00.000Z'),
+    });
+    const midGate = midSignals.find((s) => s.id === 'creator_score_milestone')!;
+    assert.match(midGate.title, /Intermediate Tier/i);
+    assert.match(midGate.play, /Price Steps/i);
+  });
 });
+

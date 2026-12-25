@@ -310,6 +310,10 @@ export async function generateCampaignPlanDraft(
     };
   }
 
+  const selectedLeaderboard = calibration.leaderboards.find(
+    (l) => l.leaderboardId === payload.targetLeaderboardId
+  );
+
   let compactDigest: unknown = null;
   try {
     const digest = buildCivitaiAnalyticsDigest({
@@ -317,7 +321,14 @@ export async function generateCampaignPlanDraft(
       modelIdFilter: payload.targetModelId ?? null,
       nowIso,
     });
-    compactDigest = buildCompactDigestForLlm(digest, strategyLensForArchetype(archetype));
+    compactDigest = buildCompactDigestForLlm(
+      digest,
+      strategyLensForArchetype(
+        archetype,
+        payload.targetLeaderboardId ?? null,
+        selectedLeaderboard?.leaderboardTitle ?? null
+      )
+    );
   } catch {
     compactDigest = null;
   }
@@ -334,7 +345,12 @@ export async function generateCampaignPlanDraft(
     '6. Every quest `actionTab` MUST be one of: "showcase", "schedule", "articles", "stats", "buzz", "insights", "advisor".',
     '7. Weave concrete Civitai platform tactics from the playbook and any `triggeredStrategySignals` into `rationale`, `scheduleNotes`, and quest descriptions (never give generic social-media advice).',
     '',
-    ...getArchetypeTacticalPlaybook(archetype, metricKind),
+    ...getArchetypeTacticalPlaybook(
+      archetype,
+      metricKind,
+      payload.targetLeaderboardId ?? null,
+      selectedLeaderboard?.leaderboardTitle ?? null
+    ),
     '',
     ...CIVITAI_DOMAIN_RULES,
     '',
@@ -454,6 +470,8 @@ export async function runCampaignCheckin(
   const triggeredSignals = selectCampaignStrategySignals({
     archetype: campaign.archetype,
     targetModelId: campaign.targetModelId,
+    targetLeaderboardId: campaign.targetLeaderboardId,
+    targetLeaderboardTitle: campaign.targetLeaderboardTitle,
     nowIso,
     maxCount: 4,
   });
@@ -487,9 +505,14 @@ export async function runCampaignCheckin(
       'GROUNDING RULES:',
       '- Cite ONLY real numbers, models, quests, and triggered strategy signals from the JSON payload. Never invent metrics.',
       '- Write in plain creator-facing English — NEVER paste raw camelCase JSON keys into headlines, summaries, actions, or quests.',
-      '- Make every recommended action specific to Civitai mechanics (e.g., thumbs-up leverage, PG/PG-13 cover reach vs civitai.red follow-ups, curated 5–8 image stacks, one-click Remix metadata for on-site Buzz comp, spacing launches 3–5d apart, or v1.1 updates) rather than generic social-media tips.',
+      '- Make every recommended action specific to Civitai mechanics (e.g., thumbs-up leverage, PG/PG-13 cover reach vs civitai.red follow-ups, curated 5–8 image stacks, Profile Showcase pinning, Price Steps, one-click Remix metadata for on-site Buzz comp, spacing launches 3–5d apart, or v1.1 updates) rather than generic social-media tips.',
       '',
-      ...getArchetypeTacticalPlaybook(campaign.archetype, campaign.metricKind),
+      ...getArchetypeTacticalPlaybook(
+        campaign.archetype,
+        campaign.metricKind,
+        campaign.targetLeaderboardId,
+        campaign.targetLeaderboardTitle
+      ),
       '',
       ...CIVITAI_DOMAIN_RULES,
       '',
@@ -678,6 +701,8 @@ export async function generateCampaignAfterActionDebrief(
   const triggeredSignals = selectCampaignStrategySignals({
     archetype: campaign.archetype,
     targetModelId: campaign.targetModelId,
+    targetLeaderboardId: campaign.targetLeaderboardId,
+    targetLeaderboardTitle: campaign.targetLeaderboardTitle,
     nowIso,
     maxCount: 3,
   });
@@ -694,7 +719,12 @@ export async function generateCampaignAfterActionDebrief(
             toneInstruction(campaign.coachTone),
             'Write in plain creator-facing English (no raw camelCase field names) and ground takeaways & nextStepHint in real Civitai platform mechanics and the provided numbers.',
             '',
-            ...getArchetypeTacticalPlaybook(campaign.archetype, campaign.metricKind),
+            ...getArchetypeTacticalPlaybook(
+              campaign.archetype,
+              campaign.metricKind,
+              campaign.targetLeaderboardId,
+              campaign.targetLeaderboardTitle
+            ),
             '',
             'Respond with ONLY valid JSON (no markdown fences):',
             '{ "headline": "Short verdict (6-12 words)", "takeaways": ["bullet 1", "bullet 2", "bullet 3"], "nextStepHint": "1 concrete Civitai-specific suggestion for the next campaign" }',

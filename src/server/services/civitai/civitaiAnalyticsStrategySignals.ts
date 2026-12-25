@@ -5,6 +5,7 @@ import type {
   CivitaiStrategySignalLens,
 } from '../../../shared/civitaiAnalyticsDigestTypes.ts';
 
+const CREATOR_MONETIZATION_TOOLS_GATE = 10_000;
 const CREATOR_PROGRAM_SCORE_GATE = 40_000;
 const DAY_MS = 86_400_000;
 
@@ -71,18 +72,29 @@ export function computeCivitaiStrategySignals(
     ? ` Breakdown: Models ${scoreBreakdown.models.toLocaleString()}, Images ${scoreBreakdown.images.toLocaleString()}, Articles ${scoreBreakdown.articles.toLocaleString()}, Users ${scoreBreakdown.users.toLocaleString()}.`
     : '';
 
-  // 1. Creator Score 40,000 Creator Program Gate (Growth Mode vs. Monetization Mode)
+  // 1. Creator Score Tiers: <10K Growth Mode, 10K-39.9K Intermediate Tools, 40K+ Creator Program Gate
   if (portfolio.creatorScore !== null) {
-    if (portfolio.creatorScore < CREATOR_PROGRAM_SCORE_GATE) {
+    if (portfolio.creatorScore < CREATOR_MONETIZATION_TOOLS_GATE) {
+      const to10k = CREATOR_MONETIZATION_TOOLS_GATE - portfolio.creatorScore;
+      const to40k = CREATOR_PROGRAM_SCORE_GATE - portfolio.creatorScore;
+      signals.push({
+        id: 'creator_score_milestone',
+        title: 'Creator Score Growth Mode (Building Toward 10K Tools & 40K Program)',
+        priority: 'high',
+        lenses: ['overall', 'monetization', 'models'],
+        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (${to10k.toLocaleString()} to 10K monetization tools; ${to40k.toLocaleString()} to 40K Creator Program).${breakdownSummary}`,
+        play: 'Focus on free public releases, PG/PG-13 cover images for dual-domain discovery, active posting, and thumbs-up reviews to clear 10,000 (basic Early Access/licensing) and build steadily toward the 40,000 Creator Program gate.',
+      });
+    } else if (portfolio.creatorScore < CREATOR_PROGRAM_SCORE_GATE) {
       const remaining = CREATOR_PROGRAM_SCORE_GATE - portfolio.creatorScore;
       const progressPct = Math.round((portfolio.creatorScore / CREATOR_PROGRAM_SCORE_GATE) * 100);
       signals.push({
         id: 'creator_score_milestone',
-        title: 'Creator Score Growth Mode (Pre-40K Creator Program Gate)',
+        title: 'Creator Score Intermediate Tier (10K+ Tools Unlocked, Climbing to 40K Program)',
         priority: 'high',
         lenses: ['overall', 'monetization', 'models'],
-        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (${progressPct}% of the 40,000 Creator Program threshold; ${remaining.toLocaleString()} points remaining).${breakdownSummary}`,
-        play: 'Prioritize free public launches, SFW/PG-13 cover images, thumbs-up/reviews, and active posting to cross 40,000 Creator Score faster rather than gating launches behind Early Access paywalls that restrict reach.',
+        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (${progressPct}% of the 40,000 Creator Program threshold; ${remaining.toLocaleString()} remaining).${breakdownSummary}`,
+        play: 'Basic monetization tools (Early Access, Price Steps, licensing fees) are unlocked at 10K+, while Creator Program Buzz banking/cash-out requires 40,000 Creator Score plus an active paid Membership. Keep most drops public—or use short Price Steps that auto-open to free—so reach stays high while pushing to 40K.',
       });
     } else {
       signals.push({
@@ -90,8 +102,8 @@ export function computeCivitaiStrategySignals(
         title: 'Creator Program Threshold Met (40K+ Creator Score)',
         priority: 'medium',
         lenses: ['overall', 'monetization'],
-        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (above the 40,000 Creator Program eligibility gate).${breakdownSummary}`,
-        play: 'You can lean harder into monetization levers—such as short 3–5 day Early Access on high-demand launches, opt-in licensing fees, and Buzz banking—while keeping top performers public for long-tail generation comp.',
+        evidence: `Creator Score is ${portfolio.creatorScore.toLocaleString()} (above the 40,000 Creator Program score gate).${breakdownSummary}`,
+        play: 'With 40K+ Creator Score (paired with an active paid Bronze/Silver/Gold Membership for monthly banking caps), you can lean into Creator Program banking, short 3–5 day Early Access or Price Steps on proven high-demand launches, and opt-in licensing while keeping core winners public for long-tail generation comp.',
       });
     }
   }
@@ -211,7 +223,7 @@ export function computeCivitaiStrategySignals(
       priority: 'medium',
       lenses: ['models', 'overall'],
       evidence: `High-stickiness models with cooled daily velocity: ${names}.`,
-      play: 'Adding a refined version (v1.1/v2) onto a proven character page notifies existing followers/collectors and preserves accumulated thumbs-up on one canonical listing, reviving momentum without fragmenting your audience.',
+      play: 'For Model Push or Follower growth, adding a refined v1.1/v2 onto a proven character page notifies existing followers/collectors and preserves accumulated thumbs-up on one canonical listing. Note: for a 30-day Season leaderboard push, a fresh release captures the full recency window without hitting per-model square-root diminishing returns.',
     });
   }
 
@@ -239,10 +251,10 @@ export function computeCivitaiStrategySignals(
     });
   }
 
-  // 7. Dual-Domain Funnel Split (civitai.com PG/PG-13 Reach vs. civitai.red Yellow Buzz)
+  // 7. Dual-Domain Funnel Split (civitai.com Green/Blue SFW Reach vs. civitai.red Yellow Buzz)
   const comGroup = formatBreakdown.byDomain.find((g) => g.key === 'civitai.com');
   const redGroup = formatBreakdown.byDomain.find((g) => g.key === 'civitai.red');
-  if (comGroup && redGroup && comGroup.postCount >= 2 && redGroup.postCount >= 2) {
+  if (comGroup && redGroup && comGroup.postCount >= 3 && redGroup.postCount >= 3) {
     const comRpi = comGroup.avgReactionsPerImage;
     const redRpi = redGroup.avgReactionsPerImage;
     if (comRpi > 0 && redRpi > 0 && Math.abs(comRpi - redRpi) / Math.max(comRpi, redRpi) >= 0.2) {
@@ -255,16 +267,16 @@ export function computeCivitaiStrategySignals(
         evidence: `civitai.com averages ${comRpi} reactions/image (${comGroup.postCount} posts) vs. civitai.red at ${redRpi} reactions/image (${redGroup.postCount} posts).`,
         play:
           leader === 'civitai.com'
-            ? 'PG/PG-13 content appears on both civitai.com and civitai.red—keep model showcase covers PG/PG-13 to capture dual-domain discovery, then use civitai.red standalone posts for mature follow-ups.'
-            : 'civitai.red is converting deeper engagement (where users spend Yellow Buzz that directly feeds creator comp)—pair PG/PG-13 model covers for .com discovery with linked .red gallery posts to capture high-intent fans.',
+            ? 'PG/PG-13 content appears on both civitai.com (Green/Blue Buzz SFW reach) and civitai.red—keep model showcase covers PG/PG-13 to capture dual-domain discovery, then use civitai.red standalone posts for mature follow-ups.'
+            : 'civitai.red is converting deeper engagement (where users spend Yellow Buzz for mature gens and tips)—pair PG/PG-13 model covers for .com Green/Blue discovery with linked .red gallery posts to capture high-intent fans.',
       });
     }
   }
 
-  // 8. Showcase Reaction Splitting (Tight 2-8 Curated Stacks vs. 9+ Image Dumps)
+  // 8. Showcase Reaction Splitting (Tight 2-8 Curated Stacks vs. 9+ Image Dumps; require >=3 posts per bucket)
   if (
-    curatedMultiStack.postCount >= 2 &&
-    largeMultiStack.postCount >= 2 &&
+    curatedMultiStack.postCount >= 3 &&
+    largeMultiStack.postCount >= 3 &&
     largeMultiStack.avgReactionsPerImage < curatedMultiStack.avgReactionsPerImage * 0.85
   ) {
     signals.push({
@@ -311,8 +323,32 @@ export function computeCivitaiStrategySignals(
       priority: 'low',
       lenses: ['overall', 'monetization'],
       evidence: `Portfolio spans ${models.length} models while Creator Score (${portfolio.creatorScore.toLocaleString()}) is still climbing toward 40,000.`,
-      play: 'Publish an occasional prompting or character-roster guide Article cross-linking your top LoRAs—Articles earn independent Creator Score via views/bookmarks on the far less crowded Writers Leaderboard.',
+      play: 'Publish an occasional prompting or character-roster guide Article cross-linking your top LoRAs—Articles earn independent Creator Score via views, bookmarks, and discussion on the far less crowded Writers / Guide Writers leaderboards.',
     });
+  }
+
+  // 11. Profile Showcase Curation (Pin top converters into up-to-32-item profile showcase sections)
+  if (models.length >= 4) {
+    const showcaseLeaders = [...models]
+      .sort(
+        (a, b) =>
+          (b.genPerDownload ?? 0) * 100 +
+          (b.thumbsUpRate ?? 0) * 200 +
+          b.downloadsDelta -
+          ((a.genPerDownload ?? 0) * 100 + (a.thumbsUpRate ?? 0) * 200 + a.downloadsDelta)
+      )
+      .slice(0, 3);
+    if (showcaseLeaders.length >= 2) {
+      const names = showcaseLeaders.map((m) => m.name).join(', ');
+      signals.push({
+        id: 'profile_showcase_curation',
+        title: 'Pin Top-Converting Models in Profile Showcase Sections',
+        priority: 'low',
+        lenses: ['overall', 'models'],
+        evidence: `Top portfolio anchors across ${models.length} models: ${names}.`,
+        play: 'Use Civitai Profile Showcase sections (up to 32 curated models, images, or articles per section) to feature your highest-converting releases and best PG/PG-13 imagery at the top of your profile so visitors follow your full roster.',
+      });
+    }
   }
 
   return signals.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]);
