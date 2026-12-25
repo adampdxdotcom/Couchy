@@ -385,4 +385,124 @@ describe('Civitai Campaigns engine, routes, LLM coach fallback, and Advisor tool
     assert.equal(afterArchive.activePrimary, null);
     assert.ok(afterArchive.archived.some((a) => a.id === primary.id));
   });
+
+  it('injects Civitai platform tactical playbook, domain rules, and strategy signals into Coach prompts', async () => {
+    const playbookMod = await import('../src/server/services/civitai/civitaiCampaignPlaybook.ts');
+    const coachMod = await import('../src/server/services/civitai/civitaiCampaignCoachService.ts');
+    const serviceMod = await import('../src/server/services/civitai/civitaiCampaignService.ts');
+
+    // Verify each archetype has distinct Civitai platform-specific mechanics
+    assert.match(
+      playbookMod.getArchetypeTacticalPlaybook('leaderboard_climb', 'leaderboard_rank').join('\n'),
+      /thumbs-up.*3x|PG\/PG-13/i
+    );
+    assert.match(
+      playbookMod.getArchetypeTacticalPlaybook('model_push', 'model_downloads').join('\n'),
+      /ONE Model Showcase|Remix metadata/i
+    );
+    assert.match(
+      playbookMod.getArchetypeTacticalPlaybook('follower_sprint', 'followers_delta').join('\n'),
+      /civitai\.com.*civitai\.red/i
+    );
+    assert.match(
+      playbookMod.getArchetypeTacticalPlaybook('buzz_run', 'buzz_earned').join('\n'),
+      /40,000 Creator Score|on-site generation jobs/i
+    );
+    assert.match(
+      playbookMod.getArchetypeTacticalPlaybook('consistency_engagement', 'posts_published').join('\n'),
+      /reaction splitting|WD-ViT/i
+    );
+
+    // Spy on LLM prompt messages for both Plan Draft and Coach Check-In
+    const capturedPrompts: Array<{ system: string; user: string }> = [];
+    const mockDeps = {
+      statusFn: async () => ({
+        online: true,
+        baseUrl: 'http://127.0.0.1:1234',
+        selectedModel: 'test-local-llm',
+      }),
+      completionFn: async (opts: { messages: Array<{ role: string; content: unknown }> }) => {
+        const system = String(opts.messages.find((m) => m.role === 'system')?.content ?? '');
+        const user = String(opts.messages.find((m) => m.role === 'user')?.content ?? '');
+        capturedPrompts.push({ system, user });
+        if (system.includes('Campaign plan')) {
+          return {
+            content: JSON.stringify({
+              title: 'Buzz Remix Push',
+              recommendedTargetValue: 1200,
+              rationale: 'Pushes on-site Remix generations on top models.',
+              scheduleNotes: 'Pin PG-13 cover on civitai.com and post Remix showcases Thu/Fri.',
+              quests: [
+                {
+                  questType: 'publish_posts',
+                  title: 'Publish 3 Remix-ready showcase posts',
+                  description: 'Keep stacks to 5-8 frames with clean generation metadata.',
+                  targetCount: 3,
+                  actionTab: 'showcase',
+                },
+                {
+                  questType: 'schedule_showcase_posts',
+                  title: 'Queue 2 peak-day drops',
+                  description: 'Space posts cleanly across the window.',
+                  targetCount: 2,
+                  actionTab: 'schedule',
+                },
+              ],
+            }),
+            modelUsed: 'test-local-llm',
+          };
+        }
+        return {
+          content: JSON.stringify({
+            headline: 'Lock in Remix metadata for Buzz lift',
+            summary: 'Momentum is building; focus on on-site generator visibility.',
+            actions: [
+              {
+                title: 'Audit on-site generator settings',
+                detail: 'Verify your top models have Remix metadata and PG-13 covers.',
+                actionTab: 'stats',
+              },
+            ],
+            proposedQuests: [],
+          }),
+          modelUsed: 'test-local-llm',
+        };
+      },
+    };
+
+    const plan = await coachMod.generateCampaignPlanDraft(
+      {
+        archetype: 'buzz_run',
+        metricKind: 'buzz_earned',
+        durationDays: 14,
+        coachTone: 'tactical',
+      },
+      mockDeps
+    );
+    assert.equal(plan.usedFallback, false);
+    assert.equal(capturedPrompts.length, 1);
+    assert.match(capturedPrompts[0].system, /CIVITAI PLATFORM TACTICAL PLAYBOOK \(BUZZ_RUN/i);
+    assert.match(capturedPrompts[0].system, /CIVITAI DOMAIN INTERPRETATION RULES/i);
+
+    const buzzCampaign = serviceMod.createCampaign({
+      slot: 'primary',
+      title: 'Buzz Remix Push',
+      archetype: 'buzz_run',
+      metricKind: 'buzz_earned',
+      durationDays: 14,
+      targetValue: 1200,
+    });
+
+    const checkinResult = await coachMod.runCampaignCheckin(buzzCampaign.id, {
+      coachTone: 'tactical',
+      deps: mockDeps,
+    });
+    assert.equal(checkinResult.checkin.headline, 'Lock in Remix metadata for Buzz lift');
+    assert.equal(capturedPrompts.length, 2);
+    assert.match(capturedPrompts[1].system, /CIVITAI PLATFORM TACTICAL PLAYBOOK \(BUZZ_RUN/i);
+    assert.match(capturedPrompts[1].system, /CIVITAI DOMAIN INTERPRETATION RULES/i);
+    assert.match(capturedPrompts[1].system, /PACE DIRECTIVE/i);
+    assert.ok(capturedPrompts[1].user.includes('triggeredStrategySignals'));
+  });
 });
+

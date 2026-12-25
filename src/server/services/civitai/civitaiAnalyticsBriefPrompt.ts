@@ -144,7 +144,7 @@ export function buildCompactDigestForLlm(
   };
 }
 
-const CIVITAI_DOMAIN_RULES = [
+export const CIVITAI_DOMAIN_RULES = [
   'CIVITAI DOMAIN INTERPRETATION RULES (CRITICAL — AVOID FALSE CONCLUSIONS):',
   '- Buzz comp units & overlap: `buzzCompEarnedBuzz` is the amount of Buzz currency EARNED from on-site generation compensation in the selected window (e.g., 214 Buzz, 98 Buzz) — NEVER a count of days or a remaining compensation window. Also note that `buzzCompEarnedBuzz` (generation comp ledger) and `buzzGainedBuzz` (yellow Buzz transactions report) are overlapping views from two separate Civitai endpoints — NEVER subtract `buzzGainedBuzz` from `buzzCompEarnedBuzz` (net wallet flow is only `buzzGainedBuzz` minus `buzzSpentBuzz`).',
   '- On-site generations & Buzz comp: Civitai Buzz generation compensation ONLY pays out from paid on-site generation jobs (NOT downloads). If `buzzCompEarnedBuzz > 0`, `onSiteGenerationsTotal > 0`, or `onSiteGenerationsDelta > 0`, users ARE actively generating on-site. If `uniqueGenerators30d` or `generationJobs30d` is `null`, Civitai simply did not expose those summary counters — NEVER claim "zero on-site generations" or "base model incompatibility" when Buzz comp or on-site generation counts are positive.',

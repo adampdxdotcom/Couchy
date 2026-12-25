@@ -2,7 +2,17 @@ import { db } from '../../db.ts';
 import { postChatCompletion } from '../llm/llmClientService.ts';
 import { resolveDefaultLlmInfo } from './civitaiAnalyticsBriefService.ts';
 import { buildCivitaiAnalyticsDigest } from './civitaiAnalyticsDigestService.ts';
-import { buildCompactDigestForLlm } from './civitaiAnalyticsBriefPrompt.ts';
+import {
+  CIVITAI_DOMAIN_RULES,
+  buildCompactDigestForLlm,
+} from './civitaiAnalyticsBriefPrompt.ts';
+import {
+  buildOfflineTacticalActions,
+  getArchetypeTacticalPlaybook,
+  getPaceTacticalDirective,
+  selectCampaignStrategySignals,
+  strategyLensForArchetype,
+} from './civitaiCampaignPlaybook.ts';
 import {
   buildCampaignCalibrationData,
   defaultMetricKindForArchetype,
@@ -307,7 +317,7 @@ export async function generateCampaignPlanDraft(
       modelIdFilter: payload.targetModelId ?? null,
       nowIso,
     });
-    compactDigest = buildCompactDigestForLlm(digest, 'overall');
+    compactDigest = buildCompactDigestForLlm(digest, strategyLensForArchetype(archetype));
   } catch {
     compactDigest = null;
   }
@@ -316,17 +326,24 @@ export async function generateCampaignPlanDraft(
     'You are designing a strategic, telemetry-backed Civitai creator Campaign plan.',
     toneInstruction(coachTone),
     'STRICT RULES:',
-    '1. Base targets ONLY on the provided calibration numbers and digest. Never invent metrics or fake stats.',
-    '2. For `leaderboard_rank`, `recommendedTargetValue` MUST be strictly LESS than `baselineValue` (e.g. rank 120 -> 95).',
-    '3. For `followers_delta`, `model_downloads`, or `model_thumbs_up`, `recommendedTargetValue` MUST be strictly GREATER than `baselineValue`.',
-    '4. Every quest MUST use one of these exact `questType` values: "publish_posts", "schedule_showcase_posts", "publish_article", "post_in_peak_window", "beat_median_reactions", "posting_streak_days", "model_milestone".',
-    '5. Every quest `actionTab` MUST be one of: "showcase", "schedule", "articles", "stats", "buzz", "insights", "advisor".',
+    '1. Base targets ONLY on the provided calibration numbers, digest, and triggered Civitai strategy signals. Never invent metrics or fake stats.',
+    '2. Write in plain creator-facing English — NEVER paste raw camelCase JSON field names into titles, rationale, schedule notes, or quests.',
+    '3. For `leaderboard_rank`, `recommendedTargetValue` MUST be strictly LESS than `baselineValue` (e.g. rank 120 -> 95).',
+    '4. For `followers_delta`, `model_downloads`, or `model_thumbs_up`, `recommendedTargetValue` MUST be strictly GREATER than `baselineValue`.',
+    '5. Every quest MUST use one of these exact `questType` values: "publish_posts", "schedule_showcase_posts", "publish_article", "post_in_peak_window", "beat_median_reactions", "posting_streak_days", "model_milestone".',
+    '6. Every quest `actionTab` MUST be one of: "showcase", "schedule", "articles", "stats", "buzz", "insights", "advisor".',
+    '7. Weave concrete Civitai platform tactics from the playbook and any `triggeredStrategySignals` into `rationale`, `scheduleNotes`, and quest descriptions (never give generic social-media advice).',
+    '',
+    ...getArchetypeTacticalPlaybook(archetype, metricKind),
+    '',
+    ...CIVITAI_DOMAIN_RULES,
+    '',
     'Respond with ONLY valid JSON (no markdown fences):',
     '{',
     '  "title": "Punchy campaign title (max 70 chars)",',
     '  "recommendedTargetValue": 123,',
-    '  "rationale": "2 concise sentences explaining why this target fits recent baseline pace",',
-    '  "scheduleNotes": "1-2 concise sentences specifying weekly cadence & best posting days",',
+    '  "rationale": "2 concise sentences explaining why this target fits recent baseline pace and Civitai mechanics",',
+    '  "scheduleNotes": "1-2 concise sentences specifying weekly cadence, best posting days, and platform tactic",',
     '  "quests": [',
     '    { "questType": "publish_posts", "title": "...", "description": "...", "targetCount": 4, "actionTab": "schedule" }',
     '  ]',
@@ -434,6 +451,13 @@ export async function runCampaignCheckin(
   const tone: CivitaiCampaignCoachTone = options?.coachTone || campaign.coachTone;
   const llmInfo = await (options?.deps?.statusFn ?? resolveDefaultLlmInfo)();
 
+  const triggeredSignals = selectCampaignStrategySignals({
+    archetype: campaign.archetype,
+    targetModelId: campaign.targetModelId,
+    nowIso,
+    maxCount: 4,
+  });
+
   // Deterministic fallback briefing so check-in works cleanly even if Local LLM is offline
   const openQuests = campaign.quests.filter((q) => !q.completed);
   let headline =
@@ -446,26 +470,35 @@ export async function runCampaignCheckin(
           : `On pace at ${campaign.progressPct}% (Day ${campaign.daysElapsed} of ${campaign.durationDays})`;
   let summary =
     campaign.paceStatus === 'behind'
-      ? `Current progress is ${campaign.progressPct}% with ${campaign.daysRemaining} days left. Closing your ${openQuests.length} remaining quest(s) and scheduling a peak-day post will recover momentum.`
+      ? `Current progress is ${campaign.progressPct}% with ${campaign.daysRemaining} days left. Closing your ${openQuests.length} remaining quest(s) and applying your top Civitai platform lever will help recover momentum.`
       : `You have moved ${campaign.deltaValue >= 0 ? '+' : ''}${campaign.deltaValue} ${campaign.unitLabel} since launch (${campaign.quests.filter((q) => q.completed).length}/${campaign.quests.length} quests cleared).`;
-  let actions: CivitaiCampaignCheckinAction[] = openQuests.slice(0, 2).map((q) => ({
-    title: q.title,
-    detail: `Currently at ${q.currentCount}/${q.targetCount}. Jump straight into ${q.actionTab} to advance this quest.`,
-    actionTab: q.actionTab,
-  }));
+  let actions: CivitaiCampaignCheckinAction[] = buildOfflineTacticalActions(
+    campaign,
+    triggeredSignals
+  );
   let proposedQuests: CivitaiCampaignProposedQuest[] = [];
   let llmModel: string | null = null;
 
   if (llmInfo.online) {
     const systemPrompt = [
-      'You are delivering a mid-campaign Civitai Coach Check-In based strictly on live SQLite telemetry.',
+      'You are delivering a mid-campaign Civitai Coach Check-In grounded strictly in live SQLite telemetry and Civitai platform mechanics.',
       toneInstruction(tone),
+      getPaceTacticalDirective(campaign.paceStatus),
+      'GROUNDING RULES:',
+      '- Cite ONLY real numbers, models, quests, and triggered strategy signals from the JSON payload. Never invent metrics.',
+      '- Write in plain creator-facing English — NEVER paste raw camelCase JSON keys into headlines, summaries, actions, or quests.',
+      '- Make every recommended action specific to Civitai mechanics (e.g., thumbs-up leverage, PG/PG-13 cover reach vs civitai.red follow-ups, curated 5–8 image stacks, one-click Remix metadata for on-site Buzz comp, spacing launches 3–5d apart, or v1.1 updates) rather than generic social-media tips.',
+      '',
+      ...getArchetypeTacticalPlaybook(campaign.archetype, campaign.metricKind),
+      '',
+      ...CIVITAI_DOMAIN_RULES,
+      '',
       'Respond with ONLY valid JSON (no markdown fences):',
       '{',
       '  "headline": "Short punchy check-in headline (8-14 words)",',
-      '  "summary": "2-3 concise sentences diagnosing pace, quest progress, and momentum",',
+      '  "summary": "2-3 concise sentences diagnosing pace, quest progress, and Civitai momentum",',
       '  "actions": [',
-      '    { "title": "Concrete next move", "detail": "1-2 practical sentences", "actionTab": "showcase" | "schedule" | "articles" | "stats" | "buzz" | "insights" | "advisor" }',
+      '    { "title": "Concrete Civitai next move", "detail": "1-2 practical sentences citing exact numbers/models", "actionTab": "showcase" | "schedule" | "articles" | "stats" | "buzz" | "insights" | "advisor" }',
       '  ],',
       '  "proposedQuests": [',
       '    { "questType": "publish_posts" | "schedule_showcase_posts" | "publish_article" | "post_in_peak_window" | "beat_median_reactions" | "posting_streak_days" | "model_milestone", "title": "...", "description": "...", "targetCount": 2, "actionTab": "schedule" }',
@@ -476,7 +509,7 @@ export async function runCampaignCheckin(
 
     const recentPosts = db
       .prepare(
-        `SELECT civitai_post_id, reaction_count, comment_count, post_created_at
+        `SELECT civitai_post_id, domain, image_count, reaction_count, comment_count, post_created_at
          FROM civitai_account_posts
          WHERE COALESCE(post_created_at, stats_synced_at) >= ?
          ORDER BY COALESCE(post_created_at, stats_synced_at) DESC LIMIT 8`
@@ -496,6 +529,8 @@ export async function runCampaignCheckin(
                 title: campaign.title,
                 archetype: campaign.archetype,
                 metricKind: campaign.metricKind,
+                targetLeaderboardTitle: campaign.targetLeaderboardTitle,
+                targetModelName: campaign.targetModelName,
                 baselineValue: campaign.baselineValue,
                 currentValue: campaign.currentValue,
                 targetValue: campaign.targetValue,
@@ -518,6 +553,12 @@ export async function runCampaignCheckin(
                 completed: q.completed,
               })),
               postsSinceLaunch: recentPosts,
+              triggeredStrategySignals: triggeredSignals.map((s) => ({
+                title: s.title,
+                priority: s.priority,
+                evidence: s.evidence,
+                play: s.play,
+              })),
             }),
           },
         ],
@@ -634,6 +675,13 @@ export async function generateCampaignAfterActionDebrief(
   const llmInfo = await (deps?.statusFn ?? resolveDefaultLlmInfo)();
   if (!llmInfo.online) return fallback;
 
+  const triggeredSignals = selectCampaignStrategySignals({
+    archetype: campaign.archetype,
+    targetModelId: campaign.targetModelId,
+    nowIso,
+    maxCount: 3,
+  });
+
   try {
     const completion = await (deps?.completionFn ?? postChatCompletion)({
       baseUrl: llmInfo.baseUrl,
@@ -644,8 +692,12 @@ export async function generateCampaignAfterActionDebrief(
           content: [
             'You are writing a concise After-Action Debrief for a completed Civitai creator campaign.',
             toneInstruction(campaign.coachTone),
+            'Write in plain creator-facing English (no raw camelCase field names) and ground takeaways & nextStepHint in real Civitai platform mechanics and the provided numbers.',
+            '',
+            ...getArchetypeTacticalPlaybook(campaign.archetype, campaign.metricKind),
+            '',
             'Respond with ONLY valid JSON (no markdown fences):',
-            '{ "headline": "Short verdict (6-12 words)", "takeaways": ["bullet 1", "bullet 2", "bullet 3"], "nextStepHint": "1 concrete sentence for the next campaign" }',
+            '{ "headline": "Short verdict (6-12 words)", "takeaways": ["bullet 1", "bullet 2", "bullet 3"], "nextStepHint": "1 concrete Civitai-specific suggestion for the next campaign" }',
           ].join('\n'),
         },
         {
@@ -653,6 +705,9 @@ export async function generateCampaignAfterActionDebrief(
           content: JSON.stringify({
             title: campaign.title,
             archetype: campaign.archetype,
+            metricKind: campaign.metricKind,
+            targetLeaderboardTitle: campaign.targetLeaderboardTitle,
+            targetModelName: campaign.targetModelName,
             baselineValue: campaign.baselineValue,
             finalValue: campaign.currentValue,
             targetValue: campaign.targetValue,
@@ -662,6 +717,11 @@ export async function generateCampaignAfterActionDebrief(
             overdrivePct: campaign.overdrivePct,
             clearedQuests,
             totalQuests: campaign.quests.length,
+            triggeredStrategySignals: triggeredSignals.map((s) => ({
+              title: s.title,
+              evidence: s.evidence,
+              play: s.play,
+            })),
           }),
         },
       ],
