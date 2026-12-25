@@ -4,6 +4,7 @@ import {
   Bot,
   CalendarDays,
   FileText,
+  Flag,
   LayoutGrid,
   Lightbulb,
   TrendingUp,
@@ -18,6 +19,7 @@ export type CivitaiWorkspaceSubTab =
   | 'growth'
   | 'buzz'
   | 'insights'
+  | 'campaigns'
   | 'advisor'
   | 'articles'
   | 'showcase';
@@ -40,6 +42,7 @@ const ANALYTICS_TABS: WorkspaceTabItem[] = [
   { id: 'growth', label: 'Growth', Icon: TrendingUp },
   { id: 'stats', label: 'Model Stats', Icon: BarChart3 },
   { id: 'insights', label: 'Insights', Icon: Lightbulb },
+  { id: 'campaigns', label: 'Campaigns', Icon: Flag },
   { id: 'advisor', label: 'Advisor', Icon: Bot },
 ];
 

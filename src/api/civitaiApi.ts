@@ -59,6 +59,7 @@ import type {
   UpdateCivitaiShowcaseScheduleRequest,
 } from '../shared/civitaiShowcaseTypes.ts';
 import { requestJson } from './http.ts';
+import { civitaiCampaignsApi } from './civitaiCampaignsApi.ts';
 
 /**
  * Civitai creator profile, model upload/edit jobs, drafts, performance stats, growth, and articles.
@@ -369,4 +370,6 @@ export const civitaiApi = {
       `/api/civitai/showcase/schedules/${encodeURIComponent(String(id))}`,
       { method: 'DELETE' }
     ),
+
+  ...civitaiCampaignsApi,
 };

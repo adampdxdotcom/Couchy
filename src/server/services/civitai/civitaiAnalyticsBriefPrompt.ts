@@ -278,6 +278,7 @@ export function buildFollowupPromptMessages(params: {
  */
 export function buildLiveAdvisorChatPromptMessages(params: {
   compactDigestJson: string;
+  activeCampaignsJson?: string | null;
   priorTurns: Array<{ question: string; answer: string }>;
   question: string;
   nowIso?: string;
@@ -289,7 +290,7 @@ export function buildLiveAdvisorChatPromptMessages(params: {
     ? [
         'DATABASE LOOKUP TOOLS (IMPORTANT):',
         '- The Live Analytics Digest JSON below summarizes the selected timeframe (including top 8 and bottom 5 posts).',
-        '- Whenever the user asks about a specific post, character, date ("today", "this morning", "yesterday", "last week"), or model not fully shown in the digest, CALL the read-only lookup tools (`search_posts`, `get_post_details`, `get_model_history`, `get_portfolio_period`) BEFORE answering.',
+        '- Whenever the user asks about a specific post, character, date ("today", "this morning", "yesterday", "last week"), active campaign, or model not fully shown in the digest, CALL the read-only lookup tools (`search_posts`, `get_post_details`, `get_model_history`, `get_portfolio_period`, `get_active_campaign_status`) BEFORE answering.',
         '- You also have `render_chart` to display an inline SVG chart backed by real SQLite data (`creator_score`, `growth`, `model_trend`, or `bar_compare`). Call `render_chart` only when a visual trend or side-by-side comparison clearly adds value, or when the creator explicitly asks for a chart (max 1 chart per reply).',
         `- Use local YYYY-MM-DD dates anchored to today (${timeCtx.localDateYmd}) when calling date-filtered tools.`,
         '- If a tool returns no matching post or no stats synced yet, tell the user clearly what was searched — NEVER guess, fabricate, or substitute an unrelated post.',
@@ -309,6 +310,13 @@ export function buildLiveAdvisorChatPromptMessages(params: {
     '',
     'Live Analytics Digest JSON:',
     params.compactDigestJson,
+    ...(params.activeCampaignsJson
+      ? [
+          '',
+          'Active Creator Campaigns (tailor recommendations to help advance these goals when relevant):',
+          params.activeCampaignsJson,
+        ]
+      : []),
   ].join('\n');
 
   const messages: Array<{ role: string; content: string }> = [

@@ -21,6 +21,7 @@ import {
   runFollowupWithTools,
   type BriefServiceDeps,
 } from './civitaiAnalyticsBriefService.ts';
+import { getActiveCampaignsAdvisorSnapshot } from './civitaiCampaignService.ts';
 
 const LIVE_CHAT_TIMEOUT_MS = 90_000;
 const CONTEXT_HISTORY_TURNS = 6;
@@ -129,8 +130,14 @@ export async function askCivitaiAdvisorLiveChat(params: {
 
   const usePlainLegacyFn = Boolean(params.deps?.chatCompletionFn && !params.deps?.chatWithToolsFn);
 
+  const activeCampaignsSnapshot = getActiveCampaignsAdvisorSnapshot(nowIso);
+  const activeCampaignsJson = activeCampaignsSnapshot.hasActiveCampaigns
+    ? JSON.stringify(activeCampaignsSnapshot.campaigns)
+    : null;
+
   const fallbackMessages = buildLiveAdvisorChatPromptMessages({
     compactDigestJson,
+    activeCampaignsJson,
     priorTurns,
     question,
     nowIso,
@@ -142,6 +149,7 @@ export async function askCivitaiAdvisorLiveChat(params: {
     ? fallbackMessages
     : buildLiveAdvisorChatPromptMessages({
         compactDigestJson,
+        activeCampaignsJson,
         priorTurns,
         question,
         nowIso,

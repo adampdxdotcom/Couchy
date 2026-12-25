@@ -13,6 +13,7 @@ import {
   resolveSafeTimeZone,
 } from './civitaiAnalyticsTimeContext.ts';
 import { buildAdvisorChartFromSqlite } from './civitaiAdvisorChartBuilder.ts';
+import { getActiveCampaignsAdvisorSnapshot } from './civitaiCampaignService.ts';
 import { round1 } from './civitaiParseUtils.ts';
 
 const DAY_MS = 86_400_000;
@@ -21,6 +22,18 @@ const DAY_MS = 86_400_000;
  * Curated read-only SQLite tools exposed to the Civitai Insights Local LLM during follow-up chat.
  */
 export const INSIGHTS_LLM_TOOL_DEFINITIONS: LlmToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_active_campaign_status',
+      description:
+        'Fetch live status, pace vs target, remaining days, and open auto-verified quests for the creator\'s active Civitai Campaigns (Primary Campaign and Side Quest).',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -445,6 +458,8 @@ export function executeInsightsLlmTool(
 
   try {
     switch (name) {
+      case 'get_active_campaign_status':
+        return getActiveCampaignsAdvisorSnapshot(ctx.nowIso);
       case 'search_posts':
         return searchPostsForLlm(args, ctx);
       case 'get_post_details':

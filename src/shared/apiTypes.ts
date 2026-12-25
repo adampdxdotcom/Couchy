@@ -9,3 +9,4 @@ export * from './civitaiUploadTypes.ts';
 export * from './civitaiPerformanceTypes.ts';
 export * from './civitaiArticleTypes.ts';
 export * from './civitaiShowcaseTypes.ts';
+export * from './civitaiCampaignTypes.ts';

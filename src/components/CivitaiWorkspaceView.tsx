@@ -28,6 +28,10 @@ const CivitaiInsightsTab = lazyNamed(
   () => import('./civitai/analytics/CivitaiInsightsTab.tsx'),
   'CivitaiInsightsTab'
 );
+const CivitaiCampaignsTab = lazyNamed(
+  () => import('./civitai/campaigns/CivitaiCampaignsTab.tsx'),
+  'CivitaiCampaignsTab'
+);
 const CivitaiAdvisorTab = lazyNamed(
   () => import('./civitai/analytics/CivitaiAdvisorTab.tsx'),
   'CivitaiAdvisorTab'
@@ -263,6 +267,20 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   isActive={ws.activeTab === 'insights'}
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {ws.visitedTabs.has('campaigns') && (
+            <div className={ws.activeTab === 'campaigns' ? 'block' : 'hidden'}>
+              <Suspense fallback={<CivitaiSubTabFallback />}>
+                <CivitaiCampaignsTab
+                  isActive={ws.activeTab === 'campaigns'}
+                  refreshToken={ws.performanceRefreshToken}
+                  silentRefreshToken={ws.silentStatsRefreshToken}
+                  onNavigateTab={ws.selectTab}
+                  onPushToast={onPushToast}
                 />
               </Suspense>
             </div>
