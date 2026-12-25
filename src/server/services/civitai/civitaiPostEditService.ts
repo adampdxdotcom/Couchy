@@ -1,233 +1,31 @@
 import { db } from '../../db.ts';
-import { appConfig } from '../../config.ts';
 import { logger } from '../../logger.ts';
-import { resolveImageDiskPath } from '../scannerService.ts';
-import { prepareCivitaiImagePayload } from './civitaiImagePayload.ts';
 import { evaluateCivitaiShareBatch } from './civitaiShareEligibility.ts';
-import {
-  CivitaiMcpClient,
-  CivitaiPayloadTooLargeError,
-  type CivitaiMcpClientDeps,
-} from './civitaiMcpClient.ts';
-import { type CivitaiTrpcClientDeps } from './civitaiTrpcClient.ts';
 import { fetchCivitaiPostEditUnfiltered } from './civitaiDualDomainPostFetch.ts';
 import {
-  buildCivitaiImagePreviewUrl,
-  inferDomainFromUrl,
-} from './civitaiUrlAndDomain.ts';
-import {
-  maxCivitaiNsfwLevel,
-  normalizeCivitaiNsfwLevel,
-} from '../../../shared/civitaiNsfwRating.ts';
+  CivitaiPostEditValidationError,
+  MAX_POST_IMAGES,
+  getCivitaiPostEditDetails,
+  parseRawPostToEditDetails,
+  queryLocalDraftRowsForPost,
+  requireUnfilteredPostEdit,
+  resolveApiKey,
+  syncLocalDraftRatingsFromPost,
+  type CivitaiPostEditDeps,
+} from './civitaiPostEditParser.ts';
+import { uploadAndAttachPostEditImages } from './civitaiPostEditImages.ts';
 import type {
-  CivitaiDomain,
-  CivitaiPostEditDetailsResponse,
-  CivitaiPostEditImage,
   CivitaiPostEditOrderEntry,
   CivitaiPostEditSaveRequest,
   CivitaiPostEditSaveResponse,
-  CivitaiPostEditTag,
-  CivitaiPostStatus,
-  CivitaiShareUploadMode,
 } from '../../../shared/apiTypes.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
-const MAX_POST_IMAGES = 20;
-
-export class CivitaiPostEditValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CivitaiPostEditValidationError';
-  }
-}
-
-export interface CivitaiPostEditDeps extends CivitaiTrpcClientDeps {
-  apiKey?: string;
-  mcpDeps?: CivitaiMcpClientDeps;
-}
-
-interface LocalDraftMatchRow {
-  id: number;
-  image_id: number;
-  image_content_hash: string;
-  civitai_image_id: number | null;
-  draft_url: string | null;
-  published_url: string | null;
-  status: string | null;
-  scheduled_at: string | null;
-  model_version_id: number | null;
-  filename: string | null;
-}
-
-function resolvePostStatus(publishedAt: string | null): CivitaiPostStatus {
-  if (!publishedAt) return 'draft';
-  const ms = new Date(publishedAt).getTime();
-  if (!Number.isFinite(ms)) return 'draft';
-  return ms > Date.now() ? 'scheduled' : 'published';
-}
-
-function queryLocalDraftRowsForPost(postId: number): LocalDraftMatchRow[] {
-  return db
-    .prepare(
-      `SELECT d.id, d.image_id, d.image_content_hash, d.civitai_image_id,
-              d.draft_url, d.published_url, d.status, d.scheduled_at, d.model_version_id,
-              i.filename
-       FROM image_civitai_drafts d
-       LEFT JOIN images i ON i.id = d.image_id
-       WHERE d.civitai_post_id = ?
-       ORDER BY d.id ASC`
-    )
-    .all(postId) as LocalDraftMatchRow[];
-}
-
-function parseRawPostToEditDetails(
-  postId: number,
-  rawPost: any,
-  localRows: LocalDraftMatchRow[]
-): CivitaiPostEditDetailsResponse {
-  const domain = inferDomainFromUrl(localRows[0]?.published_url || localRows[0]?.draft_url);
-  const publishedAt = rawPost?.publishedAt ? String(rawPost.publishedAt) : null;
-  const status = resolvePostStatus(publishedAt);
-
-  const localByRemoteId = new Map<number, number>();
-  const localByFilename = new Map<string, number>();
-  for (const row of localRows) {
-    if (row.civitai_image_id) localByRemoteId.set(row.civitai_image_id, row.image_id);
-    if (row.filename) localByFilename.set(row.filename.toLowerCase(), row.image_id);
-  }
-
-  const rawImages: any[] = Array.isArray(rawPost?.images) ? rawPost.images : [];
-  const images: CivitaiPostEditImage[] = rawImages
-    .map((img, fallbackIdx) => {
-      const id = Number(img?.id || 0);
-      const name = typeof img?.name === 'string' && img.name.trim() ? img.name.trim() : null;
-      const matchedLocalId =
-        localByRemoteId.get(id) ??
-        (name ? localByFilename.get(name.toLowerCase()) ?? null : null);
-      return {
-        id,
-        url: buildCivitaiImagePreviewUrl(String(img?.url || '')),
-        name,
-        width: Number.isFinite(Number(img?.width)) ? Number(img.width) : null,
-        height: Number.isFinite(Number(img?.height)) ? Number(img.height) : null,
-        index: Number.isFinite(Number(img?.index)) ? Number(img.index) : fallbackIdx,
-        ingestion: typeof img?.ingestion === 'string' ? img.ingestion : null,
-        blockedFor: typeof img?.blockedFor === 'string' ? img.blockedFor : null,
-        nsfwLevel: normalizeCivitaiNsfwLevel(img?.nsfwLevel),
-        localImageId: matchedLocalId,
-      };
-    })
-    .filter((img) => img.id > 0)
-    .sort((a, b) => a.index - b.index);
-
-  const postNsfwLevel =
-    normalizeCivitaiNsfwLevel(rawPost?.nsfwLevel) ??
-    maxCivitaiNsfwLevel(images.map((img) => img.nsfwLevel));
-
-  const rawTags: any[] = Array.isArray(rawPost?.tags) ? rawPost.tags : [];
-  const tags: CivitaiPostEditTag[] = rawTags
-    .map((t) => ({
-      id: Number(t?.id || 0),
-      name: String(t?.name || '').trim(),
-    }))
-    .filter((t) => t.id > 0 && Boolean(t.name));
-
-  return {
-    postId,
-    domain,
-    status,
-    title: typeof rawPost?.title === 'string' ? rawPost.title : '',
-    detail: typeof rawPost?.detail === 'string' ? rawPost.detail : '',
-    publishedAt,
-    modelVersionId: Number.isFinite(Number(rawPost?.modelVersionId))
-      ? Number(rawPost.modelVersionId)
-      : localRows[0]?.model_version_id ?? null,
-    nsfwLevel: postNsfwLevel,
-    editUrl: `https://${domain}/posts/${postId}/edit`,
-    viewUrl: `https://${domain}/posts/${postId}`,
-    tags,
-    images,
-    maxImages: MAX_POST_IMAGES,
-  };
-}
-
-/**
- * Persists live Civitai per-image ratings (and remote image IDs when missing) back into
- * `image_civitai_drafts` so the Metadata Inspector CIVITAI POST card displays up-to-date ratings.
- */
-function syncLocalDraftRatingsFromPost(
-  parsed: CivitaiPostEditDetailsResponse,
-  localRows: LocalDraftMatchRow[]
-): void {
-  if (localRows.length === 0 || parsed.images.length === 0) return;
-
-  const updateStmt = db.prepare(
-    `UPDATE image_civitai_drafts
-     SET civitai_image_id = COALESCE(?, civitai_image_id),
-         civitai_nsfw_level = COALESCE(?, civitai_nsfw_level)
-     WHERE id = ?`
-  );
-
-  const tx = db.transaction(() => {
-    localRows.forEach((row, idx) => {
-      const matched =
-        (row.civitai_image_id
-          ? parsed.images.find((img) => img.id === Number(row.civitai_image_id))
-          : undefined) ||
-        parsed.images.find((img) => img.localImageId === row.image_id) ||
-        (parsed.images.length === localRows.length ? parsed.images[idx] : undefined) ||
-        (localRows.length === 1 ? parsed.images[0] : undefined);
-
-      const remoteId = matched?.id ?? null;
-      const rating = matched?.nsfwLevel ?? parsed.nsfwLevel ?? null;
-      if (remoteId !== null || rating !== null) {
-        updateStmt.run(remoteId, rating, row.id);
-      }
-    });
-  });
-  tx();
-}
-
-function resolveApiKey(deps?: CivitaiPostEditDeps): string {
-  const apiKey = (deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
-  if (!apiKey) {
-    throw new CivitaiPostEditValidationError('CIVITAI_API_KEY is not configured.');
-  }
-  return apiKey;
-}
-
-async function requireUnfilteredPostEdit(
-  apiKey: string,
-  postId: number,
-  deps?: CivitaiPostEditDeps
-) {
-  const result = await fetchCivitaiPostEditUnfiltered(apiKey, postId, deps);
-  if (!result || !result.rawPost?.id) {
-    throw new CivitaiPostEditValidationError(`Civitai post #${postId} was not found.`);
-  }
-  return result;
-}
-
-/**
- * Fetches live editable details (title, description, tags, and ordered images) for an existing Civitai post.
- */
-export async function getCivitaiPostEditDetails(
-  postId: number,
-  deps?: CivitaiPostEditDeps
-): Promise<CivitaiPostEditDetailsResponse> {
-  const numericPostId = Number(postId);
-  if (!Number.isInteger(numericPostId) || numericPostId <= 0) {
-    throw new CivitaiPostEditValidationError('A valid Civitai post ID is required.');
-  }
-
-  const apiKey = resolveApiKey(deps);
-  const localRows = queryLocalDraftRowsForPost(numericPostId);
-  const { rawPost } = await requireUnfilteredPostEdit(apiKey, numericPostId, deps);
-
-  const parsed = parseRawPostToEditDetails(numericPostId, rawPost, localRows);
-  syncLocalDraftRatingsFromPost(parsed, localRows);
-  return parsed;
-}
+export {
+  CivitaiPostEditValidationError,
+  getCivitaiPostEditDetails,
+  type CivitaiPostEditDeps,
+};
 
 /**
  * Saves edits to an existing Civitai Draft, Scheduled, or Published post:
@@ -301,12 +99,10 @@ export async function updateCivitaiPostEdit(
   }
 
   const warnings: string[] = [];
-  let addedCount = 0;
   let removedCount = 0;
   let reordered = false;
   let tagsAdded = 0;
   let tagsRemoved = 0;
-  let jpegFallbackCount = 0;
 
   // 1. Update title & description (deliberately omit publishedAt so schedule remains untouched)
   const titleChanged = request.title !== undefined && request.title.trim() !== current.title.trim();
@@ -319,142 +115,15 @@ export async function updateCivitaiPostEdit(
   }
 
   // 2. Upload & append new local images BEFORE removing remote ones so post is never empty
-  const localToRemoteId = new Map<number, number>();
-  const addedDraftRecords: Array<{
-    imageId: number;
-    contentHash: string;
-    remoteImageId: number | null;
-    uploadMode: CivitaiShareUploadMode;
-  }> = [];
-
-  if (addLocalIds.length > 0) {
-    const mcpClient = new CivitaiMcpClient(apiKey, {
-      fetchFn: deps?.fetchFn,
-      ...deps?.mcpDeps,
-    });
-    await mcpClient.initialize();
-    await mcpClient.verifyAccountReady();
-
-    const imgLookup = db.prepare(
-      `SELECT id, filename, content_hash, relative_path, width, height, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference
-       FROM images WHERE id = ?`
-    );
-
-    let nextIndex =
-      current.images.length > 0
-        ? Math.max(...current.images.map((i) => i.index)) + 1
-        : 0;
-
-    for (const localId of addLocalIds) {
-      const imgRow = imgLookup.get(localId) as
-        | {
-            id: number;
-            filename: string;
-            content_hash: string;
-            relative_path: string;
-            width: number | null;
-            height: number | null;
-            is_uploaded_reference: number;
-          }
-        | undefined;
-      if (!imgRow) {
-        throw new CivitaiPostEditValidationError(`Selected image #${localId} was not found.`);
-      }
-
-      const diskPath = resolveImageDiskPath(imgRow);
-      let usedMode: CivitaiShareUploadMode = 'original_png';
-      let prepared = await prepareCivitaiImagePayload(
-        imgRow.id,
-        diskPath,
-        Number(imgRow.width || 0),
-        Number(imgRow.height || 0),
-        'original_png'
-      );
-
-      let uploaded: { uuid: string; width?: number; height?: number };
-      try {
-        uploaded = await mcpClient.uploadImage({
-          base64Data: prepared.base64Data,
-          contentType: prepared.contentType,
-        });
-      } catch (err) {
-        if (err instanceof CivitaiPayloadTooLargeError) {
-          usedMode = 'jpeg_exif';
-          jpegFallbackCount += 1;
-          prepared = await prepareCivitaiImagePayload(
-            imgRow.id,
-            diskPath,
-            Number(imgRow.width || 0),
-            Number(imgRow.height || 0),
-            'jpeg_exif'
-          );
-          uploaded = await mcpClient.uploadImage({
-            base64Data: prepared.base64Data,
-            contentType: prepared.contentType,
-          });
-        } else {
-          throw err;
-        }
-      }
-
-      const addResult = await trpc.mutate<any>('post.addImage', {
-        postId: numericPostId,
-        url: uploaded.uuid,
-        name: imgRow.filename || `image-${imgRow.id}.png`,
-        width: uploaded.width || prepared.width || 1024,
-        height: uploaded.height || prepared.height || 1024,
-        index: nextIndex,
-        type: 'image',
-      });
-      nextIndex += 1;
-      addedCount += 1;
-
-      const remoteImageId = Number(addResult?.id || 0) || null;
-      if (remoteImageId) {
-        localToRemoteId.set(localId, remoteImageId);
-      }
-      addedDraftRecords.push({
-        imageId: imgRow.id,
-        contentHash: imgRow.content_hash,
-        remoteImageId,
-        uploadMode: usedMode,
-      });
-    }
-
-    // Record newly attached local images in SQLite so Gallery & Inspector badges stay accurate
-    const effectiveTitle = (request.title ?? current.title).trim();
-    const publishedUrl = current.status === 'published' ? current.viewUrl : null;
-    const scheduledAt = current.status === 'scheduled' ? current.publishedAt : null;
-
-    const insertStmt = db.prepare(
-      `INSERT INTO image_civitai_drafts
-        (image_id, image_content_hash, civitai_post_id, civitai_image_id, draft_url, published_url, title, upload_mode, model_version_id, status, scheduled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const existsStmt = db.prepare(
-      `SELECT id FROM image_civitai_drafts WHERE civitai_post_id = ? AND image_id = ? LIMIT 1`
-    );
-
-    const insertTx = db.transaction(() => {
-      for (const rec of addedDraftRecords) {
-        if (existsStmt.get(numericPostId, rec.imageId)) continue;
-        insertStmt.run(
-          rec.imageId,
-          rec.contentHash,
-          numericPostId,
-          rec.remoteImageId,
-          current.editUrl,
-          publishedUrl,
-          effectiveTitle,
-          rec.uploadMode,
-          current.modelVersionId,
-          current.status,
-          scheduledAt
-        );
-      }
-    });
-    insertTx();
-  }
+  const { localToRemoteId, addedCount, jpegFallbackCount } = await uploadAndAttachPostEditImages({
+    postId: numericPostId,
+    apiKey,
+    trpc,
+    current,
+    addLocalIds,
+    requestedTitle: request.title,
+    deps,
+  });
 
   // 3. Remove deleted remote images via image.delete and prune their local post-link rows
   for (const remoteImgId of removeRemoteIds) {

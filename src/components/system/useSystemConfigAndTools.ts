@@ -356,22 +356,6 @@ export function useSystemConfigAndTools({
     flashBanner(`Created SQLite backup: ${res.backup.filename}`, 3500);
   };
 
-  const handleRestoreAnnotationsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await api.restoreAnnotationsJson(parsed);
-      await onRefreshAll();
-      setBackupMsg(
-        `Restored annotations: ${res.restoredCounts.ratings} ratings, ${res.restoredCounts.characters} characters, ${res.restoredCounts.collections} collections.`
-      );
-    } catch (err: unknown) {
-      setBackupMsg(`Restore error: ${getErrorMessage(err)}`);
-    }
-  };
-
   return {
     comfyuiUrl,
     setComfyuiUrl,
@@ -417,6 +401,5 @@ export function useSystemConfigAndTools({
     handleTaggerConfigChange,
     handleTaggerControl,
     handleCreateBackup,
-    handleRestoreAnnotationsFile,
   };
 }

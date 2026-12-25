@@ -107,7 +107,7 @@ export interface DatabaseBackupEntry {
   filename: string;
   sizeBytes: number;
   createdAt: string;
-  type: 'sqlite_binary' | 'annotations_json';
+  type: 'sqlite_binary';
 }
 
 export interface DownloadJobRecord {

@@ -1,10 +1,10 @@
+import path from 'path';
 import { Router } from 'express';
 import { db } from '../db.ts';
 import {
   createDatabaseBackup,
-  exportUserAnnotationsJson,
   listDatabaseBackups,
-  restoreUserAnnotationsJson,
+  resolveBackupFilePath,
 } from '../services/backupService.ts';
 import {
   controlVisualTaggerQueue,
@@ -57,28 +57,17 @@ systemMaintenanceRouter.post('/backups/create', async (req, res) => {
 });
 
 /**
- * GET /api/backups/annotations-export
+ * GET /api/backups/:filename/download
+ * Streams a stored SQLite `.db` snapshot file as a browser download.
  */
-systemMaintenanceRouter.get('/backups/annotations-export', (_req, res) => {
-  const payload = exportUserAnnotationsJson();
-  res.setHeader('Content-Type', 'application/json');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="couchy-annotations-${new Date().toISOString().slice(0, 10)}.json"`
-  );
-  res.send(JSON.stringify(payload, null, 2));
-});
-
-/**
- * POST /api/backups/annotations-restore
- */
-systemMaintenanceRouter.post('/backups/annotations-restore', (req, res) => {
-  try {
-    const result = restoreUserAnnotationsJson(req.body);
-    res.json({ ok: true, ...result });
-  } catch (err: unknown) {
-    res.status(400).json({ error: getErrorMessage(err, 'Failed to restore annotations') });
+systemMaintenanceRouter.get('/backups/:filename/download', (req, res) => {
+  const filePath = resolveBackupFilePath(req.params.filename);
+  if (!filePath) {
+    res.status(404).json({ error: 'Backup file not found.' });
+    return;
   }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.download(filePath, path.basename(filePath));
 });
 
 /**

@@ -113,11 +113,8 @@ export const systemApi = {
       body: JSON.stringify({ label }),
     }),
 
-  restoreAnnotationsJson: (payload: Record<string, unknown>) =>
-    requestJson<{ ok: boolean; restoredCounts: Record<string, number> }>(
-      '/api/backups/annotations-restore',
-      { method: 'POST', body: JSON.stringify(payload) }
-    ),
+  getBackupDownloadUrl: (filename: string) =>
+    `/api/backups/${encodeURIComponent(filename)}/download`,
 
   // Visual Keyword Tagger (WD14 ONNX)
   getVisualTaggerStatus: () => requestJson<VisualTaggerStatus>('/api/tagger/status'),
