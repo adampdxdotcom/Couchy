@@ -228,7 +228,7 @@ async function startServer() {
               { startLoraHeadshotWatcher, stopLoraHeadshotWatcher },
               { startCivitaiActivityScheduler, stopCivitaiActivityScheduler },
               { startCivitaiShowcaseScheduler, stopCivitaiShowcaseScheduler },
-              { registerRestoreLifecycleHooks },
+              { isDatabaseRestoring, registerRestoreLifecycleHooks },
             ] = await Promise.all([
               import('./src/server/services/scannerService.ts'),
               import('./src/server/services/modelInventoryService.ts'),
@@ -307,10 +307,14 @@ async function startServer() {
             startCivitaiShowcaseScheduler();
 
             await runBackgroundThumbnailMigration();
+            if (isDatabaseRestoring()) return;
             startThumbnailHealthScheduler();
             await syncModelInventory();
+            if (isDatabaseRestoring()) return;
             await scanAndCleanCopiedDownloads().catch(() => {});
+            if (isDatabaseRestoring()) return;
             await runDirectoryScan('incremental');
+            if (isDatabaseRestoring()) return;
             if (getTaggerSettings().enabled && isTaggerModelDownloaded()) {
               startVisualTaggerQueue().catch(() => {});
             }

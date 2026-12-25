@@ -307,65 +307,83 @@ export async function createUploadedInspirationFromImageId(
   return indexUploadedInspirationImage(inspoFilename, positivePrompt);
 }
 
+let activeThumbnailMigrationPromise: Promise<void> | null = null;
+
+/** Waits for any active background thumbnail migration pass to finish cleanly. */
+export async function waitForBackgroundThumbnailMigration(): Promise<void> {
+  if (!activeThumbnailMigrationPromise) return;
+  try {
+    await activeThumbnailMigrationPromise;
+  } catch {
+    // Errors are already logged inside runBackgroundThumbnailMigration
+  }
+}
+
 /**
  * Background migration that ensures all indexed images have a 384px long-side WebP
  * thumbnail inside `data/thumbnails`, yielding between files so requests are never blocked.
  */
-export async function runBackgroundThumbnailMigration(): Promise<void> {
-  if (isThumbnailMigrationRunning) return;
+export function runBackgroundThumbnailMigration(): Promise<void> {
+  if (activeThumbnailMigrationPromise) return activeThumbnailMigrationPromise;
   isThumbnailMigrationRunning = true;
 
-  try {
-    await cleanupStaleThumbnailTempFiles();
-    const forceRebuildAll = !getBoolSetting('thumb_migration_384_v1', false);
+  const run = (async () => {
+    try {
+      await cleanupStaleThumbnailTempFiles();
+      const forceRebuildAll = !getBoolSetting('thumb_migration_384_v1', false);
 
-    const rows = db
-      .prepare(
-        `SELECT id, content_hash, relative_path, thumbnail_path, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference
-         FROM images
-         WHERE is_missing = 0
-         ORDER BY id DESC`
-      )
-      .all() as {
-      id: number;
-      content_hash: string;
-      relative_path: string;
-      thumbnail_path: string | null;
-      is_uploaded_reference: number;
-    }[];
+      const rows = db
+        .prepare(
+          `SELECT id, content_hash, relative_path, thumbnail_path, COALESCE(is_uploaded_reference, 0) AS is_uploaded_reference
+           FROM images
+           WHERE is_missing = 0
+           ORDER BY id DESC`
+        )
+        .all() as {
+        id: number;
+        content_hash: string;
+        relative_path: string;
+        thumbnail_path: string | null;
+        is_uploaded_reference: number;
+      }[];
 
-    const updateStmt = db.prepare('UPDATE images SET thumbnail_path = ? WHERE id = ?');
+      const updateStmt = db.prepare('UPDATE images SET thumbnail_path = ? WHERE id = ?');
 
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const expectedThumb = path.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
-      const thumbHealthy = !forceRebuildAll && (await isValidWebpThumbnail(expectedThumb));
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const expectedThumb = path.join(appConfig.thumbnailPath, `${row.content_hash}.webp`);
+        const thumbHealthy = !forceRebuildAll && (await isValidWebpThumbnail(expectedThumb));
 
-      if (forceRebuildAll || !thumbHealthy || row.thumbnail_path !== expectedThumb) {
-        const origPath = resolveImageDiskPath(row);
-        if (fs.existsSync(origPath)) {
-          const { thumbPath } = await ensureWebpThumbnail(
-            origPath,
-            row.content_hash,
-            forceRebuildAll || !thumbHealthy
-          );
-          if (thumbPath && row.thumbnail_path !== thumbPath) {
-            updateStmt.run(thumbPath, row.id);
+        if (forceRebuildAll || !thumbHealthy || row.thumbnail_path !== expectedThumb) {
+          const origPath = resolveImageDiskPath(row);
+          if (fs.existsSync(origPath)) {
+            const { thumbPath } = await ensureWebpThumbnail(
+              origPath,
+              row.content_hash,
+              forceRebuildAll || !thumbHealthy
+            );
+            if (thumbPath && row.thumbnail_path !== thumbPath) {
+              updateStmt.run(thumbPath, row.id);
+            }
           }
+          // Yield to event loop after each generated thumbnail
+          await new Promise((resolve) => setImmediate(resolve));
+        } else if (i % 50 === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
         }
-        // Yield to event loop after each generated thumbnail
-        await new Promise((resolve) => setImmediate(resolve));
-      } else if (i % 50 === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
       }
-    }
 
-    if (forceRebuildAll) {
-      setBoolSetting('thumb_migration_384_v1', true);
+      if (forceRebuildAll) {
+        setBoolSetting('thumb_migration_384_v1', true);
+      }
+    } catch (err) {
+      console.error('Background thumbnail migration error:', err);
+    } finally {
+      isThumbnailMigrationRunning = false;
+      activeThumbnailMigrationPromise = null;
     }
-  } catch (err) {
-    console.error('Background thumbnail migration error:', err);
-  } finally {
-    isThumbnailMigrationRunning = false;
-  }
+  })();
+
+  activeThumbnailMigrationPromise = run;
+  return run;
 }

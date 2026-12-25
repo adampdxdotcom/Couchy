@@ -201,4 +201,42 @@ describe('SQLite database restore (snapshot and binary upload)', () => {
     // Live DB remained completely untouched throughout all rejected attempts
     assert.equal(settingsService.getSetting('restore_guard_marker'), 'keep-intact');
   });
+
+  it('waits for an active directory scan to finish cleanly before swapping the database', async () => {
+    const { runDirectoryScan, getActiveScanStatus } = await import(
+      '../src/server/services/scannerService.ts'
+    );
+    const tempOutDir = path.join(path.dirname(ctx.dbPath), 'scan-output');
+    fs.mkdirSync(tempOutDir, { recursive: true });
+    appConfig.comfyuiOutputDir = tempOutDir;
+
+    settingsService.setSetting('scan_race_marker', 'pre-scan-snapshot');
+    const snap = await backupService.createDatabaseBackup('manual');
+    settingsService.setSetting('scan_race_marker', 'mutated-during-scan');
+
+    // Start an asynchronous directory scan and immediately trigger restore before it finishes
+    const scanJobId = await runDirectoryScan('incremental');
+    assert.ok(scanJobId > 0);
+
+    const result = await restoreService.restoreDatabaseFromSnapshot(snap.filename);
+    assert.equal(result.integrityOk, true);
+    assert.equal(settingsService.getSetting('scan_race_marker'), 'pre-scan-snapshot');
+
+    // Verify the safety backup recorded the completed scan job (meaning scan finished before swap)
+    const safetyPath = backupService.resolveBackupFilePath(result.safetyBackupFilename);
+    assert.ok(safetyPath && fs.existsSync(safetyPath));
+    const safetyDb = new Database(safetyPath, { readonly: true });
+    try {
+      const scanRow = safetyDb
+        .prepare('SELECT status FROM scan_jobs WHERE id = ?')
+        .get(scanJobId) as { status: string } | undefined;
+      assert.equal(scanRow?.status, 'completed');
+    } finally {
+      safetyDb.close();
+    }
+
+    // Active scan tracker is clean after restore
+    const status = getActiveScanStatus() as { status?: string } | null;
+    assert.notEqual(status?.status, 'running');
+  });
 });

@@ -4,6 +4,7 @@
 export {
   extractComfyObjectInfoChoices,
   syncModelInventory,
+  waitForActiveModelInventorySync,
 } from './models/modelInventorySyncService.ts';
 export { listModelInventory } from './models/modelInventoryQuery.ts';
 export {

@@ -117,6 +117,13 @@ export const DatabaseRestoreModal: React.FC<DatabaseRestoreModalProps> = ({
           <span>SQLite integrity and schema compatibility are verified before replacing live data.</span>
         </div>
 
+        {isRestoring && (
+          <div className="flex items-center gap-2 text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
+            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            <span>Waiting for any active library scan to finish, then swapping the database…</span>
+          </div>
+        )}
+
         {error && (
           <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-200 leading-relaxed">
             {error}

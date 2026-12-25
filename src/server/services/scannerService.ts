@@ -15,6 +15,7 @@ export {
   indexUploadedInspirationImage,
   resolveImageDiskPath,
   runBackgroundThumbnailMigration,
+  waitForBackgroundThumbnailMigration,
 } from './scanner/scannerMediaUtils.ts';
 
 export type { ThumbnailVerifyResult } from './scanner/thumbnailHealthService.ts';
@@ -41,4 +42,5 @@ export {
   runDirectoryScan,
   startFilesystemWatcher,
   stopFilesystemWatcher,
+  waitForActiveDirectoryScan,
 } from './scanner/directoryScanService.ts';

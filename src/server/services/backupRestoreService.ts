@@ -20,6 +20,11 @@ import {
   restoreScheduledBackupsFromSettings,
   stopScheduledBackups,
 } from './backupService.ts';
+import {
+  waitForActiveDirectoryScan,
+  waitForBackgroundThumbnailMigration,
+} from './scannerService.ts';
+import { waitForActiveModelInventorySync } from './modelInventoryService.ts';
 import type { DatabaseRestoreResult } from '../../shared/apiSystemTypes.ts';
 
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
@@ -228,6 +233,13 @@ async function executeRestoreFromCandidate(
       await lifecycleHooks.pauseBackgroundServices();
       backgroundPaused = true;
     }
+
+    // 2b. Let any already-running library scan, model sync, or thumbnail pass finish cleanly
+    await Promise.all([
+      waitForActiveDirectoryScan(),
+      waitForActiveModelInventorySync(),
+      waitForBackgroundThumbnailMigration(),
+    ]);
 
     // 3. Create an automatic pre-restore safety backup (exempt from scheduled rotation)
     const safetyBackup = await createDatabaseBackup('pre-restore');

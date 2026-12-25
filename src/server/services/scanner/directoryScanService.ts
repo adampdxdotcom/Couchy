@@ -14,7 +14,20 @@ import { SUPPORTED_EXTENSIONS, resolveImageDiskPath } from './scannerMediaUtils.
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
 let activeScanJobId: number | null = null;
+let activeScanPromise: Promise<void> | null = null;
 let fsWatcher: FSWatcher | null = null;
+
+/**
+ * Waits for any currently running directory scan loop to finish cleanly.
+ */
+export async function waitForActiveDirectoryScan(): Promise<void> {
+  if (!activeScanPromise) return;
+  try {
+    await activeScanPromise;
+  } catch {
+    // Scan errors are already logged and persisted inside runDirectoryScan
+  }
+}
 
 /**
  * Returns the currently running scan job row or the most recent completed/failed scan job.
@@ -40,12 +53,24 @@ export async function runDirectoryScan(
     return activeScanJobId;
   }
 
-  const rootDir = appConfig.comfyuiOutputDir;
-  const walked = await walkDirectoryFilesAsync(rootDir, {
-    extensions: SUPPORTED_EXTENSIONS,
-    includeStat: false,
+  let resolveScanDone!: () => void;
+  activeScanPromise = new Promise<void>((resolve) => {
+    resolveScanDone = resolve;
   });
-  const files = walked.map((entry) => entry.fullPath);
+
+  const rootDir = appConfig.comfyuiOutputDir;
+  let files: string[];
+  try {
+    const walked = await walkDirectoryFilesAsync(rootDir, {
+      extensions: SUPPORTED_EXTENSIONS,
+      includeStat: false,
+    });
+    files = walked.map((entry) => entry.fullPath);
+  } catch (err) {
+    activeScanPromise = null;
+    resolveScanDone();
+    throw err;
+  }
 
   const info = db
     .prepare(
@@ -139,6 +164,8 @@ export async function runDirectoryScan(
       ).run(JSON.stringify(errors), jobId);
     } finally {
       activeScanJobId = null;
+      activeScanPromise = null;
+      resolveScanDone();
     }
   });
 

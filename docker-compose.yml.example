@@ -19,6 +19,7 @@ services:
       - /path/to/comfyui/output:/data/output:ro
       - /path/to/comfyui/models:/data/models:ro
       - /path/to/data/thumbnails:/data/thumbnails
+      - ./uploaded-images:/data/uploaded
       - ./gallery-data:/app/data
       - ./model-downloads:/downloads
     # Optional: Uncomment to allow the built-in ONNX visual keyword tagger (in /app/data/local_models) to use your NVIDIA GPU

@@ -203,6 +203,19 @@ export function syncModelInventory(): Promise<ModelInventoryItem[]> {
   return run;
 }
 
+/**
+ * Waits for any in-flight model inventory sync pass to finish without scheduling an extra repeat pass.
+ */
+export async function waitForActiveModelInventorySync(): Promise<void> {
+  if (!inFlightModelSync) return;
+  queuedModelSync = false;
+  try {
+    await inFlightModelSync;
+  } catch {
+    // Sync errors are handled by the caller that triggered the scan
+  }
+}
+
 async function runSyncModelInventoryOnce(): Promise<ModelInventoryItem[]> {
   const downloadsDirResolved = path.resolve(appConfig.downloadsDir || '');
   const comfyDirResolved = path.resolve(appConfig.comfyuiModelsDir || '');
