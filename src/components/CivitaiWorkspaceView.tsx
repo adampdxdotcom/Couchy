@@ -1,12 +1,18 @@
-import React, { Suspense, useCallback, useRef } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2 } from 'lucide-react';
 import type { AppToastMessage, CharacterProfile } from '../shared/types.ts';
 import type { CivitaiModelUploadJob } from '../shared/civitaiUploadTypes.ts';
+import type {
+  CivitaiPromoteBatchJob,
+  CivitaiPromoteModalPreset,
+} from '../shared/civitaiPromoteTypes.ts';
+import { api } from '../api/client.ts';
 import { lazyNamed } from '../utils/lazyWithRetry.ts';
 import { CivitaiProfileSidebar } from './civitai/CivitaiProfileSidebar.tsx';
 import { CivitaiWorkspaceTabBar } from './civitai/CivitaiWorkspaceTabBar.tsx';
 import { useCivitaiWorkspaceState } from './civitai/useCivitaiWorkspaceState.ts';
 import type { CivitaiScheduleFocusTarget } from './civitai/schedule/civitaiScheduleCalendarUtils.ts';
+import { CivitaiPromoteModelModal } from './civitai/promote/CivitaiPromoteModelModal.tsx';
 
 const CivitaiModelUploaderSection = lazyNamed(
   () => import('./civitai/upload/CivitaiModelUploaderSection.tsx'),
@@ -95,6 +101,55 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
     scheduleFocusTarget,
     onTabSelected: handleScrollTop,
   });
+
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
+  const [promotePreset, setPromotePreset] = useState<CivitaiPromoteModalPreset | null>(null);
+  const [activePromoteJob, setActivePromoteJob] = useState<CivitaiPromoteBatchJob | null>(null);
+
+  // Recover any running background Promote Model batch job on workspace mount
+  useEffect(() => {
+    let mounted = true;
+    void api
+      .listCivitaiPromoteJobs()
+      .then((res) => {
+        if (mounted && res.activeJob) {
+          setActivePromoteJob(res.activeJob);
+        }
+      })
+      .catch(() => {
+        // ignore startup check error
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Poll active background Promote job lightly when modal is closed so toolbar badge stays live
+  useEffect(() => {
+    if (promoteModalOpen || !activePromoteJob || activePromoteJob.status !== 'running') return;
+    const jobId = activePromoteJob.jobId;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.getCivitaiPromoteJob(jobId);
+        setActivePromoteJob(res.job);
+        if (res.job.status !== 'running') {
+          void ws.loadDrafts();
+          onPushToast?.(
+            `Promote Model batch finished: ${res.job.scheduledCount}/${res.job.totalPosts} scheduled.`,
+            res.job.failedCount > 0 ? 'warning' : 'success'
+          );
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [promoteModalOpen, activePromoteJob?.jobId, activePromoteJob?.status, ws.loadDrafts, onPushToast]);
+
+  const handleOpenPromoteModel = useCallback((preset?: CivitaiPromoteModalPreset | null) => {
+    setPromotePreset(preset ?? null);
+    setPromoteModalOpen(true);
+  }, []);
 
   return (
     <div className="w-full px-5 py-4 lg:py-0 max-w-[1440px] mx-auto text-xs lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
@@ -214,6 +269,8 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   onRefreshDrafts={ws.loadDrafts}
                   onEditModel={ws.handleEditModelFromSchedule}
                   onOpenShowcaseTab={() => ws.selectTab('showcase')}
+                  onOpenPromoteModel={() => handleOpenPromoteModel(null)}
+                  activePromoteJob={activePromoteJob}
                   onPushToast={onPushToast}
                 />
               </Suspense>
@@ -229,6 +286,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                   onOpenCharacter={onOpenCharacter}
+                  onOpenPromoteModel={handleOpenPromoteModel}
                   onPushToast={onPushToast}
                 />
               </Suspense>
@@ -280,6 +338,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   refreshToken={ws.performanceRefreshToken}
                   silentRefreshToken={ws.silentStatsRefreshToken}
                   onNavigateTab={ws.selectTab}
+                  onOpenPromoteModel={handleOpenPromoteModel}
                   onPushToast={onPushToast}
                 />
               </Suspense>
@@ -330,6 +389,18 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
           )}
         </div>
       </div>
+
+      <CivitaiPromoteModelModal
+        isOpen={promoteModalOpen}
+        preset={promotePreset}
+        activeJob={activePromoteJob}
+        onJobUpdated={setActivePromoteJob}
+        onBatchCompleted={() => {
+          void ws.loadDrafts();
+        }}
+        onClose={() => setPromoteModalOpen(false)}
+        onPushToast={onPushToast}
+      />
     </div>
   );
 };

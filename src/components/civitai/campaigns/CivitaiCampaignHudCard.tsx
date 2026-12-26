@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, CheckCircle2, Flame, Pencil, Trash2, Trophy, X } from 'lucide-react';
+import { CalendarPlus, Check, CheckCircle2, Flame, Pencil, Trash2, Trophy, X } from 'lucide-react';
 import type {
   CivitaiCampaignRecord,
   CivitaiCampaignUpdateRequest,
@@ -20,6 +20,7 @@ interface CivitaiCampaignHudCardProps {
   onUpdate: (id: number, patch: CivitaiCampaignUpdateRequest) => Promise<void>;
   onComplete: (id: number) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
+  onStartDrip?: (campaign: CivitaiCampaignRecord) => void;
 }
 
 const CHECKPOINTS = [25, 50, 75, 100];
@@ -35,6 +36,7 @@ export const CivitaiCampaignHudCard: React.FC<CivitaiCampaignHudCardProps> = ({
   onUpdate,
   onComplete,
   onDelete,
+  onStartDrip,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(campaign.title);
@@ -113,6 +115,18 @@ export const CivitaiCampaignHudCard: React.FC<CivitaiCampaignHudCardProps> = ({
 
         {/* Action Buttons */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {onStartDrip && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onStartDrip(campaign)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-500/50 bg-indigo-950/40 hover:bg-indigo-950/70 text-indigo-200 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <CalendarPlus className="w-3 h-3" />
+              <span>Start Drip</span>
+            </button>
+          )}
+
           {!isEditing && (
             <button
               type="button"

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bookmark,
+  CalendarPlus,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -21,6 +22,7 @@ import {
 import { api } from '../../../api/client.ts';
 import type { AppToastMessage, CharacterProfile } from '../../../shared/types.ts';
 import type { CivitaiUploadedModelPerformanceItem } from '../../../shared/apiTypes.ts';
+import type { CivitaiPromoteModalPreset } from '../../../shared/civitaiPromoteTypes.ts';
 import { CharacterPortraitImage } from '../../character/CharacterPortraitImage.tsx';
 import { CivitaiModelPerformanceChart } from './CivitaiModelPerformanceChart.tsx';
 import { CivitaiAddToShowcaseButton } from '../showcase/CivitaiAddToShowcaseButton.tsx';
@@ -35,6 +37,7 @@ interface CivitaiUploadedModelsPerformanceSectionProps {
   refreshToken: number;
   silentRefreshToken?: number;
   onOpenCharacter: (characterId: number) => void;
+  onOpenPromoteModel?: (preset: CivitaiPromoteModalPreset) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
@@ -51,6 +54,7 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
   refreshToken,
   silentRefreshToken = 0,
   onOpenCharacter,
+  onOpenPromoteModel,
   onPushToast,
 }) => {
   const { resolveUrl } = useCivitaiRedDomain();
@@ -348,6 +352,26 @@ export const CivitaiUploadedModelsPerformanceSection: React.FC<
                     onPushToast={onPushToast}
                   />
                 )}
+
+              {onOpenPromoteModel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const latestVer = selectedModel.versions[0];
+                    const verNum = latestVer ? Number(latestVer.versionId) : null;
+                    onOpenPromoteModel({
+                      civitaiModelId: selectedModel.civitaiId,
+                      modelVersionId:
+                        verNum && Number.isInteger(verNum) && verNum > 0 ? verNum : null,
+                      modelName: selectedModel.name,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-indigo-500/50 hover:border-indigo-400 text-indigo-200 text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5" />
+                  <span>Promote Model</span>
+                </button>
+              )}
 
               <a
                 href={resolveUrl(selectedModel.civitaiUrl)}

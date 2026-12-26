@@ -22,6 +22,7 @@ import {
   buildDefaultQuestsForArchetype,
   defaultActionTabForQuestType,
 } from './civitaiCampaignQuests.ts';
+import { countUnsharedHighRatedForModel } from './civitaiPromoteCandidatesService.ts';
 import {
   CivitaiCampaignError,
   addCampaignQuest,
@@ -490,9 +491,14 @@ export async function runCampaignCheckin(
     campaign.paceStatus === 'behind'
       ? `Current progress is ${campaign.progressPct}% with ${campaign.daysRemaining} days left. Closing your ${openQuests.length} remaining quest(s) and applying your top Civitai platform lever will help recover momentum.`
       : `You have moved ${campaign.deltaValue >= 0 ? '+' : ''}${campaign.deltaValue} ${campaign.unitLabel} since launch (${campaign.quests.filter((q) => q.completed).length}/${campaign.quests.length} quests cleared).`;
+  const unsharedModelBacklogCount = campaign.targetModelId
+    ? countUnsharedHighRatedForModel({ civitaiModelId: campaign.targetModelId })
+    : 0;
+
   let actions: CivitaiCampaignCheckinAction[] = buildOfflineTacticalActions(
     campaign,
-    triggeredSignals
+    triggeredSignals,
+    unsharedModelBacklogCount
   );
   let proposedQuests: CivitaiCampaignProposedQuest[] = [];
   let llmModel: string | null = null;
@@ -576,6 +582,7 @@ export async function runCampaignCheckin(
                 completed: q.completed,
               })),
               postsSinceLaunch: recentPosts,
+              unsharedModelBacklogCount,
               triggeredStrategySignals: triggeredSignals.map((s) => ({
                 title: s.title,
                 priority: s.priority,

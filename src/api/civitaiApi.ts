@@ -60,6 +60,7 @@ import type {
 } from '../shared/civitaiShowcaseTypes.ts';
 import { requestJson } from './http.ts';
 import { civitaiCampaignsApi } from './civitaiCampaignsApi.ts';
+import { civitaiPromoteApi } from './civitaiPromoteApi.ts';
 
 /**
  * Civitai creator profile, model upload/edit jobs, drafts, performance stats, growth, and articles.
@@ -372,4 +373,5 @@ export const civitaiApi = {
     ),
 
   ...civitaiCampaignsApi,
+  ...civitaiPromoteApi,
 };

@@ -118,6 +118,7 @@ export function getArchetypeTacticalPlaybook(
         '- Single Model Showcase rule: Creators only get ONE Model Showcase post per version upload. Curate 5–8 standout frames (distinct poses, outfits, lighting) with clean one-click Remix metadata rather than dumping 10+ near-duplicate images that split reactions.',
         '- First-24h Trending protection: Space new LoRA drops 3–5 days apart so follower attention is not split during the first-24h Newest/Trending window.',
         '- On-site generator & Profile Showcase: Verify the model is enabled on Civitai\'s on-site generator, pin trigger/weight presets in the description or top comment, and pin the model in a Profile Showcase section.',
+        '- Batch Promote Model drip: When you have unshared 4★–5★ renders for this model, use Couchy\'s Promote Model drip scheduler to stagger attributed 4-image posts across peak weekdays so the model keeps resurfacing in feeds and its gallery over the campaign window.',
       ];
 
     case 'follower_sprint':
@@ -126,7 +127,7 @@ export function getArchetypeTacticalPlaybook(
         '- Dual-domain front door: PG/PG-13 posts and model covers appear on both civitai.com (Green/Blue Buzz SFW audience) and civitai.red; follow up with linked civitai.red posts for high-intent mature fans.',
         '- Profile Showcase & roster cross-pollination: Pin your top-converting characters, models, and guides into Profile Showcase sections (up to 32 items/section) and cross-link sibling LoRAs in descriptions or a roster Article.',
         '- High-density stacks beat dumps: 5–8 curated images per post concentrate reactions per image and surface higher in Trending than 9+ image dumps.',
-        '- Reliable schedule beats random bursts: Pre-schedule posts across proven highest-reaction weekdays (3+ posts sample) using unshared 4★/5★ gallery images.',
+        '- Reliable schedule beats random bursts: Pre-schedule posts across proven highest-reaction weekdays (3+ posts sample) using Couchy\'s Promote Model drip scheduler with unshared 4★/5★ gallery images.',
       ];
 
     case 'buzz_run':
@@ -224,11 +225,22 @@ function actionTabForSignal(signal: CivitaiStrategySignal): CivitaiCampaignActio
  */
 export function buildOfflineTacticalActions(
   campaign: CivitaiCampaignRecord,
-  signals: CivitaiStrategySignal[]
+  signals: CivitaiStrategySignal[],
+  unsharedModelBacklogCount = 0
 ): CivitaiCampaignCheckinAction[] {
   const actions: CivitaiCampaignCheckinAction[] = [];
 
+  if (campaign.targetModelId && unsharedModelBacklogCount >= 4) {
+    const sets = Math.floor(unsharedModelBacklogCount / 4);
+    actions.push({
+      title: `Schedule a ${sets}-post Promote Model drip`,
+      detail: `You have ${unsharedModelBacklogCount} unshared 4★–5★ images linked to ${campaign.targetModelName || 'your target model'}. Use Start Drip to queue staggered 4-image posts on Civitai across your remaining campaign window.`,
+      actionTab: 'schedule',
+    });
+  }
+
   for (const sig of signals.slice(0, 2)) {
+    if (actions.length >= 3) break;
     actions.push({
       title: sig.title.slice(0, 120),
       detail: sig.play.slice(0, 260),

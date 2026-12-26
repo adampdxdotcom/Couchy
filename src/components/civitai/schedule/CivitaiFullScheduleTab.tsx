@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
+  CalendarPlus,
   ChevronLeft,
   ChevronRight,
+  Loader2,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
@@ -15,6 +17,7 @@ import type {
   CivitaiScheduledImagePostItem,
 } from '../../../shared/civitaiUploadTypes.ts';
 import type { CivitaiShowcaseScheduleRecord } from '../../../shared/civitaiShowcaseTypes.ts';
+import type { CivitaiPromoteBatchJob } from '../../../shared/civitaiPromoteTypes.ts';
 import {
   buildMonthGrid,
   buildRescheduledIsoForDay,
@@ -47,6 +50,8 @@ interface CivitaiFullScheduleTabProps {
   onRefreshDrafts: () => Promise<void> | void;
   onEditModel: (modelId: number, versionId?: number | null) => void;
   onOpenShowcaseTab?: () => void;
+  onOpenPromoteModel?: () => void;
+  activePromoteJob?: CivitaiPromoteBatchJob | null;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
@@ -64,6 +69,8 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
   onRefreshDrafts,
   onEditModel,
   onOpenShowcaseTab,
+  onOpenPromoteModel,
+  activePromoteJob = null,
   onPushToast,
 }) => {
   const today = useMemo(() => new Date(), []);
@@ -436,6 +443,36 @@ export const CivitaiFullScheduleTab: React.FC<CivitaiFullScheduleTabProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
+
+          {onOpenPromoteModel && (
+            <button
+              type="button"
+              onClick={onOpenPromoteModel}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                activePromoteJob?.status === 'running'
+                  ? 'bg-indigo-600/20 border border-indigo-500/60 text-indigo-200 hover:border-indigo-400'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+              }`}
+            >
+              {activePromoteJob?.status === 'running' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span className="font-mono tabular-nums">
+                    Drip{' '}
+                    {activePromoteJob.scheduledCount +
+                      activePromoteJob.draftFallbackCount +
+                      activePromoteJob.failedCount}
+                    /{activePromoteJob.totalPosts}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CalendarPlus className="w-3.5 h-3.5" />
+                  <span>Promote Model</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

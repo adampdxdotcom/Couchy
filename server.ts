@@ -77,6 +77,7 @@ async function startServer() {
         { civitaiBuzzRouter },
         { civitaiShowcaseRouter },
         { civitaiCampaignsRouter },
+        { civitaiPromoteRouter },
         { notifyWorkspaceDataChanged },
         { restoreScheduledBackupsFromSettings },
         { rejectWhileDatabaseRestoring },
@@ -96,6 +97,7 @@ async function startServer() {
         import('./src/server/routes/civitaiBuzzRoutes.ts'),
         import('./src/server/routes/civitaiShowcaseRoutes.ts'),
         import('./src/server/routes/civitaiCampaignsRoutes.ts'),
+        import('./src/server/routes/civitaiPromoteRoutes.ts'),
         import('./src/server/services/comfyuiLiveMonitor.ts'),
         import('./src/server/services/backupService.ts'),
         import('./src/server/services/backupRestoreService.ts'),
@@ -155,6 +157,7 @@ async function startServer() {
       apiApp.use('/api/civitai/buzz', civitaiBuzzRouter);
       apiApp.use('/api/civitai/showcase', civitaiShowcaseRouter);
       apiApp.use('/api/civitai/campaigns', civitaiCampaignsRouter);
+      apiApp.use('/api/civitai/promote', civitaiPromoteRouter);
       apiApp.use('/api', modelsAndWorkflowsRouter);
       apiApp.use('/api', systemRouter);
 

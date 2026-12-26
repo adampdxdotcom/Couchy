@@ -9,9 +9,11 @@ import type {
   CivitaiCampaignCreateQuestInput,
   CivitaiCampaignCreateRequest,
   CivitaiCampaignListResponse,
+  CivitaiCampaignRecord,
   CivitaiCampaignSlot,
   CivitaiCampaignUpdateRequest,
 } from '../../../shared/civitaiCampaignTypes.ts';
+import type { CivitaiPromoteModalPreset } from '../../../shared/civitaiPromoteTypes.ts';
 import { api } from '../../../api/client.ts';
 import { useCivitaiTabRefresh } from '../useCivitaiTabRefresh.ts';
 import { CAMPAIGN_ARCHETYPES } from './campaignUiHelpers.ts';
@@ -26,6 +28,7 @@ interface CivitaiCampaignsTabProps {
   refreshToken: number;
   silentRefreshToken?: number;
   onNavigateTab: (tab: CivitaiCampaignActionTab) => void;
+  onOpenPromoteModel?: (preset: CivitaiPromoteModalPreset) => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
@@ -39,6 +42,7 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
   refreshToken,
   silentRefreshToken = 0,
   onNavigateTab,
+  onOpenPromoteModel,
   onPushToast,
 }) => {
   const [data, setData] = useState<CivitaiCampaignListResponse | null>(null);
@@ -284,6 +288,18 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
             onUpdate={handleUpdateCampaign}
             onComplete={handleCompleteCampaign}
             onDelete={handleDeleteCampaign}
+            onStartDrip={
+              onOpenPromoteModel
+                ? (c: CivitaiCampaignRecord) =>
+                    onOpenPromoteModel({
+                      civitaiModelId: c.targetModelId,
+                      modelName: c.targetModelName,
+                      targetDomain: c.targetDomain,
+                      campaignTitle: c.title,
+                      endsAt: c.endsAt,
+                    })
+                : undefined
+            }
           />
 
           <CivitaiCampaignQuestBoard
@@ -366,6 +382,18 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
             onUpdate={handleUpdateCampaign}
             onComplete={handleCompleteCampaign}
             onDelete={handleDeleteCampaign}
+            onStartDrip={
+              onOpenPromoteModel
+                ? (c: CivitaiCampaignRecord) =>
+                    onOpenPromoteModel({
+                      civitaiModelId: c.targetModelId,
+                      modelName: c.targetModelName,
+                      targetDomain: c.targetDomain,
+                      campaignTitle: c.title,
+                      endsAt: c.endsAt,
+                    })
+                : undefined
+            }
           />
           <CivitaiCampaignQuestBoard
             campaignId={sideQuest.id}
