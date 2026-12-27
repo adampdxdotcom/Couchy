@@ -37,7 +37,7 @@ const ACCOUNT_OPTIONS: Array<{ id: CivitaiBuzzAccountFilter; label: string }> = 
   { id: 'blue', label: 'Blue' },
 ];
 
-const BUZZ_AUTO_SYNC_STALE_MS = 10 * 60 * 1000;
+const BUZZ_AUTO_SYNC_STALE_MS = 2 * 60 * 1000;
 
 function isSyncTimestampStale(iso: string | null): boolean {
   if (!iso) return true;

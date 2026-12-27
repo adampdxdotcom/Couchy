@@ -5,9 +5,11 @@ import type {
   CivitaiTelemetrySourceKey,
 } from '../../../shared/civitaiPerformanceTypes.ts';
 
-export const BUZZ_COMP_COOLDOWN_MS = 3 * 60 * 60 * 1000;
-export const STANDARD_COOLDOWN_MS = 6 * 60 * 60 * 1000;
-export const ERROR_RETRY_COOLDOWN_MS = 60 * 60 * 1000;
+export const ANALYTICS_ROLLUP_COOLDOWN_MS = 15 * 60 * 1000;
+export const BUZZ_COMP_COOLDOWN_MS = ANALYTICS_ROLLUP_COOLDOWN_MS;
+export const STANDARD_COOLDOWN_MS = ANALYTICS_ROLLUP_COOLDOWN_MS;
+export const ERROR_RETRY_COOLDOWN_MS = 15 * 60 * 1000;
+export const RATE_LIMIT_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 export const GATED_BACKOFF_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 export interface CivitaiTelemetryCollectorDeps {

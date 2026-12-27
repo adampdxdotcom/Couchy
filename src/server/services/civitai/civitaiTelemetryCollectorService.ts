@@ -8,6 +8,7 @@ import {
   ERROR_RETRY_COOLDOWN_MS,
   GATED_BACKOFF_COOLDOWN_MS,
   isTelemetrySourceDue,
+  RATE_LIMIT_RETRY_COOLDOWN_MS,
   saveTelemetryCollectorState,
   STANDARD_COOLDOWN_MS,
   type CivitaiTelemetryCollectorDeps,
@@ -75,13 +76,21 @@ export async function syncCivitaiBuzzCompensationIfDue(options?: {
       return outcome.count;
     } catch (err: unknown) {
       const msg = getErrorMessage(err, 'Failed to collect buzz_compensation');
-      const isGated = getErrorStatus(err) === 404 || getErrorStatus(err) === 403;
+      const status = getErrorStatus(err);
+      const isGated = status === 404 || status === 403;
+      const isRateLimited = status === 429 || /rate limit|too many requests/i.test(msg);
       saveTelemetryCollectorState({
         sourceKey: 'buzz_compensation',
         status: isGated ? 'gated' : 'error',
         nowIso,
         succeeded: false,
-        nextDueMs: nowMs + (isGated ? GATED_BACKOFF_COOLDOWN_MS : ERROR_RETRY_COOLDOWN_MS),
+        nextDueMs:
+          nowMs +
+          (isGated
+            ? GATED_BACKOFF_COOLDOWN_MS
+            : isRateLimited
+              ? RATE_LIMIT_RETRY_COOLDOWN_MS
+              : ERROR_RETRY_COOLDOWN_MS),
         itemsLastRun: 0,
         lastError: msg.slice(0, 300),
       });
@@ -158,14 +167,22 @@ export async function syncCivitaiTelemetryIfDue(options?: {
       });
     } catch (err: unknown) {
       const msg = getErrorMessage(err, `Failed to collect ${sourceKey}`);
-      const isGated = getErrorStatus(err) === 404 || getErrorStatus(err) === 403;
+      const status = getErrorStatus(err);
+      const isGated = status === 404 || status === 403;
+      const isRateLimited = status === 429 || /rate limit|too many requests/i.test(msg);
       result.errors.push(`${sourceKey}: ${msg}`);
       saveTelemetryCollectorState({
         sourceKey,
         status: isGated ? 'gated' : 'error',
         nowIso,
         succeeded: false,
-        nextDueMs: nowMs + (isGated ? GATED_BACKOFF_COOLDOWN_MS : ERROR_RETRY_COOLDOWN_MS),
+        nextDueMs:
+          nowMs +
+          (isGated
+            ? GATED_BACKOFF_COOLDOWN_MS
+            : isRateLimited
+              ? RATE_LIMIT_RETRY_COOLDOWN_MS
+              : ERROR_RETRY_COOLDOWN_MS),
         itemsLastRun: 0,
         lastError: msg.slice(0, 300),
       });

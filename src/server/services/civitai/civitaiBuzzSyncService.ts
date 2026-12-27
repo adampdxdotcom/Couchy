@@ -16,9 +16,12 @@ import type {
 } from '../../../shared/civitaiBuzzTypes.ts';
 import { getErrorMessage, getErrorStatus } from '../../../shared/errorUtils.ts';
 
-const SYNC_STALE_MS = 10 * 60 * 1000;
+const SYNC_STALE_MS = 60 * 1000;
+const POOL_FORECAST_COOLDOWN_MS = 15 * 60 * 1000;
+const RATE_LIMIT_BACKOFF_MS = 15 * 60 * 1000;
 const INITIAL_BACKFILL_DAYS = 90;
 const DEFAULT_MAX_PAGES = 12;
+const LIVE_PULSE_MAX_PAGES = 2;
 const PAGE_SIZE = 200;
 const PAGE_PACING_MS = 150;
 
@@ -173,6 +176,14 @@ export function isBuzzSyncStale(nowMs = Date.now()): boolean {
 }
 
 let inFlightBuzzSync: Promise<CivitaiBuzzSyncResponse> | null = null;
+let lastPoolForecastFetchedAt = 0;
+let buzzRateLimitUntilMs = 0;
+
+/** Resets in-memory Buzz live-pulse throttling state (used on scheduler stop and in tests). */
+export function clearBuzzSyncLiveState(): void {
+  lastPoolForecastFetchedAt = 0;
+  buzzRateLimitUntilMs = 0;
+}
 
 /**
  * Syncs live Buzz balances, Creator Program pool forecast, and paginated ledger
@@ -185,6 +196,8 @@ let inFlightBuzzSync: Promise<CivitaiBuzzSyncResponse> | null = null;
 export async function syncCivitaiBuzzLedger(options?: {
   backfillDays?: number;
   forceFullRange?: boolean;
+  includePoolForecast?: boolean;
+  maxPages?: number;
   deps?: CivitaiBuzzSyncDeps;
 }): Promise<CivitaiBuzzSyncResponse> {
   if (inFlightBuzzSync && !options?.deps) {
@@ -217,10 +230,14 @@ export async function syncCivitaiBuzzLedger(options?: {
     let balances: CivitaiBuzzAccountBalance[] | null = null;
     let poolForecast: CivitaiBuzzPoolForecast | null = null;
 
-    // 1. Live balances + pool forecast (best-effort in parallel)
+    const shouldFetchPoolForecast = options?.includePoolForecast !== false;
+
+    // 1. Live balances + optional pool forecast (pool forecast is throttled to 15m during 1m live pulse)
     const [acctRes, poolRes] = await Promise.allSettled([
       trpc.query<unknown>('buzz.getBuzzAccount', {}),
-      trpc.query<unknown>('buzz.getPoolForecast', {}),
+      shouldFetchPoolForecast
+        ? trpc.query<unknown>('buzz.getPoolForecast', {})
+        : Promise.resolve(null),
     ]);
 
     if (acctRes.status === 'fulfilled') {
@@ -229,8 +246,11 @@ export async function syncCivitaiBuzzLedger(options?: {
       warnings.push(`Balances unavailable: ${acctRes.reason?.message || 'request failed'}`);
     }
 
-    if (poolRes.status === 'fulfilled') {
+    if (shouldFetchPoolForecast && poolRes.status === 'fulfilled' && poolRes.value) {
       poolForecast = normalizePoolForecast(poolRes.value);
+      if (!options?.deps) {
+        lastPoolForecastFetchedAt = nowMs;
+      }
     }
 
     // 2. Determine date range for `buzz.getUserTransactions`
@@ -252,7 +272,10 @@ export async function syncCivitaiBuzzLedger(options?: {
     const startIso = new Date(startMs).toISOString();
     const endIso = new Date(nowMs + 60_000).toISOString();
 
-    const maxPages = Math.max(1, Math.min(30, options?.deps?.maxPages ?? DEFAULT_MAX_PAGES));
+    const maxPages = Math.max(
+      1,
+      Math.min(30, options?.deps?.maxPages ?? options?.maxPages ?? DEFAULT_MAX_PAGES)
+    );
     const pacingMs = options?.deps?.pagePacingMs ?? PAGE_PACING_MS;
 
     const upsertStmt = db.prepare(
@@ -463,6 +486,12 @@ export async function syncCivitaiBuzzLedger(options?: {
       );
     }
 
+    if (rateLimited && !options?.deps) {
+      buzzRateLimitUntilMs = nowMs + RATE_LIMIT_BACKOFF_MS;
+    } else if (!rateLimited && !options?.deps && fetchedPages > 0) {
+      buzzRateLimitUntilMs = 0;
+    }
+
     return {
       syncedAt: nowIso,
       insertedRows,
@@ -482,4 +511,57 @@ export async function syncCivitaiBuzzLedger(options?: {
     inFlightBuzzSync = null;
   });
   return inFlightBuzzSync;
+}
+
+/**
+ * Background 1-minute live pulse for Buzz balances and incremental transactions.
+ * Fetches pool forecast on the 15-minute Analytics Rollup cadence and automatically
+ * backs off for 15 minutes if Civitai returns HTTP 429.
+ */
+export async function syncCivitaiBuzzLivePulse(options?: {
+  force?: boolean;
+  deps?: CivitaiBuzzSyncDeps;
+}): Promise<{
+  ran: boolean;
+  changed: boolean;
+  insertedRows: number;
+  rateLimited: boolean;
+  skippedReason?: 'no_key' | 'rate_limited';
+}> {
+  const apiKey = (options?.deps?.apiKey ?? appConfig.civitaiApiKey ?? '').trim();
+  if (!apiKey) {
+    return { ran: false, changed: false, insertedRows: 0, rateLimited: false, skippedReason: 'no_key' };
+  }
+
+  const nowMs = options?.deps?.nowIso ? Date.parse(options.deps.nowIso) || Date.now() : Date.now();
+  if (!options?.force && !options?.deps && buzzRateLimitUntilMs > nowMs) {
+    return {
+      ran: false,
+      changed: false,
+      insertedRows: 0,
+      rateLimited: true,
+      skippedReason: 'rate_limited',
+    };
+  }
+
+  const meta = readBuzzSyncMeta();
+  const isInitialSeed = !meta.lastSyncedAt && meta.totalCachedRows === 0;
+  const includePoolForecast =
+    Boolean(options?.force) ||
+    isInitialSeed ||
+    lastPoolForecastFetchedAt === 0 ||
+    nowMs - lastPoolForecastFetchedAt >= POOL_FORECAST_COOLDOWN_MS;
+
+  const res = await syncCivitaiBuzzLedger({
+    includePoolForecast,
+    maxPages: isInitialSeed ? DEFAULT_MAX_PAGES : LIVE_PULSE_MAX_PAGES,
+    deps: options?.deps,
+  });
+
+  return {
+    ran: true,
+    changed: res.insertedRows > 0,
+    insertedRows: res.insertedRows,
+    rateLimited: res.rateLimited,
+  };
 }

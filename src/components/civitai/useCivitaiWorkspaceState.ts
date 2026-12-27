@@ -214,7 +214,6 @@ export function useCivitaiWorkspaceState({
       if (!silent) {
         if (forceRefresh) {
           setIsRefreshing(true);
-          setPerformanceRefreshToken((t) => t + 1);
           void loadDrafts();
         } else {
           setIsLoading(true);
@@ -236,6 +235,10 @@ export function useCivitaiWorkspaceState({
         if (!silent) {
           setIsLoading(false);
           setIsRefreshing(false);
+          // Notify tabs AFTER the refreshed profile snapshot is persisted to SQLite
+          if (forceRefresh) {
+            setPerformanceRefreshToken((t) => t + 1);
+          }
         }
       }
     },
@@ -247,12 +250,13 @@ export function useCivitaiWorkspaceState({
     void loadDrafts();
   }, [loadProfile, loadDrafts]);
 
-  // Silently refresh visited stats views & cached profile snapshot once per minute while visible
+  // Silently refresh cached profile snapshot and active stats views once per minute while visible
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      void loadProfile(false, { silent: true });
-      setSilentStatsRefreshToken((t) => t + 1);
+      void loadProfile(false, { silent: true }).finally(() => {
+        setSilentStatsRefreshToken((t) => t + 1);
+      });
     }, STATS_AUTO_REFRESH_INTERVAL_MS);
 
     return () => {

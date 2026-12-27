@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getErrorMessage } from '../utils/httpError.ts';
 import { resolveDefaultLlmInfo } from '../services/civitai/civitaiAnalyticsBriefService.ts';
 import { buildCampaignCalibrationData } from '../services/civitai/civitaiCampaignMetrics.ts';
+import { syncCivitaiCampaignTelemetryLive } from '../services/civitai/civitaiLiveSyncOrchestrator.ts';
 import {
   CivitaiCampaignError,
   addCampaignQuest,
@@ -36,9 +37,13 @@ function handleCampaignError(res: any, err: unknown, fallback: string) {
   res.status(500).json({ error: getErrorMessage(err, fallback) });
 }
 
-/** GET /api/civitai/campaigns */
-civitaiCampaignsRouter.get('/', async (_req, res) => {
+/** GET /api/civitai/campaigns (pass ?refresh=1 to sync live Civitai telemetry before computing) */
+civitaiCampaignsRouter.get('/', async (req, res) => {
   try {
+    const wantsRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (wantsRefresh) {
+      await syncCivitaiCampaignTelemetryLive({ includeAnalyticsRollup: true }).catch(() => {});
+    }
     const payload = await listCampaigns();
     res.json(payload);
   } catch (err: unknown) {
@@ -169,6 +174,8 @@ civitaiCampaignsRouter.post('/:id/checkin', async (req, res) => {
       req.body?.coachTone === 'arcade' || req.body?.coachTone === 'tactical'
         ? req.body.coachTone
         : undefined;
+    // Ensure live followers, models, and Buzz ledger are fresh before Coach evaluates pace
+    await syncCivitaiCampaignTelemetryLive({ includeAnalyticsRollup: false }).catch(() => {});
     const result = await runCampaignCheckin(id, { coachTone });
     res.json(result);
   } catch (err: unknown) {

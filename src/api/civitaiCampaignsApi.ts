@@ -16,8 +16,10 @@ import { requestJson } from './http.ts';
  * Frontend API methods for the Civitai Campaigns tab.
  */
 export const civitaiCampaignsApi = {
-  listCivitaiCampaigns: () =>
-    requestJson<CivitaiCampaignListResponse>('/api/civitai/campaigns'),
+  listCivitaiCampaigns: (options?: { refresh?: boolean }) =>
+    requestJson<CivitaiCampaignListResponse>(
+      options?.refresh ? '/api/civitai/campaigns?refresh=1' : '/api/civitai/campaigns'
+    ),
 
   getCivitaiCampaignCalibration: () =>
     requestJson<CivitaiCampaignCalibrationResponse>('/api/civitai/campaigns/calibration'),

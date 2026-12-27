@@ -9,6 +9,11 @@ import {
 } from './civitaiCreatorModelsService.ts';
 import { getCivitaiUploadedModelsPerformance } from './civitaiModelPerformanceService.ts';
 import { syncDailyCivitaiProfileIfDue } from './civitaiUserProfileService.ts';
+import { syncLiveCivitaiProfileStats } from './civitaiLiveProfileStatsService.ts';
+import {
+  clearBuzzSyncLiveState,
+  syncCivitaiBuzzLivePulse,
+} from './civitaiBuzzSyncService.ts';
 import {
   clearAccountCivitaiPostsState,
   syncAccountCivitaiPosts,
@@ -47,7 +52,7 @@ const DEFAULT_BACKGROUND_INTERVAL_MS = CIVITAI_STATS_REFRESH_INTERVAL_MS;
 // Keep per-post cooldown below the 60s timer so 1-2s HTTP latency never skips alternating ticks
 export const DEFAULT_POST_STATS_MIN_INTERVAL_MS = 45 * 1000;
 const RECENT_DRAFTS_FOR_COMMENT_RECHECK = 8;
-const HEAVY_MODEL_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const HEAVY_MODEL_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 
 let activitySyncTimer: ReturnType<typeof setInterval> | null = null;
 let activityStartupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -197,20 +202,50 @@ async function syncPerDraftFallbackPhase(
   };
 }
 
-/** Triggers the once-daily 5:45 PM PT creator profile, badges, and leaderboard refresh if due. */
-async function syncDailyProfilePhase(): Promise<string> {
+/**
+ * Runs the once-daily 5:45 PM PT full profile/badges/leaderboard sync when due,
+ * and otherwise executes a 1-request live pulse for followers & creator totals.
+ */
+async function syncProfilePhase(): Promise<string> {
   try {
-    const profRes = await syncDailyCivitaiProfileIfDue();
-    if (profRes.ran) {
-      if (profRes.connected) {
+    const dailyRes = await syncDailyCivitaiProfileIfDue();
+    if (dailyRes.ran) {
+      if (dailyRes.connected) {
         notifyWorkspaceDataChanged();
       }
-      return `profile=refreshed(${profRes.reason})`;
+      return `profile=daily(${dailyRes.reason})`;
     }
-    return 'profile=cached(daily 17:45 PT)';
+    const liveRes = await syncLiveCivitaiProfileStats();
+    if (liveRes.changed) {
+      notifyWorkspaceDataChanged();
+    }
+    const fLabel = liveRes.followerCount !== null ? `f=${liveRes.followerCount}` : 'f=?';
+    return `profile=live(${fLabel},${liveRes.reason})`;
   } catch (profErr) {
-    logger.warn('CivitaiSync', 'Failed daily Civitai profile/leaderboard refresh', profErr);
+    logger.warn('CivitaiSync', 'Failed Civitai profile sync phase', profErr);
     return 'profile=err';
+  }
+}
+
+/** Runs the 1-minute live Buzz balance + incremental transaction ledger sync (with 429 backoff). */
+async function syncBuzzPhase(): Promise<string> {
+  try {
+    const buzzRes = await syncCivitaiBuzzLivePulse();
+    if (buzzRes.skippedReason === 'rate_limited') {
+      return 'buzz=backoff(429)';
+    }
+    if (!buzzRes.ran) {
+      return 'buzz=skip';
+    }
+    if (buzzRes.changed) {
+      notifyWorkspaceDataChanged();
+    }
+    return buzzRes.rateLimited
+      ? `buzz=429(+${buzzRes.insertedRows})`
+      : `buzz=ok(+${buzzRes.insertedRows})`;
+  } catch (buzzErr) {
+    logger.warn('CivitaiSync', 'Failed Civitai Buzz ledger sync phase', buzzErr);
+    return 'buzz=err';
   }
 }
 
@@ -343,11 +378,18 @@ export async function syncAllCivitaiShareActivity(options?: {
       notifyWorkspaceDataChanged();
     }
 
-    const profileLogSummary = !hasInjectedFetch ? await syncDailyProfilePhase() : 'profile=skip';
+    const profileLogSummary = !hasInjectedFetch ? await syncProfilePhase() : 'profile=skip';
+    const buzzLogSummary = !hasInjectedFetch ? await syncBuzzPhase() : 'buzz=skip';
 
-    // Run slow-cadence Creator Dashboard & engagement telemetry collectors when due
+    // Run 15-minute Analytics Rollup telemetry collectors when due
     if (!hasInjectedFetch) {
-      await syncCivitaiTelemetryIfDue().catch(() => {});
+      await syncCivitaiTelemetryIfDue()
+        .then((sweep) => {
+          if (sweep.insertedTotal > 0) {
+            notifyWorkspaceDataChanged();
+          }
+        })
+        .catch(() => {});
     }
 
     const shouldSyncModels =
@@ -367,7 +409,7 @@ export async function syncAllCivitaiShareActivity(options?: {
     if (shouldSyncAccountPosts) {
       logger.info(
         'CivitaiSync',
-        `Poll (${durationMs}ms) | ${postsRes.accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelsRes.modelLogSummary} | ${profileLogSummary}`
+        `Poll (${durationMs}ms) | ${postsRes.accountLogSummary} | unseen=${unseenItems.length}(${unseenLocal} local, ${unseenAccount} acct) | ${modelsRes.modelLogSummary} | ${profileLogSummary} | ${buzzLogSummary}`
       );
     } else {
       const draftSummary = [
@@ -436,6 +478,7 @@ export function stopCivitaiActivityScheduler(): void {
     activitySyncTimer = null;
   }
   lastHeavyModelSweepAt = 0;
+  clearBuzzSyncLiveState();
   clearPostCommentFailureCooldowns();
   clearAccountCivitaiPostsState();
 }

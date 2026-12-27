@@ -339,6 +339,7 @@ export const CivitaiWorkspaceView: React.FC<CivitaiWorkspaceViewProps> = ({
                   silentRefreshToken={ws.silentStatsRefreshToken}
                   onNavigateTab={ws.selectTab}
                   onOpenPromoteModel={handleOpenPromoteModel}
+                  onTelemetrySynced={() => void ws.loadProfile(false, { silent: true })}
                   onPushToast={onPushToast}
                 />
               </Suspense>

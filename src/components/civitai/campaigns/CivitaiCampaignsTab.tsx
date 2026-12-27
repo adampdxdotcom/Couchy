@@ -29,6 +29,7 @@ interface CivitaiCampaignsTabProps {
   silentRefreshToken?: number;
   onNavigateTab: (tab: CivitaiCampaignActionTab) => void;
   onOpenPromoteModel?: (preset: CivitaiPromoteModalPreset) => void;
+  onTelemetrySynced?: () => void;
   onPushToast?: (text: string, type?: AppToastMessage['type']) => void;
 }
 
@@ -43,6 +44,7 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
   silentRefreshToken = 0,
   onNavigateTab,
   onOpenPromoteModel,
+  onTelemetrySynced,
   onPushToast,
 }) => {
   const [data, setData] = useState<CivitaiCampaignListResponse | null>(null);
@@ -57,25 +59,38 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
   const [setupSlot, setSetupSlot] = useState<CivitaiCampaignSlot>('primary');
   const [setupArchetype, setSetupArchetype] = useState<CivitaiCampaignArchetype>('leaderboard_climb');
 
-  const loadAll = useCallback(async (silent = false) => {
-    if (!silent) {
-      setIsRefreshing(true);
-    }
-    try {
-      const [listRes, calRes] = await Promise.all([
-        api.listCivitaiCampaigns(),
-        api.getCivitaiCampaignCalibration(),
-      ]);
-      setData(listRes);
-      setCalibration(calRes);
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load Civitai campaigns');
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, []);
+  const loadAll = useCallback(
+    async (silent = false, options?: { liveSync?: boolean }) => {
+      if (!silent) {
+        setIsRefreshing(true);
+      }
+      const liveSync = Boolean(options?.liveSync);
+      try {
+        if (liveSync) {
+          // Run live backend sync first so calibration reads freshly written snapshots too
+          const listRes = await api.listCivitaiCampaigns({ refresh: true });
+          const calRes = await api.getCivitaiCampaignCalibration();
+          setData(listRes);
+          setCalibration(calRes);
+          onTelemetrySynced?.();
+        } else {
+          const [listRes, calRes] = await Promise.all([
+            api.listCivitaiCampaigns(),
+            api.getCivitaiCampaignCalibration(),
+          ]);
+          setData(listRes);
+          setCalibration(calRes);
+        }
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load Civitai campaigns');
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [onTelemetrySynced]
+  );
 
   useEffect(() => {
     void loadAll(false);
@@ -242,7 +257,7 @@ export const CivitaiCampaignsTab: React.FC<CivitaiCampaignsTabProps> = ({
           <button
             type="button"
             disabled={isRefreshing}
-            onClick={() => void loadAll(false)}
+            onClick={() => void loadAll(false, { liveSync: true })}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />

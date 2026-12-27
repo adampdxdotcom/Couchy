@@ -3,9 +3,9 @@ import { logger } from '../../logger.ts';
 import type { CivitaiTrpcClient } from './civitaiTrpcClient.ts';
 import { parseCreatorJourneyPayload } from './civitaiCreatorJourneyParser.ts';
 import { parseUtcMs } from './civitaiParseUtils.ts';
-import { STANDARD_COOLDOWN_MS } from './civitaiTelemetryStateStore.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
 
+const SNAPSHOT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
 const BUZZ_COMPENSATION_SOURCES = ['compensation', 'tip'] as const;
 type BuzzCompSource = (typeof BUZZ_COMPENSATION_SOURCES)[number];
 
@@ -224,7 +224,7 @@ export async function collectEarnPotential(
     Number(latest.jobs_30d) !== jobs30d ||
     Math.round(Number(latest.total_30d)) !== Math.round(total30d);
   const lastMs = latest ? parseUtcMs(latest.captured_at) : 0;
-  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= STANDARD_COOLDOWN_MS);
+  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= SNAPSHOT_HEARTBEAT_MS);
 
   if (!changed && !heartbeatDue) return 0;
 
@@ -331,7 +331,7 @@ export async function collectCreatorScore(
     Number(latest.total_score) !== safeTotalScore ||
     Number(latest.achieved_count) !== achievedCount;
   const lastMs = latest ? parseUtcMs(latest.captured_at) : 0;
-  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= STANDARD_COOLDOWN_MS * 2);
+  const heartbeatDue = !latest || (lastMs > 0 && nowMs - lastMs >= SNAPSHOT_HEARTBEAT_MS * 2);
 
   if (!changed && !heartbeatDue) {
     return { count: 0, meta: journeyMeta };
