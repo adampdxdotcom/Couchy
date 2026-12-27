@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let briefSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
-let promptSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsBriefPrompt.ts');
+let briefSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefService.ts');
+let promptSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefPrompt.ts');
 
 before(async () => {
   ctx = await initTempDb('couchy-analytics-brief-test');
-  briefSvc = await import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
-  promptSvc = await import('../src/server/services/civitai/civitaiAnalyticsBriefPrompt.ts');
+  briefSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefService.ts');
+  promptSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefPrompt.ts');
 });
 
 after(() => {
@@ -331,7 +331,7 @@ describe('Civitai Local LLM analytics briefs (Phase 2B)', () => {
   });
 
   it('supports standalone live-data Advisor chat beyond 10 turns with sliding context and clear', async () => {
-    const chatSvc = await import('../src/server/services/civitai/civitaiAdvisorChatService.ts');
+    const chatSvc = await import('../src/server/services/civitai/analytics/civitaiAdvisorChatService.ts');
     const onlineStatus = async () => ({
       online: true,
       selectedModel: 'qwen3-14b-instruct',

@@ -6,7 +6,7 @@ import {
   MODEL_TYPE_TO_DEFAULT_SUBFOLDER,
   SUBFOLDER_TO_MODEL_TYPE,
 } from './modelDownloadPaths.ts';
-import { type CivitaiNormalizedMeta } from './civitai/civitaiHttpAndParse.ts';
+import { type CivitaiNormalizedMeta } from './civitai/core/civitaiHttpAndParse.ts';
 import {
   clearDownloadJobPending,
   executeDownloadJob,

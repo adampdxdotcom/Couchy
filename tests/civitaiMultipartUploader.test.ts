@@ -8,8 +8,8 @@ import {
   formatNetworkError,
   putPartViaNodeStream,
   resolveMultipartChunkSize,
-} from '../src/server/services/civitai/civitaiMultipartUploader.ts';
-import { CivitaiTrpcClient } from '../src/server/services/civitai/civitaiTrpcClient.ts';
+} from '../src/server/services/civitai/core/civitaiMultipartUploader.ts';
+import { CivitaiTrpcClient } from '../src/server/services/civitai/core/civitaiTrpcClient.ts';
 
 let tmpDir: string;
 let sampleFilePath: string;

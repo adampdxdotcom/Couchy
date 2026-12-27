@@ -10,12 +10,12 @@ let ctx: TempDbContext;
 let tempImagesDir = '';
 
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
-let evaluateCivitaiShareBatch: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareBatch;
-let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
-let CivitaiShareValidationError: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').CivitaiShareValidationError;
-let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
-let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/sharing/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
+let evaluateCivitaiShareBatch: typeof import('../src/server/services/civitai/sharing/civitaiShareEligibility.ts').evaluateCivitaiShareBatch;
+let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
+let CivitaiShareValidationError: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').CivitaiShareValidationError;
+let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 let configureScheduledBackups: typeof import('../src/server/services/backupService.ts').configureScheduledBackups;
 
 const origConfig = {
@@ -103,13 +103,13 @@ before(async () => {
 
   ({ appConfig } = await import('../src/server/config.ts'));
   ({ evaluateCivitaiShareEligibility, evaluateCivitaiShareBatch } = await import(
-    '../src/server/services/civitai/civitaiShareEligibility.ts'
+    '../src/server/services/civitai/sharing/civitaiShareEligibility.ts'
   ));
   ({ shareImageAsCivitaiDraft, CivitaiShareValidationError } = await import(
-    '../src/server/services/civitai/civitaiDraftShareService.ts'
+    '../src/server/services/civitai/sharing/civitaiDraftShareService.ts'
   ));
   ({ syncCivitaiActivityForImage, stopCivitaiActivityScheduler } = await import(
-    '../src/server/services/civitai/civitaiActivitySyncService.ts'
+    '../src/server/services/civitai/sync/civitaiActivitySyncService.ts'
   ));
   ({ configureScheduledBackups } = await import('../src/server/services/backupService.ts'));
 

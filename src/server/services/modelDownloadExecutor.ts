@@ -11,7 +11,7 @@ import {
   rewriteCivitaiDownloadUrl,
   type CivitaiDomain,
   type CivitaiNormalizedMeta,
-} from './civitai/civitaiHttpAndParse.ts';
+} from './civitai/core/civitaiHttpAndParse.ts';
 import { finalizeCompletedModelDownload } from './modelDownloadPostProcess.ts';
 import type {
   CharacterDownloadAutomation,

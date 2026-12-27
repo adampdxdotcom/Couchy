@@ -15,15 +15,15 @@ let sampleImageId: number;
 let validLocalModelId: number;
 let outsideLocalModelId: number;
 
-let assertSafePresignedUploadUrl: typeof import('../src/server/services/civitai/civitaiTrpcClient.ts').assertSafePresignedUploadUrl;
-let resolveConfinedLocalModelPath: typeof import('../src/server/services/civitai/civitaiModelDraftsService.ts').resolveConfinedLocalModelPath;
-let getCivitaiModelUploadContext: typeof import('../src/server/services/civitai/civitaiModelDraftsService.ts').getCivitaiModelUploadContext;
-let listCivitaiDraftAndScheduledModels: typeof import('../src/server/services/civitai/civitaiModelDraftsService.ts').listCivitaiDraftAndScheduledModels;
-let publishOrRescheduleCivitaiModel: typeof import('../src/server/services/civitai/civitaiModelDraftsService.ts').publishOrRescheduleCivitaiModel;
-let startCivitaiModelUploadJob: typeof import('../src/server/services/civitai/civitaiModelUploadService.ts').startCivitaiModelUploadJob;
-let retryCivitaiModelUploadJob: typeof import('../src/server/services/civitai/civitaiModelUploadService.ts').retryCivitaiModelUploadJob;
-let waitForCivitaiModelUploadJob: typeof import('../src/server/services/civitai/civitaiModelUploadService.ts').waitForCivitaiModelUploadJob;
-let clearCivitaiModelUploadJobs: typeof import('../src/server/services/civitai/civitaiModelUploadService.ts').clearCivitaiModelUploadJobs;
+let assertSafePresignedUploadUrl: typeof import('../src/server/services/civitai/core/civitaiTrpcClient.ts').assertSafePresignedUploadUrl;
+let resolveConfinedLocalModelPath: typeof import('../src/server/services/civitai/upload/civitaiModelDraftsService.ts').resolveConfinedLocalModelPath;
+let getCivitaiModelUploadContext: typeof import('../src/server/services/civitai/upload/civitaiModelDraftsService.ts').getCivitaiModelUploadContext;
+let listCivitaiDraftAndScheduledModels: typeof import('../src/server/services/civitai/upload/civitaiModelDraftsService.ts').listCivitaiDraftAndScheduledModels;
+let publishOrRescheduleCivitaiModel: typeof import('../src/server/services/civitai/upload/civitaiModelDraftsService.ts').publishOrRescheduleCivitaiModel;
+let startCivitaiModelUploadJob: typeof import('../src/server/services/civitai/upload/civitaiModelUploadService.ts').startCivitaiModelUploadJob;
+let retryCivitaiModelUploadJob: typeof import('../src/server/services/civitai/upload/civitaiModelUploadService.ts').retryCivitaiModelUploadJob;
+let waitForCivitaiModelUploadJob: typeof import('../src/server/services/civitai/upload/civitaiModelUploadService.ts').waitForCivitaiModelUploadJob;
+let clearCivitaiModelUploadJobs: typeof import('../src/server/services/civitai/upload/civitaiModelUploadService.ts').clearCivitaiModelUploadJobs;
 
 // Minimal valid 1x1 PNG buffer for sample image uploads
 const TINY_PNG = Buffer.from(
@@ -43,20 +43,20 @@ before(async () => {
   process.env.COMFYUI_OUTPUT_DIR = testOutputDir;
   ctx = await initTempDb('couchy-civitai-model-upload-test');
   ({ assertSafePresignedUploadUrl } = await import(
-    '../src/server/services/civitai/civitaiTrpcClient.ts'
+    '../src/server/services/civitai/core/civitaiTrpcClient.ts'
   ));
   ({
     resolveConfinedLocalModelPath,
     getCivitaiModelUploadContext,
     listCivitaiDraftAndScheduledModels,
     publishOrRescheduleCivitaiModel,
-  } = await import('../src/server/services/civitai/civitaiModelDraftsService.ts'));
+  } = await import('../src/server/services/civitai/upload/civitaiModelDraftsService.ts'));
   ({
     startCivitaiModelUploadJob,
     retryCivitaiModelUploadJob,
     waitForCivitaiModelUploadJob,
     clearCivitaiModelUploadJobs,
-  } = await import('../src/server/services/civitai/civitaiModelUploadService.ts'));
+  } = await import('../src/server/services/civitai/upload/civitaiModelUploadService.ts'));
 
   modelsRootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchy-models-root-'));
   outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'couchy-outside-root-'));

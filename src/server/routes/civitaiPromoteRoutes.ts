@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getErrorMessage } from '../utils/httpError.ts';
-import { getPromoteCandidatePool } from '../services/civitai/civitaiPromoteCandidatesService.ts';
+import { getPromoteCandidatePool } from '../services/civitai/schedule/civitaiPromoteCandidatesService.ts';
 import {
   CivitaiPromoteBatchError,
   cancelPromoteBatchJob,
@@ -8,7 +8,7 @@ import {
   getPromoteBatchJob,
   listPromoteBatchJobs,
   startPromoteBatchJob,
-} from '../services/civitai/civitaiPromoteBatchService.ts';
+} from '../services/civitai/schedule/civitaiPromoteBatchService.ts';
 
 export const civitaiPromoteRouter = Router();
 

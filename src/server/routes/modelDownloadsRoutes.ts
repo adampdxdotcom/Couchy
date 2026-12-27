@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import path from 'path';
 import { db } from '../db.ts';
-import { parsePreviewImagesJson } from '../services/civitai/civitaiHttpAndParse.ts';
+import { parsePreviewImagesJson } from '../services/civitai/core/civitaiHttpAndParse.ts';
 import { listHuggingFaceRepoFiles } from '../services/huggingFaceMetadataService.ts';
-import { annotateInstalledFileOptions } from '../services/civitai/civitaiModelEnrichmentService.ts';
+import { annotateInstalledFileOptions } from '../services/civitai/models/civitaiModelEnrichmentService.ts';
 import {
   resolveDirectModelUrl,
   searchCivitaiModels,

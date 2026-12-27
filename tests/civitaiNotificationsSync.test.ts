@@ -5,17 +5,17 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 let ctx: TempDbContext;
 let CIVITAI_STATS_REFRESH_INTERVAL_MS: number;
 let DEFAULT_POST_STATS_MIN_INTERVAL_MS: number;
-let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
-let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
-let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
-let markCivitaiAccountPostSeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiAccountPostSeen;
-let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
-let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
-let CivitaiMcpClient: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiMcpClient;
-let syncDailyCivitaiProfileIfDue: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').syncDailyCivitaiProfileIfDue;
-let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
-let getCivitaiUploadedModelsPerformance: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts').getCivitaiUploadedModelsPerformance;
-let readEligibleCharacterCivitaiStats: typeof import('../src/server/services/civitai/civitaiEligibleCharacterStats.ts').readEligibleCharacterCivitaiStats;
+let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
+let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
+let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
+let markCivitaiAccountPostSeen: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').markCivitaiAccountPostSeen;
+let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let CivitaiMcpClient: typeof import('../src/server/services/civitai/core/civitaiMcpClient.ts').CivitaiMcpClient;
+let syncDailyCivitaiProfileIfDue: typeof import('../src/server/services/civitai/profile/civitaiUserProfileService.ts').syncDailyCivitaiProfileIfDue;
+let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/profile/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
+let getCivitaiUploadedModelsPerformance: typeof import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts').getCivitaiUploadedModelsPerformance;
+let readEligibleCharacterCivitaiStats: typeof import('../src/server/services/civitai/profile/civitaiEligibleCharacterStats.ts').readEligibleCharacterCivitaiStats;
 
 function insertTestImage(filename: string, hash: string): number {
   const res = ctx.db
@@ -39,16 +39,16 @@ describe('Civitai Notifications Sync & 1-Minute Stats Cadence', () => {
       markCivitaiAccountPostSeen,
       markAllCivitaiActivitySeen,
       stopCivitaiActivityScheduler,
-    } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
-    ({ CivitaiMcpClient } = await import('../src/server/services/civitai/civitaiMcpClient.ts'));
+    } = await import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts'));
+    ({ CivitaiMcpClient } = await import('../src/server/services/civitai/core/civitaiMcpClient.ts'));
     ({ syncDailyCivitaiProfileIfDue, clearCivitaiUserProfileCache } = await import(
-      '../src/server/services/civitai/civitaiUserProfileService.ts'
+      '../src/server/services/civitai/profile/civitaiUserProfileService.ts'
     ));
     ({ getCivitaiUploadedModelsPerformance } = await import(
-      '../src/server/services/civitai/civitaiModelPerformanceService.ts'
+      '../src/server/services/civitai/models/civitaiModelPerformanceService.ts'
     ));
     ({ readEligibleCharacterCivitaiStats } = await import(
-      '../src/server/services/civitai/civitaiEligibleCharacterStats.ts'
+      '../src/server/services/civitai/profile/civitaiEligibleCharacterStats.ts'
     ));
   });
 

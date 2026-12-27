@@ -1,38 +1,38 @@
 import type { Router } from 'express';
-import { getCivitaiUploadedModelsPerformance } from '../services/civitai/civitaiModelPerformanceService.ts';
+import { getCivitaiUploadedModelsPerformance } from '../services/civitai/models/civitaiModelPerformanceService.ts';
 import {
   getCivitaiCreatorGrowthHistory,
   recordCivitaiCreatorProfileSnapshots,
-} from '../services/civitai/civitaiCreatorGrowthService.ts';
+} from '../services/civitai/profile/civitaiCreatorGrowthService.ts';
 import {
   syncCivitaiBuzzCompensationIfDue,
   syncCivitaiTelemetryIfDue,
-} from '../services/civitai/civitaiTelemetryCollectorService.ts';
-import { getCivitaiTelemetryStatus } from '../services/civitai/civitaiTelemetryStatusService.ts';
-import { buildCivitaiAnalyticsDigest } from '../services/civitai/civitaiAnalyticsDigestService.ts';
+} from '../services/civitai/sync/civitaiTelemetryCollectorService.ts';
+import { getCivitaiTelemetryStatus } from '../services/civitai/sync/civitaiTelemetryStatusService.ts';
+import { buildCivitaiAnalyticsDigest } from '../services/civitai/analytics/civitaiAnalyticsDigestService.ts';
 import {
   askCivitaiAnalyticsBriefFollowup,
   CivitaiAnalyticsBriefError,
   deleteCivitaiAnalyticsBrief,
   generateCivitaiAnalyticsBrief,
   listCivitaiAnalyticsBriefs,
-} from '../services/civitai/civitaiAnalyticsBriefService.ts';
+} from '../services/civitai/analytics/civitaiAnalyticsBriefService.ts';
 import {
   askCivitaiAdvisorLiveChat,
   clearCivitaiAdvisorChatMessages,
   listCivitaiAdvisorChatMessages,
-} from '../services/civitai/civitaiAdvisorChatService.ts';
+} from '../services/civitai/analytics/civitaiAdvisorChatService.ts';
 import {
   generateArticleDraftFromAdvisorChat,
   normalizeArticleTone,
-} from '../services/civitai/civitaiAdvisorArticleDraftService.ts';
+} from '../services/civitai/analytics/civitaiAdvisorArticleDraftService.ts';
 import {
   getCivitaiTrendsSummary,
   normalizeCivitaiTrendsDomain,
   normalizeCivitaiTrendsModelType,
   normalizeCivitaiTrendsPeriod,
-} from '../services/civitai/civitaiTrendsService.ts';
-import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
+} from '../services/civitai/analytics/civitaiTrendsService.ts';
+import { getCivitaiUserProfile } from '../services/civitai/profile/civitaiUserProfileService.ts';
 import { logger } from '../logger.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 import type { CivitaiPerformancePeriod } from '../../shared/civitaiPerformanceTypes.ts';

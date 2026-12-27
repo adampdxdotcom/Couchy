@@ -12,11 +12,11 @@ import {
   fetchAndEnrichModelFromCivitai,
   healExistingCivitaiLinks,
   resolveSafeModelPreviewPath,
-} from '../services/civitai/civitaiModelEnrichmentService.ts';
+} from '../services/civitai/models/civitaiModelEnrichmentService.ts';
 import {
   listMyCivitaiUploads,
   syncLinkedModelsCivitaiStats,
-} from '../services/civitai/civitaiCreatorModelsService.ts';
+} from '../services/civitai/models/civitaiCreatorModelsService.ts';
 import { getErrorMessage, getErrorStatus } from '../../shared/errorUtils.ts';
 
 export const modelsRouter = Router();

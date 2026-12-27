@@ -1,13 +1,13 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { db, runMigrations } from '../src/server/db.ts';
-import { buildAdvisorChartFromSqlite } from '../src/server/services/civitai/civitaiAdvisorChartBuilder.ts';
-import { executeInsightsLlmTool } from '../src/server/services/civitai/civitaiAnalyticsLlmTools.ts';
-import { parseAdvisorArticleOutput } from '../src/server/services/civitai/civitaiAdvisorArticleDraftService.ts';
+import { buildAdvisorChartFromSqlite } from '../src/server/services/civitai/analytics/civitaiAdvisorChartBuilder.ts';
+import { executeInsightsLlmTool } from '../src/server/services/civitai/analytics/civitaiAnalyticsLlmTools.ts';
+import { parseAdvisorArticleOutput } from '../src/server/services/civitai/analytics/civitaiAdvisorArticleDraftService.ts';
 import {
   CivitaiArticleValidationError,
   uploadChartPngToCivitai,
-} from '../src/server/services/civitai/civitaiArticlesService.ts';
+} from '../src/server/services/civitai/articles/civitaiArticlesService.ts';
 import {
   buildAdvisorChartSvgMarkup,
   embedUploadedChartsIntoArticleHtml,

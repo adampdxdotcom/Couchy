@@ -8,7 +8,7 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 let ctx: TempDbContext;
 let getExportMetadataSettings: typeof import('../src/server/services/exportMetadataService.ts').getExportMetadataSettings;
 let prepareExportImageBuffer: typeof import('../src/server/services/exportMetadataService.ts').prepareExportImageBuffer;
-let upsertPngTextChunk: typeof import('../src/server/services/civitai/civitaiImagePayload.ts').upsertPngTextChunk;
+let upsertPngTextChunk: typeof import('../src/server/services/civitai/sharing/civitaiImagePayload.ts').upsertPngTextChunk;
 
 interface ParsedPngTextChunk {
   type: string;
@@ -65,7 +65,7 @@ before(async () => {
   ({ getExportMetadataSettings, prepareExportImageBuffer } = await import(
     '../src/server/services/exportMetadataService.ts'
   ));
-  ({ upsertPngTextChunk } = await import('../src/server/services/civitai/civitaiImagePayload.ts'));
+  ({ upsertPngTextChunk } = await import('../src/server/services/civitai/sharing/civitaiImagePayload.ts'));
 
   // Build a tiny 1x1 PNG containing original ComfyUI prompt + workflow chunks
   const basePng = await sharp({

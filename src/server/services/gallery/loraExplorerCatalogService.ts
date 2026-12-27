@@ -1,9 +1,9 @@
 import { db } from '../../db.ts';
-import { parsePreviewImagesJson } from '../civitai/civitaiHttpAndParse.ts';
+import { parsePreviewImagesJson } from '../civitai/core/civitaiHttpAndParse.ts';
 import {
   parseCivitaiCommentsJson,
   parseCivitaiStatsJson,
-} from '../civitai/civitaiModelStatsHelper.ts';
+} from '../civitai/models/civitaiModelStatsHelper.ts';
 import { getCharacterPortraitMetadataMap } from '../characterService.ts';
 import { getOrBuildStampedCatalog } from '../stampedCatalogCache.ts';
 import {

@@ -5,29 +5,29 @@ import {
   markCivitaiAccountPostSeen,
   markCivitaiActivitySeenForImage,
   syncCivitaiActivityForImage,
-} from '../services/civitai/civitaiActivitySyncService.ts';
+} from '../services/civitai/sync/civitaiActivitySyncService.ts';
 import {
   evaluateCivitaiShareBatch,
   evaluateCivitaiShareEligibility,
-} from '../services/civitai/civitaiShareEligibility.ts';
+} from '../services/civitai/sharing/civitaiShareEligibility.ts';
 import {
   CivitaiShareValidationError,
   shareImageAsCivitaiDraft,
-} from '../services/civitai/civitaiDraftShareService.ts';
-import { CivitaiPayloadTooLargeError } from '../services/civitai/civitaiMcpClient.ts';
+} from '../services/civitai/sharing/civitaiDraftShareService.ts';
+import { CivitaiPayloadTooLargeError } from '../services/civitai/core/civitaiMcpClient.ts';
 import {
   CivitaiPostPublishValidationError,
   publishOrScheduleCivitaiPost,
-} from '../services/civitai/civitaiPostPublishService.ts';
+} from '../services/civitai/sharing/civitaiPostPublishService.ts';
 import {
   CivitaiPostEditValidationError,
   getCivitaiPostEditDetails,
   updateCivitaiPostEdit,
-} from '../services/civitai/civitaiPostEditService.ts';
+} from '../services/civitai/sharing/civitaiPostEditService.ts';
 import {
   CivitaiPostDeleteValidationError,
   deleteCivitaiPost,
-} from '../services/civitai/civitaiPostDeleteService.ts';
+} from '../services/civitai/sharing/civitaiPostDeleteService.ts';
 import type {
   CivitaiPostEditSaveRequest,
   CivitaiPostPublishRequest,

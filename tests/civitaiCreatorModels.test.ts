@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let parseCivitaiLinkInput: typeof import('../src/server/services/civitai/civitaiModelStatsHelper.ts').parseCivitaiLinkInput;
-let extractCivitaiModelStats: typeof import('../src/server/services/civitai/civitaiModelStatsHelper.ts').extractCivitaiModelStats;
-let extractCivitaiCreatorUsername: typeof import('../src/server/services/civitai/civitaiModelStatsHelper.ts').extractCivitaiCreatorUsername;
-let autoMatchOwnCivitaiUploads: typeof import('../src/server/services/civitai/civitaiCreatorModelsService.ts').autoMatchOwnCivitaiUploads;
-let listMyCivitaiUploads: typeof import('../src/server/services/civitai/civitaiCreatorModelsService.ts').listMyCivitaiUploads;
-let syncLinkedModelsCivitaiStats: typeof import('../src/server/services/civitai/civitaiCreatorModelsService.ts').syncLinkedModelsCivitaiStats;
-let fetchAndEnrichModelFromCivitai: typeof import('../src/server/services/civitai/civitaiModelEnrichmentService.ts').fetchAndEnrichModelFromCivitai;
+let parseCivitaiLinkInput: typeof import('../src/server/services/civitai/models/civitaiModelStatsHelper.ts').parseCivitaiLinkInput;
+let extractCivitaiModelStats: typeof import('../src/server/services/civitai/models/civitaiModelStatsHelper.ts').extractCivitaiModelStats;
+let extractCivitaiCreatorUsername: typeof import('../src/server/services/civitai/models/civitaiModelStatsHelper.ts').extractCivitaiCreatorUsername;
+let autoMatchOwnCivitaiUploads: typeof import('../src/server/services/civitai/models/civitaiCreatorModelsService.ts').autoMatchOwnCivitaiUploads;
+let listMyCivitaiUploads: typeof import('../src/server/services/civitai/models/civitaiCreatorModelsService.ts').listMyCivitaiUploads;
+let syncLinkedModelsCivitaiStats: typeof import('../src/server/services/civitai/models/civitaiCreatorModelsService.ts').syncLinkedModelsCivitaiStats;
+let fetchAndEnrichModelFromCivitai: typeof import('../src/server/services/civitai/models/civitaiModelEnrichmentService.ts').fetchAndEnrichModelFromCivitai;
 let listLoraExplorerItems: typeof import('../src/server/services/galleryQueryService.ts').listLoraExplorerItems;
-let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
-let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 
 describe('Civitai Creator Auto-Match, Upload Stats, Manual Linking & Model Comments', () => {
   before(async () => {
@@ -21,18 +21,18 @@ describe('Civitai Creator Auto-Match, Upload Stats, Manual Linking & Model Comme
       parseCivitaiLinkInput,
       extractCivitaiModelStats,
       extractCivitaiCreatorUsername,
-    } = await import('../src/server/services/civitai/civitaiModelStatsHelper.ts'));
+    } = await import('../src/server/services/civitai/models/civitaiModelStatsHelper.ts'));
     ({
       autoMatchOwnCivitaiUploads,
       listMyCivitaiUploads,
       syncLinkedModelsCivitaiStats,
-    } = await import('../src/server/services/civitai/civitaiCreatorModelsService.ts'));
+    } = await import('../src/server/services/civitai/models/civitaiCreatorModelsService.ts'));
     ({ fetchAndEnrichModelFromCivitai } = await import(
-      '../src/server/services/civitai/civitaiModelEnrichmentService.ts'
+      '../src/server/services/civitai/models/civitaiModelEnrichmentService.ts'
     ));
     ({ listLoraExplorerItems } = await import('../src/server/services/galleryQueryService.ts'));
     ({ syncAllCivitaiShareActivity, stopCivitaiActivityScheduler } = await import(
-      '../src/server/services/civitai/civitaiActivitySyncService.ts'
+      '../src/server/services/civitai/sync/civitaiActivitySyncService.ts'
     ));
   });
 

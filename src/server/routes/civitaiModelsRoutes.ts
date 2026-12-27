@@ -3,30 +3,30 @@ import {
   getCivitaiModelUploadContext,
   listCivitaiDraftAndScheduledModels,
   publishOrRescheduleCivitaiModel,
-} from '../services/civitai/civitaiModelDraftsService.ts';
-import { listLocalScheduledCivitaiImagePosts } from '../services/civitai/civitaiScheduledImagesService.ts';
+} from '../services/civitai/upload/civitaiModelDraftsService.ts';
+import { listLocalScheduledCivitaiImagePosts } from '../services/civitai/schedule/civitaiScheduledImagesService.ts';
 import {
   listPastScheduledCivitaiEvents,
   syncActiveScheduledEventsToHistory,
-} from '../services/civitai/civitaiScheduleHistoryService.ts';
+} from '../services/civitai/schedule/civitaiScheduleHistoryService.ts';
 import {
   backfillPublishedCouchyPostsToHistory,
   ensureCivitaiScheduleHistoryBackfilled,
-} from '../services/civitai/civitaiScheduleBackfillService.ts';
+} from '../services/civitai/schedule/civitaiScheduleBackfillService.ts';
 import {
   CivitaiModelUploadValidationError,
   getCivitaiModelUploadJob,
   listCivitaiModelUploadJobs,
   retryCivitaiModelUploadJob,
   startCivitaiModelUploadJob,
-} from '../services/civitai/civitaiModelUploadService.ts';
-import { getCivitaiModelPerformanceHistory } from '../services/civitai/civitaiModelPerformanceService.ts';
+} from '../services/civitai/upload/civitaiModelUploadService.ts';
+import { getCivitaiModelPerformanceHistory } from '../services/civitai/models/civitaiModelPerformanceService.ts';
 import {
   CivitaiModelEditValidationError,
   getCivitaiModelEditDetails,
   updateCivitaiExistingModel,
-} from '../services/civitai/civitaiModelEditService.ts';
-import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
+} from '../services/civitai/upload/civitaiModelEditService.ts';
+import { CivitaiTrpcError } from '../services/civitai/core/civitaiTrpcClient.ts';
 import { registerCivitaiAnalyticsRoutes } from './civitaiAnalyticsRoutes.ts';
 import { logger } from '../logger.ts';
 import { getErrorMessage } from '../utils/httpError.ts';

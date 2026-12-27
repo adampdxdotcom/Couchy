@@ -8,18 +8,18 @@ let ctx: TempDbContext;
 let server: http.Server;
 let baseUrl = '';
 let db: typeof import('../src/server/db.ts').db;
-let applyCivitaiEnrichmentToModel: typeof import('../src/server/services/civitai/civitaiModelEnrichmentService.ts').applyCivitaiEnrichmentToModel;
-let recordCivitaiModelStatusChange: typeof import('../src/server/services/civitai/civitaiAutoShareService.ts').recordCivitaiModelStatusChange;
-let resolveCivitaiModelLiveStatus: typeof import('../src/server/services/civitai/civitaiAutoShareService.ts').resolveCivitaiModelLiveStatus;
+let applyCivitaiEnrichmentToModel: typeof import('../src/server/services/civitai/models/civitaiModelEnrichmentService.ts').applyCivitaiEnrichmentToModel;
+let recordCivitaiModelStatusChange: typeof import('../src/server/services/civitai/sharing/civitaiAutoShareService.ts').recordCivitaiModelStatusChange;
+let resolveCivitaiModelLiveStatus: typeof import('../src/server/services/civitai/sharing/civitaiAutoShareService.ts').resolveCivitaiModelLiveStatus;
 
 before(async () => {
   ctx = await initTempDb('couchy-auto-share-test');
   ({ db } = await import('../src/server/db.ts'));
   ({ applyCivitaiEnrichmentToModel } = await import(
-    '../src/server/services/civitai/civitaiModelEnrichmentService.ts'
+    '../src/server/services/civitai/models/civitaiModelEnrichmentService.ts'
   ));
   ({ recordCivitaiModelStatusChange, resolveCivitaiModelLiveStatus } = await import(
-    '../src/server/services/civitai/civitaiAutoShareService.ts'
+    '../src/server/services/civitai/sharing/civitaiAutoShareService.ts'
   ));
   const { charactersRouter } = await import('../src/server/routes/charactersRoutes.ts');
 

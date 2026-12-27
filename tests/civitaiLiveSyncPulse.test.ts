@@ -5,13 +5,13 @@ import {
   clearCivitaiUserProfileCache,
   readPersistedProfileCache,
   writePersistedProfileCache,
-} from '../src/server/services/civitai/civitaiUserProfileCache.ts';
-import { syncLiveCivitaiProfileStats } from '../src/server/services/civitai/civitaiLiveProfileStatsService.ts';
+} from '../src/server/services/civitai/profile/civitaiUserProfileCache.ts';
+import { syncLiveCivitaiProfileStats } from '../src/server/services/civitai/profile/civitaiLiveProfileStatsService.ts';
 import {
   clearBuzzSyncLiveState,
   syncCivitaiBuzzLivePulse,
-} from '../src/server/services/civitai/civitaiBuzzSyncService.ts';
-import { ANALYTICS_ROLLUP_COOLDOWN_MS } from '../src/server/services/civitai/civitaiTelemetryStateStore.ts';
+} from '../src/server/services/civitai/buzz/civitaiBuzzSyncService.ts';
+import { ANALYTICS_ROLLUP_COOLDOWN_MS } from '../src/server/services/civitai/sync/civitaiTelemetryStateStore.ts';
 import type { CivitaiUserProfileResponse } from '../src/shared/apiTypes.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {

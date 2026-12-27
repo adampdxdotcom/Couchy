@@ -11,7 +11,7 @@ import {
   walkDirectoryFilesAsync,
 } from '../fsWalkService.ts';
 import { recomputeImageDependencyStatus } from '../scannerService.ts';
-import { invalidateInstalledModelsCache } from '../civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from '../civitai/models/civitaiModelEnrichmentService.ts';
 import { invalidateStorageUsageStatsCache } from '../storageStatsService.ts';
 import { notifyWorkspaceDataChanged } from '../liveMonitor/liveMonitorState.ts';
 import { listModelInventory } from './modelInventoryQuery.ts';

@@ -1,8 +1,8 @@
 import { db } from '../../db.ts';
 import { appConfig } from '../../config.ts';
 import { runAssistedCharacterIdentificationForAll } from '../characterService.ts';
-import { invalidateInstalledModelsCache } from '../civitai/civitaiModelEnrichmentService.ts';
-import { autoEnableCivitaiShareForCharacterIfModelLive } from '../civitai/civitaiAutoShareService.ts';
+import { invalidateInstalledModelsCache } from '../civitai/models/civitaiModelEnrichmentService.ts';
+import { autoEnableCivitaiShareForCharacterIfModelLive } from '../civitai/sharing/civitaiAutoShareService.ts';
 import { notifyImageIndexed } from '../comfyuiLiveMonitor.ts';
 
 export interface PendingLoraTaskRow {

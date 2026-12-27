@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let digestSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsDigestService.ts');
+let digestSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsDigestService.ts');
 let dbMod: typeof import('../src/server/db.ts');
 
 before(async () => {
   ctx = await initTempDb('couchy-analytics-digest-test');
-  digestSvc = await import('../src/server/services/civitai/civitaiAnalyticsDigestService.ts');
+  digestSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsDigestService.ts');
   dbMod = await import('../src/server/db.ts');
 });
 

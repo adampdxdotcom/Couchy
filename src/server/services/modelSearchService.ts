@@ -8,9 +8,9 @@ import {
   probeCivitaiWebDomain,
   resolveCivitaiDomain,
   type CivitaiDomain,
-} from './civitai/civitaiHttpAndParse.ts';
-import { annotateInstalledSearchResults } from './civitai/civitaiModelEnrichmentService.ts';
-import { resolveCivitaiImageModelsForDownloader } from './civitai/civitaiImageShareService.ts';
+} from './civitai/core/civitaiHttpAndParse.ts';
+import { annotateInstalledSearchResults } from './civitai/models/civitaiModelEnrichmentService.ts';
+import { resolveCivitaiImageModelsForDownloader } from './civitai/sharing/civitaiImageShareService.ts';
 import {
   resolveDirectModelUrl,
   searchHuggingFaceModels,

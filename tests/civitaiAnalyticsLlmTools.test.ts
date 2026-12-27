@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let toolsSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsLlmTools.ts');
-let timeSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsTimeContext.ts');
-let briefSvc: typeof import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
+let toolsSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsLlmTools.ts');
+let timeSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsTimeContext.ts');
+let briefSvc: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefService.ts');
 
 before(async () => {
   ctx = await initTempDb('couchy-analytics-llm-tools-test');
-  toolsSvc = await import('../src/server/services/civitai/civitaiAnalyticsLlmTools.ts');
-  timeSvc = await import('../src/server/services/civitai/civitaiAnalyticsTimeContext.ts');
-  briefSvc = await import('../src/server/services/civitai/civitaiAnalyticsBriefService.ts');
+  toolsSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsLlmTools.ts');
+  timeSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsTimeContext.ts');
+  briefSvc = await import('../src/server/services/civitai/analytics/civitaiAnalyticsBriefService.ts');
 
   const db = ctx.db;
 

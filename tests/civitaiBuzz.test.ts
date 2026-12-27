@@ -7,12 +7,12 @@ import { db, runMigrations } from '../src/server/db.ts';
 import {
   categorizeBuzzTransaction,
   resolveTxType,
-} from '../src/server/services/civitai/civitaiBuzzCategorizer.ts';
-import { syncCivitaiBuzzLedger } from '../src/server/services/civitai/civitaiBuzzSyncService.ts';
+} from '../src/server/services/civitai/buzz/civitaiBuzzCategorizer.ts';
+import { syncCivitaiBuzzLedger } from '../src/server/services/civitai/buzz/civitaiBuzzSyncService.ts';
 import {
   buildCivitaiBuzzDashboard,
   queryCivitaiBuzzTransactions,
-} from '../src/server/services/civitai/civitaiBuzzDashboardService.ts';
+} from '../src/server/services/civitai/buzz/civitaiBuzzDashboardService.ts';
 import { civitaiBuzzRouter } from '../src/server/routes/civitaiBuzzRoutes.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {

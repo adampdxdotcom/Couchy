@@ -5,8 +5,8 @@ import {
   listHuggingFaceRepoFiles,
   parseHuggingFaceRepoAndFile,
 } from './huggingFaceMetadataService.ts';
-import { resolveCivitaiModelUrl } from './civitai/civitaiHttpAndParse.ts';
-import { annotateInstalledSearchResults } from './civitai/civitaiModelEnrichmentService.ts';
+import { resolveCivitaiModelUrl } from './civitai/core/civitaiHttpAndParse.ts';
+import { annotateInstalledSearchResults } from './civitai/models/civitaiModelEnrichmentService.ts';
 import { classifyLoraFromMetadata } from './loraClassifierService.ts';
 import type {
   ExternalModelFileOption,

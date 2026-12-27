@@ -9,7 +9,7 @@ import {
   getCivitaiHeaders,
   resolveCivitaiDomain,
   type CivitaiDomain,
-} from './civitai/civitaiHttpAndParse.ts';
+} from './civitai/core/civitaiHttpAndParse.ts';
 import {
   clearDownloadJobPending,
   executeDownloadJob,

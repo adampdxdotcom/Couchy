@@ -6,8 +6,8 @@ import {
   uploadChartPngToCivitai,
   uploadLocalGalleryImageToCivitai,
   upsertCivitaiArticle,
-} from '../services/civitai/civitaiArticlesService.ts';
-import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
+} from '../services/civitai/articles/civitaiArticlesService.ts';
+import { CivitaiTrpcError } from '../services/civitai/core/civitaiTrpcClient.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 
 export const civitaiArticlesRouter = Router();

@@ -13,8 +13,8 @@ import {
 } from '../services/characterService.ts';
 import { analyzeCharacterPortraitPhysicalTraits } from '../services/llm/llmImageAnalysisService.ts';
 import { resolveImageDiskPath } from '../services/scannerService.ts';
-import { invalidateInstalledModelsCache } from '../services/civitai/civitaiModelEnrichmentService.ts';
-import { autoEnableCivitaiShareForCharacterIfModelLive } from '../services/civitai/civitaiAutoShareService.ts';
+import { invalidateInstalledModelsCache } from '../services/civitai/models/civitaiModelEnrichmentService.ts';
+import { autoEnableCivitaiShareForCharacterIfModelLive } from '../services/civitai/sharing/civitaiAutoShareService.ts';
 import {
   queueCharacterAutoHeadshot,
   type QueueCharacterHeadshotResult,

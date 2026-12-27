@@ -5,18 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
-import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/civitaiDraftStatsMapper.ts';
+import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/sync/civitaiDraftStatsMapper.ts';
 
 let ctx: TempDbContext;
 let tempImagesDir = '';
 
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
-let CivitaiShareValidationError: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').CivitaiShareValidationError;
-let validatePostScheduleTimestamp: typeof import('../src/server/services/civitai/civitaiPostPublishService.ts').validatePostScheduleTimestamp;
-let CivitaiPostPublishValidationError: typeof import('../src/server/services/civitai/civitaiPostPublishService.ts').CivitaiPostPublishValidationError;
-let publishOrScheduleCivitaiPost: typeof import('../src/server/services/civitai/civitaiPostPublishService.ts').publishOrScheduleCivitaiPost;
-let summarizeCivitaiDraftRows: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').summarizeCivitaiDraftRows;
+let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
+let CivitaiShareValidationError: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').CivitaiShareValidationError;
+let validatePostScheduleTimestamp: typeof import('../src/server/services/civitai/sharing/civitaiPostPublishService.ts').validatePostScheduleTimestamp;
+let CivitaiPostPublishValidationError: typeof import('../src/server/services/civitai/sharing/civitaiPostPublishService.ts').CivitaiPostPublishValidationError;
+let publishOrScheduleCivitaiPost: typeof import('../src/server/services/civitai/sharing/civitaiPostPublishService.ts').publishOrScheduleCivitaiPost;
+let summarizeCivitaiDraftRows: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').summarizeCivitaiDraftRows;
 let queryGalleryImages: typeof import('../src/server/services/galleryQueryService.ts').queryGalleryImages;
 
 const origConfig = { comfyuiOutputDir: '', civitaiApiKey: '' };
@@ -223,15 +223,15 @@ before(async () => {
 
   ({ appConfig } = await import('../src/server/config.ts'));
   ({ shareImageAsCivitaiDraft, CivitaiShareValidationError } = await import(
-    '../src/server/services/civitai/civitaiDraftShareService.ts'
+    '../src/server/services/civitai/sharing/civitaiDraftShareService.ts'
   ));
   ({
     validatePostScheduleTimestamp,
     CivitaiPostPublishValidationError,
     publishOrScheduleCivitaiPost,
-  } = await import('../src/server/services/civitai/civitaiPostPublishService.ts'));
+  } = await import('../src/server/services/civitai/sharing/civitaiPostPublishService.ts'));
   ({ summarizeCivitaiDraftRows } = await import(
-    '../src/server/services/civitai/civitaiActivitySyncService.ts'
+    '../src/server/services/civitai/sync/civitaiActivitySyncService.ts'
   ));
   ({ queryGalleryImages } = await import('../src/server/services/galleryQueryService.ts'));
 

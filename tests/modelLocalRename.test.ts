@@ -8,13 +8,13 @@ let ctx: TempDbContext;
 let server: http.Server;
 let baseUrl = '';
 let db: typeof import('../src/server/db.ts').db;
-let applyCivitaiEnrichmentToModel: typeof import('../src/server/services/civitai/civitaiModelEnrichmentService.ts').applyCivitaiEnrichmentToModel;
+let applyCivitaiEnrichmentToModel: typeof import('../src/server/services/civitai/models/civitaiModelEnrichmentService.ts').applyCivitaiEnrichmentToModel;
 
 before(async () => {
   ctx = await initTempDb('couchy-model-local-rename-test');
   ({ db } = await import('../src/server/db.ts'));
   ({ applyCivitaiEnrichmentToModel } = await import(
-    '../src/server/services/civitai/civitaiModelEnrichmentService.ts'
+    '../src/server/services/civitai/models/civitaiModelEnrichmentService.ts'
   ));
   const { lorasRouter } = await import('../src/server/routes/lorasRoutes.ts');
   const { modelsRouter } = await import('../src/server/routes/modelsRoutes.ts');

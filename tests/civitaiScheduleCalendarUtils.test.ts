@@ -13,7 +13,7 @@ import {
   formatSameDayScheduleMessage,
   toLocalDayKey,
 } from '../src/components/civitai/schedule/civitaiScheduleCalendarUtils.ts';
-import { listLocalScheduledCivitaiImagePosts } from '../src/server/services/civitai/civitaiScheduledImagesService.ts';
+import { listLocalScheduledCivitaiImagePosts } from '../src/server/services/civitai/schedule/civitaiScheduledImagesService.ts';
 import { runMigrations } from '../src/server/db.ts';
 
 function makeLocalIso(year: number, monthIndex: number, day: number, hour: number, minute: number): string {

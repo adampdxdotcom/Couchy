@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeCivitaiStrategySignals,
   selectStrategySignalsForFocus,
-} from '../src/server/services/civitai/civitaiAnalyticsStrategySignals.ts';
+} from '../src/server/services/civitai/analytics/civitaiAnalyticsStrategySignals.ts';
 import type { CivitaiDigestModelRow } from '../src/shared/civitaiAnalyticsDigestTypes.ts';
 
 function makeModel(overrides: Partial<CivitaiDigestModelRow>): CivitaiDigestModelRow {

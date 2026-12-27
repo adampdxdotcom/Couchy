@@ -3,27 +3,27 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let normalizeCivitaiMcpComments: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').normalizeCivitaiMcpComments;
-let extractCivitaiPostStats: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').extractCivitaiPostStats;
-let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
-let summarizeCivitaiDraftRows: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').summarizeCivitaiDraftRows;
-let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
-let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let normalizeCivitaiMcpComments: typeof import('../src/server/services/civitai/core/civitaiMcpClient.ts').normalizeCivitaiMcpComments;
+let extractCivitaiPostStats: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').extractCivitaiPostStats;
+let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
+let summarizeCivitaiDraftRows: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').summarizeCivitaiDraftRows;
+let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/sharing/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 
 describe('Civitai Feedback Details (Heart vs Emoji Breakdown & Image-Tied Comments)', () => {
   before(async () => {
     ctx = await initTempDb('civitai-feedback-details');
     ({ normalizeCivitaiMcpComments } = await import(
-      '../src/server/services/civitai/civitaiMcpClient.ts'
+      '../src/server/services/civitai/core/civitaiMcpClient.ts'
     ));
     ({
       extractCivitaiPostStats,
       syncCivitaiActivityForImage,
       summarizeCivitaiDraftRows,
       stopCivitaiActivityScheduler,
-    } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
+    } = await import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts'));
     ({ evaluateCivitaiShareEligibility } = await import(
-      '../src/server/services/civitai/civitaiShareEligibility.ts'
+      '../src/server/services/civitai/sharing/civitaiShareEligibility.ts'
     ));
   });
 

@@ -6,13 +6,13 @@ import {
   maxCivitaiNsfwLevel,
   normalizeCivitaiNsfwLevel,
 } from '../src/shared/civitaiNsfwRating.ts';
-import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/civitaiDraftStatsMapper.ts';
+import type { ImageCivitaiDraftRow } from '../src/server/services/civitai/sync/civitaiDraftStatsMapper.ts';
 
 let ctx: TempDbContext;
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let getCivitaiPostEditDetails: typeof import('../src/server/services/civitai/civitaiPostEditService.ts').getCivitaiPostEditDetails;
-let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/civitaiPostStatsSyncService.ts').syncCivitaiActivityForImage;
-let mapDraftRowToRecord: typeof import('../src/server/services/civitai/civitaiDraftStatsMapper.ts').mapDraftRowToRecord;
+let getCivitaiPostEditDetails: typeof import('../src/server/services/civitai/sharing/civitaiPostEditService.ts').getCivitaiPostEditDetails;
+let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/sync/civitaiPostStatsSyncService.ts').syncCivitaiActivityForImage;
+let mapDraftRowToRecord: typeof import('../src/server/services/civitai/sync/civitaiDraftStatsMapper.ts').mapDraftRowToRecord;
 let configureScheduledBackups: typeof import('../src/server/services/backupService.ts').configureScheduledBackups;
 
 let origApiKey = '';
@@ -31,9 +31,9 @@ function insertImage(filename: string, hash: string): number {
 before(async () => {
   ctx = await initTempDb('couchy-civitai-nsfw-rating-test');
   ({ appConfig } = await import('../src/server/config.ts'));
-  ({ getCivitaiPostEditDetails } = await import('../src/server/services/civitai/civitaiPostEditService.ts'));
-  ({ syncCivitaiActivityForImage } = await import('../src/server/services/civitai/civitaiPostStatsSyncService.ts'));
-  ({ mapDraftRowToRecord } = await import('../src/server/services/civitai/civitaiDraftStatsMapper.ts'));
+  ({ getCivitaiPostEditDetails } = await import('../src/server/services/civitai/sharing/civitaiPostEditService.ts'));
+  ({ syncCivitaiActivityForImage } = await import('../src/server/services/civitai/sync/civitaiPostStatsSyncService.ts'));
+  ({ mapDraftRowToRecord } = await import('../src/server/services/civitai/sync/civitaiDraftStatsMapper.ts'));
   ({ configureScheduledBackups } = await import('../src/server/services/backupService.ts'));
 
   origApiKey = appConfig.civitaiApiKey;

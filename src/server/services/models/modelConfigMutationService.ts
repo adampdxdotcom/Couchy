@@ -1,5 +1,5 @@
 import { db } from '../../db.ts';
-import { invalidateInstalledModelsCache } from '../civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from '../civitai/models/civitaiModelEnrichmentService.ts';
 
 export interface LoraMentionConfigInput {
   loraName: string;

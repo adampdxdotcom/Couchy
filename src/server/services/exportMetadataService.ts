@@ -6,7 +6,7 @@ import { getBoolSetting, getSettingsMap } from './settingsService.ts';
 import {
   buildA1111ParameterText,
   upsertPngTextChunk,
-} from './civitai/civitaiImagePayload.ts';
+} from './civitai/sharing/civitaiImagePayload.ts';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 

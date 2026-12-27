@@ -2,13 +2,13 @@ import express from 'express';
 import {
   buildCivitaiBuzzDashboard,
   queryCivitaiBuzzTransactions,
-} from '../services/civitai/civitaiBuzzDashboardService.ts';
+} from '../services/civitai/buzz/civitaiBuzzDashboardService.ts';
 import {
   isBuzzSyncStale,
   readBuzzSyncMeta,
   syncCivitaiBuzzLedger,
-} from '../services/civitai/civitaiBuzzSyncService.ts';
-import { syncCivitaiBuzzCompensationIfDue } from '../services/civitai/civitaiTelemetryCollectorService.ts';
+} from '../services/civitai/buzz/civitaiBuzzSyncService.ts';
+import { syncCivitaiBuzzCompensationIfDue } from '../services/civitai/sync/civitaiTelemetryCollectorService.ts';
 import type {
   CivitaiBuzzAccountFilter,
   CivitaiBuzzPeriod,

@@ -4,7 +4,7 @@ import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
 import { logger } from '../logger.ts';
 import { MODEL_EXTS } from './fsWalkService.ts';
-import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from './civitai/models/civitaiModelEnrichmentService.ts';
 import { invalidateStorageUsageStatsCache } from './storageStatsService.ts';
 import { recomputeImageDependencyStatus } from './scannerService.ts';
 import { notifyWorkspaceDataChanged } from './liveMonitor/liveMonitorState.ts';

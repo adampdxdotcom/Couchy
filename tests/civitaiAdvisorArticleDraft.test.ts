@@ -5,7 +5,7 @@ import {
   markdownToArticleHtml,
   parseAdvisorArticleOutput,
   selectBudgetedChatTurns,
-} from '../src/server/services/civitai/civitaiAdvisorArticleDraftService.ts';
+} from '../src/server/services/civitai/analytics/civitaiAdvisorArticleDraftService.ts';
 
 describe('Civitai Advisor Article Draft Service', () => {
   it('uses a 4-minute timeout for long local LLM article drafts', () => {

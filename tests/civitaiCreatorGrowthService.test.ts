@@ -4,13 +4,13 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 import type { CivitaiUploadedModelPerformanceItem } from '../src/shared/civitaiPerformanceTypes.ts';
 
 let ctx: TempDbContext;
-let growthService: typeof import('../src/server/services/civitai/civitaiCreatorGrowthService.ts');
-let perfService: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts');
+let growthService: typeof import('../src/server/services/civitai/profile/civitaiCreatorGrowthService.ts');
+let perfService: typeof import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts');
 
 before(async () => {
   ctx = await initTempDb('couchy-creator-growth-test');
-  growthService = await import('../src/server/services/civitai/civitaiCreatorGrowthService.ts');
-  perfService = await import('../src/server/services/civitai/civitaiModelPerformanceService.ts');
+  growthService = await import('../src/server/services/civitai/profile/civitaiCreatorGrowthService.ts');
+  perfService = await import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts');
 });
 
 after(() => {

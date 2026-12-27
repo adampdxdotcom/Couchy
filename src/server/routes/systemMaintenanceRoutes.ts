@@ -34,7 +34,7 @@ import {
   getGenerationReadiness,
   setDefaultWorkflowUnet,
 } from '../services/readinessService.ts';
-import { getCivitaiUserProfile } from '../services/civitai/civitaiUserProfileService.ts';
+import { getCivitaiUserProfile } from '../services/civitai/profile/civitaiUserProfileService.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 
 export const systemMaintenanceRouter = Router();

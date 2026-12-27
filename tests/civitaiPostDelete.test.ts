@@ -4,8 +4,8 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let deleteCivitaiPost: typeof import('../src/server/services/civitai/civitaiPostDeleteService.ts').deleteCivitaiPost;
-let CivitaiPostDeleteValidationError: typeof import('../src/server/services/civitai/civitaiPostDeleteService.ts').CivitaiPostDeleteValidationError;
+let deleteCivitaiPost: typeof import('../src/server/services/civitai/sharing/civitaiPostDeleteService.ts').deleteCivitaiPost;
+let CivitaiPostDeleteValidationError: typeof import('../src/server/services/civitai/sharing/civitaiPostDeleteService.ts').CivitaiPostDeleteValidationError;
 let configureScheduledBackups: typeof import('../src/server/services/backupService.ts').configureScheduledBackups;
 
 let origApiKey = '';
@@ -25,7 +25,7 @@ before(async () => {
   ctx = await initTempDb('couchy-civitai-post-delete-test');
   ({ appConfig } = await import('../src/server/config.ts'));
   ({ deleteCivitaiPost, CivitaiPostDeleteValidationError } = await import(
-    '../src/server/services/civitai/civitaiPostDeleteService.ts'
+    '../src/server/services/civitai/sharing/civitaiPostDeleteService.ts'
   ));
   ({ configureScheduledBackups } = await import('../src/server/services/backupService.ts'));
 

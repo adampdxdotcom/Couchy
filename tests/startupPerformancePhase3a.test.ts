@@ -4,7 +4,7 @@ import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
 let queryGalleryImages: typeof import('../src/server/services/galleryQueryService.ts').queryGalleryImages;
-let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
+let listUnseenCivitaiActivity: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').listUnseenCivitaiActivity;
 let listCharacterProfiles: typeof import('../src/server/services/characterService.ts').listCharacterProfiles;
 let getCharacterProfileById: typeof import('../src/server/services/characterService.ts').getCharacterProfileById;
 let buildMentionEntries: typeof import('../src/components/quickgen/quickGenUtils.ts').buildMentionEntries;
@@ -55,7 +55,7 @@ before(async () => {
   ctx = await initTempDb('couchy-perf-phase3a-test');
   ({ queryGalleryImages } = await import('../src/server/services/galleryQueryService.ts'));
   ({ listUnseenCivitaiActivity } = await import(
-    '../src/server/services/civitai/civitaiActivitySyncService.ts'
+    '../src/server/services/civitai/sync/civitaiActivitySyncService.ts'
   ));
   ({ listCharacterProfiles, getCharacterProfileById } = await import(
     '../src/server/services/characterService.ts'

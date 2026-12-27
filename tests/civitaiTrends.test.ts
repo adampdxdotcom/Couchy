@@ -7,7 +7,7 @@ import {
   normalizeCivitaiTrendsDomain,
   normalizeCivitaiTrendsModelType,
   normalizeCivitaiTrendsPeriod,
-} from '../src/server/services/civitai/civitaiTrendsService.ts';
+} from '../src/server/services/civitai/analytics/civitaiTrendsService.ts';
 
 describe('Civitai Trends Service', () => {
   it('aggregates base models and deduplicated tags across trending models', () => {

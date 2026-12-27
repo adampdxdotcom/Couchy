@@ -9,9 +9,9 @@ let ctx: TempDbContext;
 let testOutputDir: string;
 let sampleImageId: number;
 
-let sanitizePostHtml: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').sanitizePostHtml;
-let getCivitaiModelEditDetails: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').getCivitaiModelEditDetails;
-let updateCivitaiExistingModel: typeof import('../src/server/services/civitai/civitaiModelEditService.ts').updateCivitaiExistingModel;
+let sanitizePostHtml: typeof import('../src/server/services/civitai/upload/civitaiModelEditService.ts').sanitizePostHtml;
+let getCivitaiModelEditDetails: typeof import('../src/server/services/civitai/upload/civitaiModelEditService.ts').getCivitaiModelEditDetails;
+let updateCivitaiExistingModel: typeof import('../src/server/services/civitai/upload/civitaiModelEditService.ts').updateCivitaiExistingModel;
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b0AAAAASUVORK5CYII=',
@@ -62,7 +62,7 @@ before(async () => {
     .run(charId, localModelId);
 
   ({ sanitizePostHtml, getCivitaiModelEditDetails, updateCivitaiExistingModel } = await import(
-    '../src/server/services/civitai/civitaiModelEditService.ts'
+    '../src/server/services/civitai/upload/civitaiModelEditService.ts'
   ));
 });
 

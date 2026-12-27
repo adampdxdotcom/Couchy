@@ -1,5 +1,5 @@
 import { db } from '../../db.ts';
-import type { ImageCivitaiDraftRow } from '../civitai/civitaiDraftStatsMapper.ts';
+import type { ImageCivitaiDraftRow } from '../civitai/sync/civitaiDraftStatsMapper.ts';
 import type {
   ImageCharacterLink,
   ImageCollectionItem,

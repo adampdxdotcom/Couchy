@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let snapshotsSvc: typeof import('../src/server/services/civitai/civitaiTelemetrySnapshotsService.ts');
-let collectorSvc: typeof import('../src/server/services/civitai/civitaiTelemetryCollectorService.ts');
-let statusSvc: typeof import('../src/server/services/civitai/civitaiTelemetryStatusService.ts');
+let snapshotsSvc: typeof import('../src/server/services/civitai/sync/civitaiTelemetrySnapshotsService.ts');
+let collectorSvc: typeof import('../src/server/services/civitai/sync/civitaiTelemetryCollectorService.ts');
+let statusSvc: typeof import('../src/server/services/civitai/sync/civitaiTelemetryStatusService.ts');
 
 before(async () => {
   ctx = await initTempDb('couchy-civitai-telemetry-test');
-  snapshotsSvc = await import('../src/server/services/civitai/civitaiTelemetrySnapshotsService.ts');
-  collectorSvc = await import('../src/server/services/civitai/civitaiTelemetryCollectorService.ts');
-  statusSvc = await import('../src/server/services/civitai/civitaiTelemetryStatusService.ts');
+  snapshotsSvc = await import('../src/server/services/civitai/sync/civitaiTelemetrySnapshotsService.ts');
+  collectorSvc = await import('../src/server/services/civitai/sync/civitaiTelemetryCollectorService.ts');
+  statusSvc = await import('../src/server/services/civitai/sync/civitaiTelemetryStatusService.ts');
 });
 
 after(() => {
@@ -323,7 +323,7 @@ describe('Civitai background telemetry collection (Phase 1)', () => {
     assert.equal(fromNested.jobs30d, 88);
 
     const { enrichCreatorModelsWithTrpcMetrics } = await import(
-      '../src/server/services/civitai/civitaiModelTrpcStatsEnricher.ts'
+      '../src/server/services/civitai/models/civitaiModelTrpcStatsEnricher.ts'
     );
     const entries = [
       { model: { id: 1001, stats: { downloadCount: 120 } }, domain: 'civitai.com' as const },

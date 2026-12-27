@@ -14,15 +14,15 @@ let server: http.Server;
 let baseUrl = '';
 
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
-let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
-let CivitaiShareValidationError: typeof import('../src/server/services/civitai/civitaiDraftShareService.ts').CivitaiShareValidationError;
-let CivitaiPayloadTooLargeError: typeof import('../src/server/services/civitai/civitaiMcpClient.ts').CivitaiPayloadTooLargeError;
-let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
-let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
-let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
-let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
-let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
+let evaluateCivitaiShareEligibility: typeof import('../src/server/services/civitai/sharing/civitaiShareEligibility.ts').evaluateCivitaiShareEligibility;
+let shareImageAsCivitaiDraft: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').shareImageAsCivitaiDraft;
+let CivitaiShareValidationError: typeof import('../src/server/services/civitai/sharing/civitaiDraftShareService.ts').CivitaiShareValidationError;
+let CivitaiPayloadTooLargeError: typeof import('../src/server/services/civitai/core/civitaiMcpClient.ts').CivitaiPayloadTooLargeError;
+let syncCivitaiActivityForImage: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncCivitaiActivityForImage;
+let syncAllCivitaiShareActivity: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').syncAllCivitaiShareActivity;
+let markCivitaiActivitySeenForImage: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').markCivitaiActivitySeenForImage;
+let markAllCivitaiActivitySeen: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').markAllCivitaiActivitySeen;
+let stopCivitaiActivityScheduler: typeof import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts').stopCivitaiActivityScheduler;
 let queryGalleryImages: typeof import('../src/server/services/galleryQueryService.ts').queryGalleryImages;
 let configureScheduledBackups: typeof import('../src/server/services/backupService.ts').configureScheduledBackups;
 
@@ -111,13 +111,13 @@ before(async () => {
 
   ({ appConfig } = await import('../src/server/config.ts'));
   ({ evaluateCivitaiShareEligibility } = await import(
-    '../src/server/services/civitai/civitaiShareEligibility.ts'
+    '../src/server/services/civitai/sharing/civitaiShareEligibility.ts'
   ));
   ({ shareImageAsCivitaiDraft, CivitaiShareValidationError } = await import(
-    '../src/server/services/civitai/civitaiDraftShareService.ts'
+    '../src/server/services/civitai/sharing/civitaiDraftShareService.ts'
   ));
   ({ CivitaiPayloadTooLargeError } = await import(
-    '../src/server/services/civitai/civitaiMcpClient.ts'
+    '../src/server/services/civitai/core/civitaiMcpClient.ts'
   ));
   ({
     syncCivitaiActivityForImage,
@@ -125,7 +125,7 @@ before(async () => {
     markCivitaiActivitySeenForImage,
     markAllCivitaiActivitySeen,
     stopCivitaiActivityScheduler,
-  } = await import('../src/server/services/civitai/civitaiActivitySyncService.ts'));
+  } = await import('../src/server/services/civitai/sync/civitaiActivitySyncService.ts'));
   ({ queryGalleryImages } = await import('../src/server/services/galleryQueryService.ts'));
   ({ configureScheduledBackups } = await import('../src/server/services/backupService.ts'));
 

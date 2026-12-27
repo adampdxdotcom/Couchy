@@ -8,14 +8,14 @@ import type {
 } from '../src/shared/civitaiUploadTypes.ts';
 
 let ctx: TempDbContext;
-let recordCivitaiScheduledEvent: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').recordCivitaiScheduledEvent;
-let recordScheduledCivitaiPostByPostId: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').recordScheduledCivitaiPostByPostId;
-let markCivitaiScheduledEventPublished: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').markCivitaiScheduledEventPublished;
-let deleteCivitaiScheduledEvent: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').deleteCivitaiScheduledEvent;
-let syncActiveScheduledEventsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').syncActiveScheduledEventsToHistory;
-let listPastScheduledCivitaiEvents: typeof import('../src/server/services/civitai/civitaiScheduleHistoryService.ts').listPastScheduledCivitaiEvents;
-let backfillPublishedCouchyPostsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleBackfillService.ts').backfillPublishedCouchyPostsToHistory;
-let backfillPublishedCouchyModelsToHistory: typeof import('../src/server/services/civitai/civitaiScheduleBackfillService.ts').backfillPublishedCouchyModelsToHistory;
+let recordCivitaiScheduledEvent: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').recordCivitaiScheduledEvent;
+let recordScheduledCivitaiPostByPostId: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').recordScheduledCivitaiPostByPostId;
+let markCivitaiScheduledEventPublished: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').markCivitaiScheduledEventPublished;
+let deleteCivitaiScheduledEvent: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').deleteCivitaiScheduledEvent;
+let syncActiveScheduledEventsToHistory: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').syncActiveScheduledEventsToHistory;
+let listPastScheduledCivitaiEvents: typeof import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts').listPastScheduledCivitaiEvents;
+let backfillPublishedCouchyPostsToHistory: typeof import('../src/server/services/civitai/schedule/civitaiScheduleBackfillService.ts').backfillPublishedCouchyPostsToHistory;
+let backfillPublishedCouchyModelsToHistory: typeof import('../src/server/services/civitai/schedule/civitaiScheduleBackfillService.ts').backfillPublishedCouchyModelsToHistory;
 
 before(async () => {
   ctx = await initTempDb('couchy-civitai-schedule-history-test');
@@ -26,9 +26,9 @@ before(async () => {
     deleteCivitaiScheduledEvent,
     syncActiveScheduledEventsToHistory,
     listPastScheduledCivitaiEvents,
-  } = await import('../src/server/services/civitai/civitaiScheduleHistoryService.ts'));
+  } = await import('../src/server/services/civitai/schedule/civitaiScheduleHistoryService.ts'));
   ({ backfillPublishedCouchyPostsToHistory, backfillPublishedCouchyModelsToHistory } =
-    await import('../src/server/services/civitai/civitaiScheduleBackfillService.ts'));
+    await import('../src/server/services/civitai/schedule/civitaiScheduleBackfillService.ts'));
 });
 
 after(() => {

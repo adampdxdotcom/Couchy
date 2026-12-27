@@ -8,7 +8,7 @@ import {
   normalizeCivitaiData,
   parseCivitaiShareUrl,
   parseIdsFromCivitaiUrl,
-} from '../src/server/services/civitai/civitaiHttpAndParse.ts';
+} from '../src/server/services/civitai/core/civitaiHttpAndParse.ts';
 
 describe('civitaiHttpAndParse pure parsers', () => {
   it('parses model IDs, version IDs, and domain from Civitai URLs', () => {

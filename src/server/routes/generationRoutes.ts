@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.ts';
 import { interrogateImageToPrompt } from '../services/llm/llmImageAnalysisService.ts';
-import { importCivitaiImageForQuickGen } from '../services/civitai/civitaiImageShareService.ts';
+import { importCivitaiImageForQuickGen } from '../services/civitai/sharing/civitaiImageShareService.ts';
 import {
   dispatchGenerationBatch,
   listGenerationBatches,

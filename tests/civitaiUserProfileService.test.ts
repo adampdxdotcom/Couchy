@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let getCivitaiUserProfile: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').getCivitaiUserProfile;
-let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
+let getCivitaiUserProfile: typeof import('../src/server/services/civitai/profile/civitaiUserProfileService.ts').getCivitaiUserProfile;
+let clearCivitaiUserProfileCache: typeof import('../src/server/services/civitai/profile/civitaiUserProfileService.ts').clearCivitaiUserProfileCache;
 
 function makeJsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -16,7 +16,7 @@ function makeJsonResponse(payload: unknown, status = 200): Response {
 before(async () => {
   ctx = await initTempDb('couchy-civitai-profile-test');
   ({ getCivitaiUserProfile, clearCivitaiUserProfileCache } = await import(
-    '../src/server/services/civitai/civitaiUserProfileService.ts'
+    '../src/server/services/civitai/profile/civitaiUserProfileService.ts'
   ));
 
   // Seed local Couchy entities to verify couchySummary counts

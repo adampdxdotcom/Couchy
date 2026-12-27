@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { initTempDb, type TempDbContext } from './helpers/tempDb.ts';
 
 let ctx: TempDbContext;
-let recordCivitaiModelMetricSnapshots: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts').recordCivitaiModelMetricSnapshots;
-let getCivitaiUploadedModelsPerformance: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts').getCivitaiUploadedModelsPerformance;
-let getCivitaiModelPerformanceHistory: typeof import('../src/server/services/civitai/civitaiModelPerformanceService.ts').getCivitaiModelPerformanceHistory;
+let recordCivitaiModelMetricSnapshots: typeof import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts').recordCivitaiModelMetricSnapshots;
+let getCivitaiUploadedModelsPerformance: typeof import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts').getCivitaiUploadedModelsPerformance;
+let getCivitaiModelPerformanceHistory: typeof import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts').getCivitaiModelPerformanceHistory;
 
 function jsonRes(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -20,7 +20,7 @@ before(async () => {
     recordCivitaiModelMetricSnapshots,
     getCivitaiUploadedModelsPerformance,
     getCivitaiModelPerformanceHistory,
-  } = await import('../src/server/services/civitai/civitaiModelPerformanceService.ts'));
+  } = await import('../src/server/services/civitai/models/civitaiModelPerformanceService.ts'));
 });
 
 after(() => {

@@ -1,6 +1,6 @@
 import { db } from '../db.ts';
 import type { LoraCategory } from '../../shared/types.ts';
-import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from './civitai/models/civitaiModelEnrichmentService.ts';
 
 /**
  * Facade re-exporting modular character portrait, profile, merge, and identification services

@@ -10,7 +10,7 @@ import {
   getPromoteBatchJob,
   resetPromoteBatchJobsForTests,
   startPromoteBatchJob,
-} from '../src/server/services/civitai/civitaiPromoteBatchService.ts';
+} from '../src/server/services/civitai/schedule/civitaiPromoteBatchService.ts';
 import type { CivitaiShareDraftResponse } from '../src/shared/apiCivitaiShareTypes.ts';
 
 function waitForJobDone(jobId: string, timeoutMs = 3000): Promise<ReturnType<typeof getPromoteBatchJob>> {

@@ -8,7 +8,7 @@ let ctx: TempDbContext;
 let server: http.Server;
 let baseUrl = '';
 let db: typeof import('../src/server/db.ts').db;
-let advisorTools: typeof import('../src/server/services/civitai/civitaiAnalyticsLlmTools.ts');
+let advisorTools: typeof import('../src/server/services/civitai/analytics/civitaiAnalyticsLlmTools.ts');
 
 function daysAgoIso(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString();
@@ -17,7 +17,7 @@ function daysAgoIso(days: number): string {
 before(async () => {
   ctx = await initTempDb('couchy-civitai-campaigns-test');
   ({ db } = await import('../src/server/db.ts'));
-  advisorTools = await import('../src/server/services/civitai/civitaiAnalyticsLlmTools.ts');
+  advisorTools = await import('../src/server/services/civitai/analytics/civitaiAnalyticsLlmTools.ts');
   const { civitaiCampaignsRouter } = await import(
     '../src/server/routes/civitaiCampaignsRoutes.ts'
   );
@@ -387,9 +387,9 @@ describe('Civitai Campaigns engine, routes, LLM coach fallback, and Advisor tool
   });
 
   it('injects Civitai platform tactical playbook, domain rules, and strategy signals into Coach prompts', async () => {
-    const playbookMod = await import('../src/server/services/civitai/civitaiCampaignPlaybook.ts');
-    const coachMod = await import('../src/server/services/civitai/civitaiCampaignCoachService.ts');
-    const serviceMod = await import('../src/server/services/civitai/civitaiCampaignService.ts');
+    const playbookMod = await import('../src/server/services/civitai/campaigns/civitaiCampaignPlaybook.ts');
+    const coachMod = await import('../src/server/services/civitai/campaigns/civitaiCampaignCoachService.ts');
+    const serviceMod = await import('../src/server/services/civitai/campaigns/civitaiCampaignService.ts');
 
     // Verify each archetype & leaderboard category has distinct Civitai platform-specific mechanics
     assert.match(

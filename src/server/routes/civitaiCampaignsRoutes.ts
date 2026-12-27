@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { getErrorMessage } from '../utils/httpError.ts';
-import { resolveDefaultLlmInfo } from '../services/civitai/civitaiAnalyticsBriefService.ts';
-import { buildCampaignCalibrationData } from '../services/civitai/civitaiCampaignMetrics.ts';
-import { syncCivitaiCampaignTelemetryLive } from '../services/civitai/civitaiLiveSyncOrchestrator.ts';
+import { resolveDefaultLlmInfo } from '../services/civitai/analytics/civitaiAnalyticsBriefService.ts';
+import { buildCampaignCalibrationData } from '../services/civitai/campaigns/civitaiCampaignMetrics.ts';
+import { syncCivitaiCampaignTelemetryLive } from '../services/civitai/sync/civitaiLiveSyncOrchestrator.ts';
 import {
   CivitaiCampaignError,
   addCampaignQuest,
@@ -14,13 +14,13 @@ import {
   listCampaigns,
   toggleCampaignQuestManual,
   updateCampaign,
-} from '../services/civitai/civitaiCampaignService.ts';
+} from '../services/civitai/campaigns/civitaiCampaignService.ts';
 import {
   acceptCheckinProposedQuest,
   generateCampaignAfterActionDebrief,
   generateCampaignPlanDraft,
   runCampaignCheckin,
-} from '../services/civitai/civitaiCampaignCoachService.ts';
+} from '../services/civitai/campaigns/civitaiCampaignCoachService.ts';
 
 export const civitaiCampaignsRouter = Router();
 

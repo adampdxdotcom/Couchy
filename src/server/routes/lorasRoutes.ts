@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { listLoraExplorerItems } from '../services/galleryQueryService.ts';
 import { updateLoraCategory } from '../services/characterService.ts';
-import { triggerBackgroundCivitaiLinkHealOnce } from '../services/civitai/civitaiModelEnrichmentService.ts';
+import { triggerBackgroundCivitaiLinkHealOnce } from '../services/civitai/models/civitaiModelEnrichmentService.ts';
 import { updateLoraMentionConfig, updateLoraVisibility } from '../services/modelInventoryService.ts';
 import { deleteLoraDownloadedFileAndHide } from '../services/loraDownloadFileService.ts';
 import { startRedownloadMissingModels } from '../services/modelRedownloadService.ts';

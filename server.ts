@@ -250,8 +250,8 @@ async function startServer() {
               import('./src/server/services/downloadSchedulerService.ts'),
               import('./src/server/services/modelCleanupService.ts'),
               import('./src/server/services/characterDownloadAutomationService.ts'),
-              import('./src/server/services/civitai/civitaiActivitySyncService.ts'),
-              import('./src/server/services/civitai/civitaiShowcaseSchedulerService.ts'),
+              import('./src/server/services/civitai/sync/civitaiActivitySyncService.ts'),
+              import('./src/server/services/civitai/showcase/civitaiShowcaseSchedulerService.ts'),
               import('./src/server/services/backupRestoreService.ts'),
             ]);
 
@@ -358,10 +358,10 @@ async function startServer() {
     }
 
     await Promise.all([
-      import('./src/server/services/civitai/civitaiActivitySyncService.ts')
+      import('./src/server/services/civitai/sync/civitaiActivitySyncService.ts')
         .then((m) => m.stopCivitaiActivityScheduler())
         .catch(() => {}),
-      import('./src/server/services/civitai/civitaiShowcaseSchedulerService.ts')
+      import('./src/server/services/civitai/showcase/civitaiShowcaseSchedulerService.ts')
         .then((m) => m.stopCivitaiShowcaseScheduler())
         .catch(() => {}),
       import('./src/server/services/modelWatcherService.ts')

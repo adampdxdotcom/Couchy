@@ -2,13 +2,13 @@ import path from 'path';
 import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
 import { syncModelInventory, updateLoraMentionConfig } from './modelInventoryService.ts';
-import { type CivitaiNormalizedMeta } from './civitai/civitaiHttpAndParse.ts';
+import { type CivitaiNormalizedMeta } from './civitai/core/civitaiHttpAndParse.ts';
 import {
   applyCivitaiEnrichmentToModel,
   cacheModelPreviewImages,
   fetchAndEnrichModelFromCivitai,
   invalidateInstalledModelsCache,
-} from './civitai/civitaiModelEnrichmentService.ts';
+} from './civitai/models/civitaiModelEnrichmentService.ts';
 import { invalidateStorageUsageStatsCache } from './storageStatsService.ts';
 import { classifySafetensorsHeaderOnDisk } from './loraClassifierService.ts';
 import { handleDownloadedCharacterLoraAutomation } from './characterDownloadAutomationService.ts';

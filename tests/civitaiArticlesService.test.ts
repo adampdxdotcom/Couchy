@@ -8,7 +8,7 @@ import {
   restorePreservedBlocks,
   sanitizeArticleHtml,
   upsertCivitaiArticle,
-} from '../src/server/services/civitai/civitaiArticlesService.ts';
+} from '../src/server/services/civitai/articles/civitaiArticlesService.ts';
 
 function makeTrpcResponse(payload: unknown) {
   return new Response(JSON.stringify({ result: { data: { json: payload } } }), {

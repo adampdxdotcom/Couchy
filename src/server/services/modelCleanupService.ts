@@ -5,7 +5,7 @@ import { db } from '../db.ts';
 import { appConfig } from '../config.ts';
 import { logger } from '../logger.ts';
 import { MODEL_EXTS, pathExistsAsync, walkDirectoryFilesAsync } from './fsWalkService.ts';
-import { invalidateInstalledModelsCache } from './civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from './civitai/models/civitaiModelEnrichmentService.ts';
 import {
   getBoolSetting,
   getNumberSetting,

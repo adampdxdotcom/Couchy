@@ -10,9 +10,9 @@ let ctx: TempDbContext;
 let tempImagesDir = '';
 
 let appConfig: typeof import('../src/server/config.ts').appConfig;
-let getCivitaiPostEditDetails: typeof import('../src/server/services/civitai/civitaiPostEditService.ts').getCivitaiPostEditDetails;
-let updateCivitaiPostEdit: typeof import('../src/server/services/civitai/civitaiPostEditService.ts').updateCivitaiPostEdit;
-let CivitaiPostEditValidationError: typeof import('../src/server/services/civitai/civitaiPostEditService.ts').CivitaiPostEditValidationError;
+let getCivitaiPostEditDetails: typeof import('../src/server/services/civitai/sharing/civitaiPostEditService.ts').getCivitaiPostEditDetails;
+let updateCivitaiPostEdit: typeof import('../src/server/services/civitai/sharing/civitaiPostEditService.ts').updateCivitaiPostEdit;
+let CivitaiPostEditValidationError: typeof import('../src/server/services/civitai/sharing/civitaiPostEditService.ts').CivitaiPostEditValidationError;
 let configureScheduledBackups: typeof import('../src/server/services/backupService.ts').configureScheduledBackups;
 
 const origConfig = { comfyuiOutputDir: '', civitaiApiKey: '' };
@@ -82,7 +82,7 @@ before(async () => {
 
   ({ appConfig } = await import('../src/server/config.ts'));
   ({ getCivitaiPostEditDetails, updateCivitaiPostEdit, CivitaiPostEditValidationError } =
-    await import('../src/server/services/civitai/civitaiPostEditService.ts'));
+    await import('../src/server/services/civitai/sharing/civitaiPostEditService.ts'));
   ({ configureScheduledBackups } = await import('../src/server/services/backupService.ts'));
 
   const { setBoolSetting } = await import('../src/server/services/settingsService.ts');

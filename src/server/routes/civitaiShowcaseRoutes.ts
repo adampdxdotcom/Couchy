@@ -4,15 +4,15 @@ import {
   CivitaiShowcaseValidationError,
   getCivitaiShowcaseState,
   saveCivitaiShowcaseSections,
-} from '../services/civitai/civitaiShowcaseService.ts';
+} from '../services/civitai/showcase/civitaiShowcaseService.ts';
 import {
   createCivitaiShowcaseSchedule,
   deleteCivitaiShowcaseSchedule,
   executeCivitaiShowcaseScheduleById,
   listCivitaiShowcaseSchedules,
   updateCivitaiShowcaseSchedule,
-} from '../services/civitai/civitaiShowcaseSchedulerService.ts';
-import { CivitaiTrpcError } from '../services/civitai/civitaiTrpcClient.ts';
+} from '../services/civitai/showcase/civitaiShowcaseSchedulerService.ts';
+import { CivitaiTrpcError } from '../services/civitai/core/civitaiTrpcClient.ts';
 import { getErrorMessage } from '../utils/httpError.ts';
 
 export const civitaiShowcaseRouter = Router();

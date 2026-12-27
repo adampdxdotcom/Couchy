@@ -3,7 +3,7 @@ import { enrichSingleImageWithSeries } from '../seriesService.ts';
 import {
   summarizeCivitaiDraftRows,
   type ImageCivitaiDraftRow,
-} from '../civitai/civitaiDraftStatsMapper.ts';
+} from '../civitai/sync/civitaiDraftStatsMapper.ts';
 import {
   buildLoraModelResolver,
   loadBulkImageLookups,

@@ -8,7 +8,7 @@ import type {
   CharacterRetirePreview,
   CharacterRetireResult,
 } from '../../../shared/types.ts';
-import { invalidateInstalledModelsCache } from '../civitai/civitaiModelEnrichmentService.ts';
+import { invalidateInstalledModelsCache } from '../civitai/models/civitaiModelEnrichmentService.ts';
 import { startRedownloadMissingModels } from '../modelRedownloadService.ts';
 import { getCharacterProfileById } from './characterProfileService.ts';
 
