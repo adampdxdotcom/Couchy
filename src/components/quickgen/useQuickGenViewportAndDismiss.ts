@@ -10,6 +10,8 @@ interface UseQuickGenViewportAndDismissParams {
   hasDraft: boolean;
   mentionOpen: boolean;
   setMentionOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  hashtagOpen: boolean;
+  setHashtagOpen: React.Dispatch<React.SetStateAction<boolean>>;
   showSettingsMenu: boolean;
   setShowSettingsMenu: React.Dispatch<React.SetStateAction<boolean>>;
 }
@@ -27,6 +29,8 @@ export function useQuickGenViewportAndDismiss({
   hasDraft,
   mentionOpen,
   setMentionOpen,
+  hashtagOpen,
+  setHashtagOpen,
   showSettingsMenu,
   setShowSettingsMenu,
 }: UseQuickGenViewportAndDismissParams): { isMobile: boolean } {
@@ -57,6 +61,7 @@ export function useQuickGenViewportAndDismiss({
     if (!wasInspectorOpenRef.current && isInspectorOpen && !hasPrefillPayload) {
       setIsMinimized(true);
       setMentionOpen(false);
+      setHashtagOpen(false);
       setShowSettingsMenu(false);
     }
     wasInspectorOpenRef.current = isInspectorOpen;
@@ -129,7 +134,11 @@ export function useQuickGenViewportAndDismiss({
       const insideQuickGen = Boolean(target?.closest('[data-quickgen-root="true"]'));
       if (!insideQuickGen && !(isMobile && !isMinimized)) return;
 
-      if (mentionOpen) {
+      if (hashtagOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHashtagOpen(false);
+      } else if (mentionOpen) {
         e.preventDefault();
         e.stopPropagation();
         setMentionOpen(false);
@@ -145,13 +154,14 @@ export function useQuickGenViewportAndDismiss({
     };
     window.addEventListener('keydown', handleEsc, true);
     return () => window.removeEventListener('keydown', handleEsc, true);
-  }, [isInspectorOpen, isMobile, mentionOpen, isMinimized, showSettingsMenu]);
+  }, [isInspectorOpen, isMobile, hashtagOpen, mentionOpen, isMinimized, showSettingsMenu]);
 
   // Close popovers when clicking outside the Quick Gen container
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setMentionOpen(false);
+        setHashtagOpen(false);
         setShowSettingsMenu(false);
       }
     };

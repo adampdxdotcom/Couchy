@@ -165,6 +165,7 @@ export function registerGenerationLlmRoutes(router: Router): void {
         inspirationSourceImageId?: number | null;
         chatMessages?: Array<{ role: string; content: string }>;
         chatSnapshot?: QuickGenChatMessage[];
+        tags?: string[];
       };
       if (!body.workflowId) {
         return res.status(400).json({ error: 'Please select a ComfyUI workflow.' });
@@ -198,6 +199,7 @@ export function registerGenerationLlmRoutes(router: Router): void {
           inspirationSourceImageId: body.inspirationSourceImageId ?? null,
           chatMessages: Array.isArray(body.chatMessages) ? body.chatMessages : undefined,
           chatSnapshot: body.chatSnapshot,
+          tags: Array.isArray(body.tags) ? body.tags : undefined,
         });
 
       if (progressiveTask) {

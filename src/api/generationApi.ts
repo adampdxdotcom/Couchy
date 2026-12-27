@@ -202,6 +202,7 @@ export const generationApi = {
     inspirationSourceImageId?: number | null;
     chatMessages?: Array<{ role: string; content: string }>;
     chatSnapshot?: QuickGenChatMessage[];
+    tags?: string[];
   }) =>
     requestJson<{
       batch: GenerationBatchRecord;
@@ -288,6 +289,7 @@ export const generationApi = {
     inspirationSourceUrl?: string | null;
     inspirationSourceImageId?: number | null;
     chatSnapshot?: QuickGenChatMessage[];
+    tags?: string[];
   }) =>
     requestJson<{ batch: GenerationBatchRecord; batches: GenerationBatchRecord[] }>(
       '/api/generation/submit-batch',

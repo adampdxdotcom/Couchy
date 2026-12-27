@@ -21,6 +21,7 @@ import {
   type GenerationLoraSelection,
   type QuickGenChatMessage,
 } from '../../shared/types.ts';
+import { normalizeBatchTags } from '../../shared/quickGenTagUtils.ts';
 
 export {
   listGenerationBatches,
@@ -50,6 +51,7 @@ export interface DispatchGenerationBatchInput {
   inspirationSourceUrl?: string | null;
   inspirationSourceImageId?: number | null;
   chatSnapshot?: QuickGenChatMessage[];
+  tags?: string[];
 }
 
 export interface PendingBatchSlot {
@@ -178,12 +180,14 @@ export async function dispatchGenerationBatch(
   const primaryCharacterId = resolvedCharacterIds[0] ?? null;
   const serializedCharacterIds =
     resolvedCharacterIds.length > 0 ? JSON.stringify(resolvedCharacterIds) : null;
+  const normalizedTags = normalizeBatchTags(input.tags);
+  const serializedTags = JSON.stringify(normalizedTags);
 
   const batchInfo = db
     .prepare(
       `INSERT INTO generation_batches
-        (character_id, character_ids_json, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (character_id, character_ids_json, workflow_id, theme_title, mode, total_count, aspect_ratio, megapixels, width, height, checkpoint_name, lora_count, lora_names_json, series_id, branch_from_image_id, inspiration_image_id, chat_snapshot_json, tags_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       primaryCharacterId,
@@ -202,7 +206,8 @@ export async function dispatchGenerationBatch(
       effectiveSeriesId,
       input.branchFromImageId ? Number(input.branchFromImageId) : null,
       inspirationImageId,
-      serializedChatSnapshot
+      serializedChatSnapshot,
+      serializedTags
     );
   const batchId = Number(batchInfo.lastInsertRowid);
 

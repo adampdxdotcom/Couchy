@@ -31,6 +31,7 @@ interface UseQuickGenAgentAndBatchParams {
   attachedCharacters: CharacterProfile[];
   attachedPreset: LoraPreset | null;
   attachedCheckpoint: string | null;
+  attachedTags: string[];
   setAttachedLoras: React.Dispatch<React.SetStateAction<GenerationLoraSelection[]>>;
   removedLoraKeys: Set<string>;
   loras: LoraExplorerItem[];
@@ -71,6 +72,7 @@ export function useQuickGenAgentAndBatch({
   attachedCharacters,
   attachedPreset,
   attachedCheckpoint,
+  attachedTags,
   setAttachedLoras,
   removedLoraKeys,
   loras,
@@ -325,6 +327,7 @@ export function useQuickGenAgentAndBatch({
             .filter((m) => !m.excludeFromAgent)
             .map((m) => ({ role: m.role, content: m.content })),
           chatSnapshot: snapshotForBatch,
+          tags: attachedTags.length > 0 ? attachedTags : undefined,
         });
       } else {
         const promptsToRun =
@@ -357,6 +360,7 @@ export function useQuickGenAgentAndBatch({
               ? (inspirationImage?.sourceImageId ?? null)
               : null,
           chatSnapshot: snapshotForBatch,
+          tags: attachedTags.length > 0 ? attachedTags : undefined,
         });
       }
 
@@ -384,8 +388,14 @@ export function useQuickGenAgentAndBatch({
           attachedCharacters.length > 0
             ? ` · ${attachedCharacters.map((c) => c.name).join(' · ')}`
             : '';
+        const tagsNotice =
+          attachedTags.length > 0
+            ? ` · ${attachedTags.slice(0, 3).map((t) => `#${t}`).join(' ')}${
+                attachedTags.length > 3 ? ` +${attachedTags.length - 3}` : ''
+              }`
+            : '';
         onPushToast(
-          `Queued Batch #${res.batch.id} (${submittedCount}/${res.batch.totalCount} sent${charsNotice}${loraCountNotice}${progressiveNotice})`,
+          `Queued Batch #${res.batch.id} (${submittedCount}/${res.batch.totalCount} sent${charsNotice}${loraCountNotice}${tagsNotice}${progressiveNotice})`,
           'success'
         );
       }

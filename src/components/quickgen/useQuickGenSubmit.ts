@@ -78,6 +78,7 @@ export function useQuickGenSubmit({
   const [attachedPreset, setAttachedPreset] = useState<LoraPreset | null>(null);
   const [attachedCheckpoint, setAttachedCheckpoint] = useState<string | null>(null);
   const [attachedLoras, setAttachedLoras] = useState<GenerationLoraSelection[]>([]);
+  const [attachedTags, setAttachedTags] = useState<string[]>([]);
   const [removedLoraKeys, setRemovedLoraKeys] = useState<Set<string>>(new Set());
   const [isHighlighted, setIsHighlighted] = useState(false);
   const [isMinimized, setIsMinimized] = useState<boolean>(() =>
@@ -146,6 +147,7 @@ export function useQuickGenSubmit({
     !attachedPreset &&
     !attachedCheckpoint &&
     attachedLoras.length === 0 &&
+    attachedTags.length === 0 &&
     !stackSourceLabel &&
     !inspirationImage &&
     chatMessages.length === 0;
@@ -168,6 +170,7 @@ export function useQuickGenSubmit({
     setAttachedPreset(null);
     setAttachedCheckpoint(null);
     setAttachedLoras([]);
+    setAttachedTags([]);
     setRemovedLoraKeys(new Set());
     setAspectRatio(workflowDefaultAr);
     setMegapixels(workflowDefaultMp);
@@ -275,6 +278,7 @@ export function useQuickGenSubmit({
     attachedCharacters,
     attachedPreset,
     attachedCheckpoint,
+    attachedTags,
     setAttachedLoras,
     removedLoraKeys,
     loras,
@@ -311,7 +315,13 @@ export function useQuickGenSubmit({
     setBranchFromImageId,
   });
 
-  /** Completely clears the Quick Gen box (prompt, character, LoRAs, conversation, and settings). */
+  /** Removes an attached output `#tag` pill by case-insensitive name. */
+  const handleRemoveTag = (tagName: string) => {
+    const target = tagName.toLowerCase();
+    setAttachedTags((prev) => prev.filter((t) => t.toLowerCase() !== target));
+  };
+
+  /** Completely clears the Quick Gen box (prompt, character, LoRAs, tags, conversation, and settings). */
   const handleClearBox = (onAfterReset?: () => void) => {
     agentAndBatch.setExpandingMessageId(null);
     onClearPrefill?.();
@@ -350,6 +360,8 @@ export function useQuickGenSubmit({
     setAttachedCheckpoint,
     attachedLoras,
     setAttachedLoras,
+    attachedTags,
+    setAttachedTags,
     removedLoraKeys,
     setRemovedLoraKeys,
     isHighlighted,
@@ -381,6 +393,7 @@ export function useQuickGenSubmit({
     handleRemoveStackTarget: attachments.handleRemoveStackTarget,
     handleRemoveInspiration: attachments.handleRemoveInspiration,
     handleRemoveLora: attachments.handleRemoveLora,
+    handleRemoveTag,
     handleUpdateLoraStrength: attachments.handleUpdateLoraStrength,
     handleUpdateCharacterStrength: attachments.handleUpdateCharacterStrength,
     handleClearBox,

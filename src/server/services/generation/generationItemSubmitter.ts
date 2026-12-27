@@ -23,6 +23,7 @@ import {
 } from '../workflowCompilerService.ts';
 import type { GenerationLoraSelection } from '../../../shared/types.ts';
 import { getErrorMessage } from '../../../shared/errorUtils.ts';
+import { applyGenerationBatchTagsForItem } from './generationBatchTagsService.ts';
 
 /**
  * Tracks a submitted generation item via the unified ComfyUI poller, chaining
@@ -39,7 +40,15 @@ function trackGenerationItem(
     promptId,
     characterId: characterIds[0] ?? null,
     characterIds,
-    onSuccess: async ({ firstImageId, firstOutputSpec }) => {
+    onSuccess: async ({ outputImageIds, firstImageId, firstOutputSpec }) => {
+      if (outputImageIds.length > 0) {
+        try {
+          applyGenerationBatchTagsForItem(itemId, outputImageIds);
+        } catch (tagErr) {
+          logger.warn('ComfyUI', `Failed to apply batch tags for generation item #${itemId}`, tagErr);
+        }
+      }
+
       if (fallbackUpscaleMp && fallbackUpscaleMp > 3.0 && firstOutputSpec) {
         try {
           const upscalePayload = compileUpscaleWorkflow({
@@ -90,6 +99,15 @@ function trackGenerationItem(
       ).run(resolvedOutputImageId, itemId);
 
       if (resolvedOutputImageId) {
+        try {
+          applyGenerationBatchTagsForItem(itemId, [resolvedOutputImageId]);
+        } catch (tagErr) {
+          logger.warn(
+            'ComfyUI',
+            `Failed to apply batch tags to image #${resolvedOutputImageId}`,
+            tagErr
+          );
+        }
         try {
           attachGenerationItemOutputToSeries(itemId, resolvedOutputImageId);
         } catch (seriesErr) {

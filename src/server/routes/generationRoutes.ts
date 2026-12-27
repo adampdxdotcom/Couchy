@@ -213,6 +213,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
       inspirationSourceUrl?: string | null;
       inspirationSourceImageId?: number | null;
       chatSnapshot?: QuickGenChatMessage[];
+      tags?: string[];
     };
     if (!body.workflowId) {
       return res.status(400).json({ error: 'Please select a ComfyUI workflow.' });
@@ -245,6 +246,7 @@ generationRouter.post('/submit-batch', async (req, res) => {
       inspirationSourceUrl: body.inspirationSourceUrl,
       inspirationSourceImageId: body.inspirationSourceImageId,
       chatSnapshot: body.chatSnapshot,
+      tags: Array.isArray(body.tags) ? body.tags : undefined,
     });
 
     res.json(result);

@@ -95,8 +95,8 @@ export function copyImageMetadataToDerivedImage(
   if (!sourceImageId || !derivedImageId || sourceImageId === derivedImageId) return;
   try {
     const baseImg = db
-      .prepare('SELECT dependency_status FROM images WHERE id = ?')
-      .get(sourceImageId) as { dependency_status: string } | undefined;
+      .prepare('SELECT dependency_status, content_hash FROM images WHERE id = ?')
+      .get(sourceImageId) as { dependency_status: string; content_hash?: string | null } | undefined;
     const derivedImg = db
       .prepare('SELECT content_hash FROM images WHERE id = ?')
       .get(derivedImageId) as { content_hash: string } | undefined;
@@ -212,6 +212,19 @@ export function copyImageMetadataToDerivedImage(
             matchReason: ch.match_reason || 'Inherited from upscaled source image',
             explicitAppearanceLabel: ch.appearance_label || 'Default',
           });
+        }
+
+        // Preserve user tags when creating upscaled/derived outputs
+        if (baseImg?.content_hash) {
+          const baseTags = db
+            .prepare('SELECT tag_id FROM image_tags WHERE image_content_hash = ?')
+            .all(baseImg.content_hash) as { tag_id: number }[];
+          const insTag = db.prepare(
+            'INSERT OR IGNORE INTO image_tags (image_content_hash, image_id, tag_id) VALUES (?, ?, ?)'
+          );
+          for (const t of baseTags) {
+            insTag.run(derivedImg.content_hash, derivedImageId, t.tag_id);
+          }
         }
       }
     });

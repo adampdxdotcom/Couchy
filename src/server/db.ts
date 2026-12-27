@@ -26,6 +26,7 @@ import { migrationsV48 } from './db/migrationsV48.ts';
 import { migrationsV49 } from './db/migrationsV49.ts';
 import { migrationsV50 } from './db/migrationsV50.ts';
 import { migrationsV51 } from './db/migrationsV51.ts';
+import { migrationsV52 } from './db/migrationsV52.ts';
 import { seedPromptsAndLlmSettings } from './db/seedPromptsAndLlm.ts';
 import { seedWorkflowsAndInstances } from './db/seedWorkflowsAndInstances.ts';
 
@@ -104,6 +105,7 @@ const ALL_MIGRATIONS: SchemaMigration[] = [
   ...migrationsV49,
   ...migrationsV50,
   ...migrationsV51,
+  ...migrationsV52,
 ];
 
 /** Highest schema migration version supported by this build of Couchy. */

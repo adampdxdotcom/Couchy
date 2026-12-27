@@ -1,5 +1,6 @@
 import { db } from '../../db.ts';
 import { parseBatchCharacterIds } from '../characterBatchUtils.ts';
+import { parseBatchTagsJson } from './generationBatchTagsService.ts';
 import type { GenerationBatchRecord } from '../../../shared/types.ts';
 
 /**
@@ -68,6 +69,8 @@ export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
       .map((id) => charNameById.get(id))
       .filter((name): name is string => Boolean(name));
 
+    const resolvedTags = parseBatchTagsJson(b.tags_json);
+
     return {
       id: b.id,
       characterId: resolvedCharIds[0] ?? b.character_id ?? null,
@@ -82,6 +85,7 @@ export function listGenerationBatches(limit = 20): GenerationBatchRecord[] {
       megapixels: Number(b.megapixels ?? 1.0),
       width: b.width,
       height: b.height,
+      ...(resolvedTags.length > 0 ? { tags: resolvedTags } : {}),
       createdAt: b.created_at,
       items,
     };

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bookmark, Cpu, Image as ImageIcon, Layers, X } from 'lucide-react';
+import { Bookmark, Cpu, Hash, Image as ImageIcon, Layers, X } from 'lucide-react';
 import {
   DEFAULT_PILL_TYPE_SETTINGS,
   PILL_COLOR_STYLES,
@@ -24,6 +24,7 @@ import {
   resolveBaseModelDisplayLabel,
   type QuickGenInspirationImage,
 } from './quickGenUtils.ts';
+import type { QuickGenLibraryTag } from '../../shared/quickGenTagUtils.ts';
 
 interface QuickGenAttachmentsBarProps {
   attachedCharacters: CharacterProfile[];
@@ -31,6 +32,8 @@ interface QuickGenAttachmentsBarProps {
   attachedPreset?: LoraPreset | null;
   attachedCheckpoint?: string | null;
   attachedLoras: GenerationLoraSelection[];
+  attachedTags?: string[];
+  availableTags?: QuickGenLibraryTag[];
   removedLoraKeys?: Set<string>;
   loras?: LoraExplorerItem[];
   models?: ModelInventoryItem[];
@@ -44,6 +47,7 @@ interface QuickGenAttachmentsBarProps {
   onRemoveStackTarget?: () => void;
   onRemoveInspiration?: () => void;
   onRemoveLora: (loraName: string) => void;
+  onRemoveTag?: (tagName: string) => void;
   onUpdateLoraStrength?: (loraName: string, nextStrength: number) => void;
   onUpdateCharacterStrength?: (characterId: number, nextStrength: number) => void;
 }
@@ -72,6 +76,8 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
   attachedPreset = null,
   attachedCheckpoint,
   attachedLoras,
+  attachedTags = [],
+  availableTags = [],
   removedLoraKeys,
   loras = [],
   models = [],
@@ -85,6 +91,7 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
   onRemoveStackTarget,
   onRemoveInspiration,
   onRemoveLora,
+  onRemoveTag,
   onUpdateLoraStrength,
   onUpdateCharacterStrength,
 }) => {
@@ -175,11 +182,14 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
     !attachedPreset &&
     !attachedCheckpoint &&
     visibleLoras.length === 0 &&
+    attachedTags.length === 0 &&
     !stackSourceLabel &&
     !inspirationImage
   ) {
     return null;
   }
+
+  const existingTagKeys = new Set(availableTags.map((t) => t.name.toLowerCase()));
 
   const startEditing = (
     editKey: string,
@@ -523,6 +533,40 @@ export const QuickGenAttachmentsBar: React.FC<QuickGenAttachmentsBarProps> = ({
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        );
+      })}
+
+      {/* Output Tag Pills (auto-applied to generated images on arrival) */}
+      {attachedTags.map((tagName) => {
+        const isNewTag = !existingTagKeys.has(tagName.toLowerCase());
+        return (
+          <div
+            key={tagName.toLowerCase()}
+            className="inline-flex items-center gap-1 pl-2 pr-2 py-1 rounded-full border border-teal-500/45 bg-teal-950/55 text-teal-200 text-xs shadow-sm max-w-full"
+            title={
+              isNewTag
+                ? `Will create new tag #${tagName} and apply it to generated images`
+                : `Will auto-tag generated images with #${tagName}`
+            }
+          >
+            <Hash className="w-3 h-3 shrink-0 text-teal-400" />
+            <span className="font-mono font-medium truncate max-w-[160px]">{tagName}</span>
+            {isNewTag && (
+              <span className="text-[10px] uppercase tracking-wider text-teal-300/80 ml-0.5">
+                new
+              </span>
+            )}
+            {onRemoveTag && (
+              <button
+                type="button"
+                onClick={() => onRemoveTag(tagName)}
+                className="text-teal-300/80 hover:text-white cursor-pointer ml-0.5 shrink-0"
+                title={`Remove #${tagName}`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         );
       })}

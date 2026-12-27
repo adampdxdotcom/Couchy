@@ -13,12 +13,15 @@ import { isCivitaiShareUrl, type QuickGenPrefill } from './quickgen/quickGenUtil
 import { QuickGenAttachmentsBar } from './quickgen/QuickGenAttachmentsBar.tsx';
 import { QuickGenControlBar } from './quickgen/QuickGenControlBar.tsx';
 import { QuickGenConversationView } from './quickgen/QuickGenConversationView.tsx';
+import { QuickGenHashtagPopover } from './quickgen/QuickGenHashtagPopover.tsx';
 import { QuickGenMentionPopover } from './quickgen/QuickGenMentionPopover.tsx';
 import { QuickGenMinimizedDock } from './quickgen/QuickGenMinimizedDock.tsx';
 import { QuickGenSettingsPopover } from './quickgen/QuickGenSettingsPopover.tsx';
+import { useQuickGenHashtags } from './quickgen/useQuickGenHashtags.ts';
 import { useQuickGenMentions } from './quickgen/useQuickGenMentions.ts';
 import { useQuickGenSubmit } from './quickgen/useQuickGenSubmit.ts';
 import { useQuickGenViewportAndDismiss } from './quickgen/useQuickGenViewportAndDismiss.ts';
+import type { QuickGenLibraryTag } from '../shared/quickGenTagUtils.ts';
 
 export type { QuickGenPrefill };
 
@@ -27,6 +30,7 @@ interface FloatingQuickGenBarProps {
   loras?: LoraExplorerItem[];
   models?: ModelInventoryItem[];
   presets?: LoraPreset[];
+  tags?: QuickGenLibraryTag[];
   workflows: WorkflowLibraryItem[];
   prefillPayload?: QuickGenPrefill | null;
   onClearPrefill?: () => void;
@@ -48,6 +52,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
   loras = [],
   models = [],
   presets = [],
+  tags = [],
   workflows,
   prefillPayload,
   onClearPrefill,
@@ -98,12 +103,30 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     inputRef,
   });
 
+  const hashtags = useQuickGenHashtags({
+    availableTags: tags,
+    prompt: submitState.prompt,
+    setPrompt: submitState.setPrompt,
+    attachedTags: submitState.attachedTags,
+    setAttachedTags: submitState.setAttachedTags,
+    setShowSettingsMenu: submitState.setShowSettingsMenu,
+    closeMentions: () => mentions.setMentionOpen(false),
+    onPushToast,
+    inputRef,
+  });
+
+  const resetPickers = () => {
+    mentions.resetMentions();
+    hashtags.resetHashtags();
+  };
+
   const hasDraft =
     submitState.prompt.trim().length > 0 ||
     submitState.attachedCharacters.length > 0 ||
     Boolean(submitState.attachedPreset) ||
     Boolean(submitState.attachedCheckpoint) ||
     submitState.attachedLoras.length > 0 ||
+    submitState.attachedTags.length > 0 ||
     submitState.chatMessages.length > 0;
 
   const { isMobile } = useQuickGenViewportAndDismiss({
@@ -115,6 +138,8 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     hasDraft,
     mentionOpen: mentions.mentionOpen,
     setMentionOpen: mentions.setMentionOpen,
+    hashtagOpen: hashtags.hashtagOpen,
+    setHashtagOpen: hashtags.setHashtagOpen,
     showSettingsMenu: submitState.showSettingsMenu,
     setShowSettingsMenu: submitState.setShowSettingsMenu,
   });
@@ -126,14 +151,23 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
   const handleCloseDock = () => {
     submitState.setIsMinimized(true);
     mentions.setMentionOpen(false);
+    hashtags.resetHashtags();
     submitState.setShowSettingsMenu(false);
   };
 
+  const handlePromptChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    const cursor = e.target.selectionStart ?? val.length;
+    mentions.handlePromptChange(e);
+    hashtags.syncHashtagFromInput(val, cursor);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (hashtags.handleHashtagKeyDown(e)) return;
     if (mentions.handleMentionKeyDown(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submitState.handleSubmit(mentions.resetMentions);
+      submitState.handleSubmit(resetPickers);
     }
   };
 
@@ -149,6 +183,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
         onExpand={() => {
           submitState.setIsMinimized(false);
           mentions.setMentionOpen(false);
+          hashtags.resetHashtags();
           submitState.setShowSettingsMenu(false);
         }}
         onRandomRoll={submitState.handleRandomRoll}
@@ -156,7 +191,8 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     );
   }
 
-  const cardShouldFillMobile = !mentions.mentionOpen && !submitState.showSettingsMenu;
+  const cardShouldFillMobile =
+    !mentions.mentionOpen && !hashtags.hashtagOpen && !submitState.showSettingsMenu;
   const hasClearableContent =
     submitState.prompt.length > 0 ||
     submitState.attachedCharacters.length > 0 ||
@@ -165,6 +201,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
     Boolean(submitState.stackSourceLabel) ||
     submitState.hasInspirationImage ||
     submitState.attachedLoras.length > 0 ||
+    submitState.attachedTags.length > 0 ||
     submitState.chatMessages.length > 0;
 
   return (
@@ -218,8 +255,19 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
         </button>
       </div>
 
-      {!mentions.mentionOpen && submitState.showSettingsMenu && (
+      {!mentions.mentionOpen && !hashtags.hashtagOpen && submitState.showSettingsMenu && (
         <div className="flex-1 md:hidden" onClick={() => submitState.setShowSettingsMenu(false)} />
+      )}
+
+      {hashtags.hashtagOpen && !mentions.mentionOpen && (
+        <QuickGenHashtagPopover
+          entries={hashtags.hashtagEntries}
+          activeIndex={hashtags.activeIndex}
+          query={hashtags.hashtagQuery}
+          onHoverIndex={hashtags.setActiveIndex}
+          onSelect={hashtags.handleSelectHashtag}
+          onClose={hashtags.resetHashtags}
+        />
       )}
 
       {mentions.mentionOpen && (
@@ -343,6 +391,8 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
               attachedPreset={submitState.attachedPreset}
               attachedCheckpoint={submitState.attachedCheckpoint}
               attachedLoras={submitState.attachedLoras}
+              attachedTags={submitState.attachedTags}
+              availableTags={tags}
               removedLoraKeys={submitState.removedLoraKeys}
               loras={loras}
               models={models}
@@ -356,12 +406,13 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
               onRemoveStackTarget={submitState.handleRemoveStackTarget}
               onRemoveInspiration={submitState.handleRemoveInspiration}
               onRemoveLora={submitState.handleRemoveLora}
+              onRemoveTag={submitState.handleRemoveTag}
               onUpdateLoraStrength={submitState.handleUpdateLoraStrength}
               onUpdateCharacterStrength={submitState.handleUpdateCharacterStrength}
             />
           </div>
 
-          {submitState.agentEnabled && !mentions.mentionOpen && (
+          {submitState.agentEnabled && !mentions.mentionOpen && !hashtags.hashtagOpen && (
             <QuickGenConversationView
               messages={submitState.chatMessages}
               isChatting={submitState.isChatting}
@@ -373,7 +424,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
                 submitState.handleSubmitProposedPrompt(
                   messageId,
                   proposedPrompt,
-                  mentions.resetMentions
+                  resetPickers
                 )
               }
               onPreviewExpand={submitState.handlePreviewExpandConcept}
@@ -384,7 +435,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
                   messageId,
                   prompts,
                   conceptTheme,
-                  mentions.resetMentions
+                  resetPickers
                 )
               }
               onClearChat={() => {
@@ -406,7 +457,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
               ref={inputRef}
               rows={submitState.agentEnabled ? 2 : isPromptExpanded ? 4 : 1}
               value={submitState.prompt}
-              onChange={mentions.handlePromptChange}
+              onChange={handlePromptChange}
               onFocus={() => submitState.setIsPromptFocused(true)}
               onBlur={() => submitState.setIsPromptFocused(false)}
               onKeyDown={handleKeyDown}
@@ -432,10 +483,10 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
               }}
               placeholder={
                 submitState.agentEnabled
-                  ? 'Brainstorm your image or set idea with the Agent (Enter to send, @ for character/LoRA/model)...'
+                  ? 'Brainstorm your image or set idea with the Agent (Enter to send, @ for model, # for tag)...'
                   : lmStudioOnline
-                  ? 'What do you want to create? (Type @ for character/LoRA/model, or drop/paste an image)'
-                  : 'What do you want to create? (Type @ to mention a character, LoRA, or model)'
+                  ? 'What do you want to create? (Type @ for character/LoRA/model, # for tag, or drop/paste an image)'
+                  : 'What do you want to create? (Type @ for character/LoRA/model, or # for tag)'
               }
               className={`w-full bg-transparent text-zinc-100 placeholder-zinc-500 text-base md:text-sm resize-none focus:outline-none leading-relaxed md:transition-[height,min-height] md:duration-200 overflow-y-auto overscroll-contain ${
                 submitState.agentEnabled
@@ -450,7 +501,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
             {hasClearableContent && (
               <button
                 type="button"
-                onClick={() => submitState.handleClearBox(mentions.resetMentions)}
+                onClick={() => submitState.handleClearBox(resetPickers)}
                 className="p-1 text-zinc-500 hover:text-zinc-300 cursor-pointer shrink-0 mt-0.5"
                 title="Clear prompt & attachments"
               >
@@ -477,6 +528,7 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
           canSubmit={Boolean(submitState.prompt.trim())}
           onToggleMentions={() => {
             mentions.setMentionOpen((prev) => !prev);
+            hashtags.resetHashtags();
             submitState.setShowSettingsMenu(false);
             mentions.setMentionTriggerRange(null);
           }}
@@ -504,8 +556,9 @@ export const FloatingQuickGenBar: React.FC<FloatingQuickGenBarProps> = ({
           onToggleSettings={() => {
             submitState.setShowSettingsMenu((prev) => !prev);
             mentions.setMentionOpen(false);
+            hashtags.resetHashtags();
           }}
-          onSubmit={() => submitState.handleSubmit(mentions.resetMentions)}
+          onSubmit={() => submitState.handleSubmit(resetPickers)}
         />
       </div>
     </div>

@@ -69,6 +69,7 @@ export interface ExecuteProgressiveAgentBatchParams {
   inspirationSourceImageId?: number | null;
   chatMessages?: Array<{ role: string; content: string }>;
   chatSnapshot?: QuickGenChatMessage[];
+  tags?: string[];
 }
 
 /**
@@ -336,6 +337,7 @@ export async function executeProgressiveAgentBatch(
     inspirationSourceUrl: params.inspirationSourceUrl ?? null,
     inspirationSourceImageId: params.inspirationSourceImageId ?? null,
     chatSnapshot: params.chatSnapshot,
+    tags: params.tags,
   });
 
   const progressiveTask =

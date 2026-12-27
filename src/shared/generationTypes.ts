@@ -70,6 +70,7 @@ export interface GenerationBatchRecord {
   height: number;
   checkpointName?: string | null;
   loraCount?: number;
+  tags?: string[];
   createdAt: string;
   items: GenerationItemRecord[];
 }

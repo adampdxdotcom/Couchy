@@ -436,6 +436,7 @@ function AuthenticatedApp({ authUser, envAdminManaged, onLogout }: Authenticated
           loras={workspace.visibleLoras}
           models={workspace.models}
           presets={workspace.presets}
+          tags={workspace.tags}
           workflows={workspace.workflows}
           prefillPayload={quickGenPrefill}
           onClearPrefill={handleClearQuickGenPrefill}
