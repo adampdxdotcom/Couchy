@@ -9,7 +9,7 @@ The Civitai integration allows you to track model performance over time. Current
 You can toggle live Civitai engagement tracking globally at any time under **System &rarr; Civitai Activity Notifications** *(**On** by default)*:
 
 - **When Turned On**:
-  - Runs Couchy's **15-minute background sync** (plus on-demand refreshes when opening the Image Inspector or clicking **Refresh Stats** on a LoRA).
+  - Runs Couchy's **1-minute live pulse** (shared posts, uploaded models, creator followers/totals, and incremental Buzz ledger) alongside the **15-minute Analytics Rollup** (ClickHouse telemetry & linked-model comments) and **once-daily 5:45 PM PT** leaderboard/badge sync, plus on-demand refreshes from the Image Inspector, LoRA detail page, Profile Sidebar, or Campaigns.
   - Shows the amber **Civitai Activity** indicator in the top Status Pill whenever shared posts receive new reactions or comments.
   - Displays the **Civitai Feedback** section inside the desktop Image Inspector (`Published` / `Draft` state, separated Heart vs. Emoji reactions, and collapsible image/post comments).
   - Displays creator attribution (`Uploaded by you` / `@creator`), download/Buzz stats, and collapsible model comments inside each Civitai-linked LoRA's **CivitAI Description** card.
@@ -43,9 +43,9 @@ You can toggle live Civitai engagement tracking globally at any time under **Sys
   1. **Paste URL / Version ID**: Enter any `civitai.com` or `civitai.red` model URL, download link, or numeric Version ID.
   2. **My Civitai Uploads**: Browse your authenticated Civitai uploads list and bind the matching version in one click.
 
-## Civitai Workspace Tab (Profile Rail, Publishing, Analytics & Advisor)
+## Civitai Workspace Tab (Profile Rail, Publishing, Analytics & Campaigns)
 
-When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a nine-tab workspace on the right grouped into publishing (**Model Upload**, **Articles**, **Showcase**, **Buzz**, **Schedule**) and analytics (**Growth**, **Model Stats**, **Insights**, **Advisor**), remembering your last-used tab while defaulting to **Model Upload**:
+When `CIVITAI_API_KEY` is configured in `.env`, a dedicated **Civitai** workspace tab appears in the top navigation bar with a narrow sticky **Creator Profile** rail on the left and a ten-tab workspace on the right grouped into publishing (**Model Upload**, **Articles**, **Showcase**, **Buzz**, **Schedule**) and analytics (**Growth**, **Model Stats**, **Insights**, **Campaigns**, **Advisor**), remembering your last-used tab while defaulting to **Model Upload**:
 
 ### Left Rail: Creator Profile
 Displays your connected Civitai account summary—compact cover banner, avatar, bio, social links, Creator Score tier badge, and **Refresh / Profile / Account** actions—ordered with:
@@ -104,8 +104,25 @@ A deterministic local analytics engine computed purely from your SQLite snapshot
   - **48h Photo-to-Model Download Lift**: Measures whether posting linked photos lifted a model's 48h download velocity over its prior baseline, automatically excluding models inside their first 7 days of launch so natural "Newest" feed decay does not skew lift averages.
 - **Raw Analytics Digest JSON**: Collapsible inspector at the bottom showing the exact compact JSON digest (with estimated token count and one-click **Copy JSON**) for external inspection or custom workflows.
 
-### Tab 9: Advisor (Performance Overview & Live Data Chat)
-A dedicated side-by-side Local LLM performance workspace (using your configured endpoint in **System &rarr; Local LLM**) that separates saved snapshot reports from open-ended live-data Q&A:
+### Tab 9: Campaigns (Timed Growth Runs, Quest Board & Coach)
+Turn Civitai growth goals into timed, telemetry-verified runs backed by local SQLite snapshots (`civitai_campaigns`, `civitai_campaign_quests`, and `civitai_campaign_checkins`):
+
+- **Concurrent Slots (`1 Primary` + `1 Side Quest`)**: Run one main goal in the **Primary Campaign** slot alongside an optional **Side Quest** (for example, pairing a 14-day **Model / LoRA Push** with a **Consistency & Engagement** cadence run).
+- **Five Campaign Archetypes & Auto-Calibrated Targets**:
+  - **Leaderboard Climb** (`leaderboard_rank`), **Model / LoRA Push** (`model_downloads` or `model_thumbs_up`), **Follower Sprint** (`followers_delta`), **Buzz Run** (`buzz_earned`), and **Consistency & Engagement** (`posts_published` or `post_reactions`).
+  - The setup modal reads your live 30-day SQLite baselines to propose realistic targets automatically, and optionally uses your Local LLM (**Draft Plan with Coach**) to suggest a title, timeline, and starter quests (falling back cleanly to deterministic defaults when no LLM is online).
+- **Live Telemetry HUD & Pace Tracking**:
+  - Tracks starting baseline, live current value, delta gained, days remaining, and pace status (**Overdrive**, **Ahead of Pace**, **On Pace**, or **Behind Pace**).
+  - Followers, model downloads/thumbs up, post reactions, and Buzz ledger earnings update automatically on Couchy's **1-minute live pulse** (with ClickHouse analytics rolling up every **15 minutes** and leaderboard ranks refreshing daily at **5:45 PM PT**). Clicking **Refresh Telemetry** pulls fresh live Civitai data before recomputing progress and updates the Profile Sidebar in sync.
+- **Auto-Verified Quest Board**:
+  - Tracks actionable milestones automatically against SQLite telemetry—publishing posts, scheduling showcase posts, publishing articles, posting in peak windows, beating your 30-day median reactions, maintaining posting streaks, and hitting model milestones—plus optional manual checklist quests.
+  - Each quest links directly to the relevant Civitai workspace tab (or opens the **Promote Model** batch drip scheduler for model-focused pushes).
+- **Local LLM Campaign Coach & Hall of Fame**:
+  - Click **Run Check-In** to get a grounded progress briefing in either **Tactical Strategist** or **Arcade Commander** voice. Couchy automatically pre-syncs live followers, models, and Buzz before running the check-in, and lets you accept coach-proposed quests onto your Quest Board in one click.
+  - When a run finishes (or you close it early), **Complete & Archive** generates an optional after-action debrief and logs the outcome (**Overdrive Cleared**, **Cleared**, **Ended Early**, or **Missed Target**) in the **Hall of Fame** history.
+
+### Tab 10: Advisor (Performance Overview & Live Data Chat)
+A dedicated side-by-side Local LLM performance workspace (using your configured endpoint in **System &rarr; Local LLM**) that separates saved snapshot reports from open-ended live-data Q&A (and automatically receives your active Campaigns as strategic context):
 
 - **Left Panel — Performance Overview (Saved Snapshot Reports)**:
   - Runs only on demand when you click **Run Overview** (never in the background).
