@@ -191,13 +191,18 @@ async function startServer() {
     logger.info('Server', `Local Models Directory: ${appConfig.localModelsDir}`);
     logger.info('Server', `Rotating Log File: ${logger.logFilePath}`);
 
-    // Yield one event-loop turn so port probes succeed immediately, then warm up frontend & API
+    // Yield one event-loop turn so port probes succeed immediately, then warm Vite first so
+    // cold-start readiness probes on `/` are never starved by heavy API route transpilation.
     setImmediate(() => {
       const frontendBoot = ensureFrontendReady();
-      const apiBoot = ensureApiReady();
+      const apiBoot = frontendBoot.then(() => ensureApiReady());
 
-      Promise.all([frontendBoot, apiBoot]).catch((err) => {
-        logger.error('Server', 'Core initialization failed', err);
+      frontendBoot.catch((err) => {
+        logger.error('Server', 'Frontend initialization failed', err);
+        httpServer.close(() => process.exit(1));
+      });
+      apiBoot.catch((err) => {
+        logger.error('Server', 'API initialization failed', err);
         httpServer.close(() => process.exit(1));
       });
 
