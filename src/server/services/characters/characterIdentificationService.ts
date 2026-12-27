@@ -1,44 +1,57 @@
 import { db } from '../../db.ts';
 import { normalizeLoraBasenameKey } from '../characterBatchUtils.ts';
 import { ensureCharacterPortraitIfUnset } from './characterPortraitService.ts';
+import {
+  buildCharacterPromptTerms,
+  buildCharacterTriggerTerms,
+  evaluatePromptSuggestion,
+  hasMultiSubjectPromptCues,
+  matchUnlinkedCharacterLora,
+  type CharacterLoraRule,
+  type CharacterPromptTerm,
+  type CharacterSuggestionMatch,
+  type ImageLoraEntry,
+} from './characterIdentificationScoring.ts';
 
-interface CharacterLoraRule {
-  lname: string;
-  baseName: string;
-  hashLower: string | null;
-  appearanceLabel: string;
+interface CharacterEvaluationContext {
+  id: number;
+  name: string;
+  charLoras: CharacterLoraRule[];
+  promptTerms: CharacterPromptTerm[];
+  triggerTerms: CharacterPromptTerm[];
+  charWfIds: Set<number> | undefined;
 }
 
-interface ImageLoraEntry {
-  lname: string;
-  baseName: string;
-  hashLower: string | null;
+interface ExistingAssocEntry {
+  status: string;
+  source: string | null;
+  confidence: number | null;
+  matchReason: string | null;
 }
 
-interface CharacterTermRegex {
-  term: string;
-  regex: RegExp;
-}
-
-/** Builds word-boundary regex matchers for a character's primary name and aliases (>= 3 chars). */
-function buildCharacterTermRegexes(name: string, aliases: string[]): CharacterTermRegex[] {
-  const terms = [name, ...aliases].filter((t) => t.trim().length >= 3);
-  return terms.map((term) => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return {
-      term,
-      regex: new RegExp(`(^|[^a-zA-Z0-9_])${escaped}([^a-zA-Z0-9_]|$)`, 'i'),
-    };
-  });
-}
-
-/** Prepares the shared write statements used by both single-image and library-wide scans. */
+/** Prepares shared write statements for single-image and library-wide identification scans. */
 function prepareIdentificationStatements() {
   return {
     insertSuggestion: db.prepare(`
       INSERT OR IGNORE INTO image_characters
         (image_id, image_content_hash, character_id, status, source, confidence, match_reason, appearance_label)
       VALUES (?, ?, ?, 'suggested', ?, ?, ?, ?)
+    `),
+    updateSuggestion: db.prepare(`
+      UPDATE image_characters
+      SET image_id = ?,
+          source = ?,
+          confidence = ?,
+          match_reason = ?,
+          updated_at = datetime('now')
+      WHERE image_content_hash = ? AND character_id = ? AND status = 'suggested'
+    `),
+    deleteStaleAutoSuggestion: db.prepare(`
+      DELETE FROM image_characters
+      WHERE image_content_hash = ?
+        AND character_id = ?
+        AND status = 'suggested'
+        AND source IN ('prompt_alias', 'workflow_match', 'lora_match')
     `),
     insertConfirmedLora: db.prepare(`
       INSERT OR IGNORE INTO image_characters
@@ -60,113 +73,244 @@ function prepareIdentificationStatements() {
 }
 
 /**
- * Evaluates one (image, character) pair against the 3-tier deterministic identification rules:
- * 1) Linked character LoRA -> auto-confirm (1.0) & auto-lock portrait if unset
- * 2) Prompt name/alias match -> suggest (0.75)
- * 3) Linked character workflow -> suggest (0.65)
- * Never overwrites user-confirmed or explicitly rejected associations.
+ * Evaluates one image against all active characters in two passes:
+ * Pass 1: Linked character LoRAs -> auto-confirm (1.0) & record confirmed characters/claimed LoRAs.
+ * Pass 2: Context-aware suggestions (90% unlinked LoRA, 85% trigger word, 75% distinctive name,
+ *         dampened/suppressed common-word matches, and 65% workflow match), updating or pruning
+ *         stale automated suggestions without ever touching confirmed or rejected rows.
  */
-function matchImageAgainstCharacter(params: {
+function evaluateImageAgainstCharacters(params: {
   img: { id: number; content_hash: string; positive_prompt: string | null };
-  characterId: number;
-  existingStatus: string | undefined;
+  characters: CharacterEvaluationContext[];
+  existingByCharId: Map<number, ExistingAssocEntry>;
   imageLoras: ImageLoraEntry[];
   imageWorkflows: number[];
-  charLoras: CharacterLoraRule[];
-  termRegexes: CharacterTermRegex[];
-  charWfIds: Set<number> | undefined;
   stmts: ReturnType<typeof prepareIdentificationStatements>;
-}): { changed: boolean; promotedToConfirmed: boolean } {
-  const {
-    img,
-    characterId,
-    existingStatus,
-    imageLoras,
-    imageWorkflows,
-    charLoras,
-    termRegexes,
-    charWfIds,
-    stmts,
-  } = params;
+}): number {
+  const { img, characters, existingByCharId, imageLoras, imageWorkflows, stmts } = params;
+  let changedCount = 0;
 
-  if (existingStatus && existingStatus !== 'suggested') {
-    return { changed: false, promotedToConfirmed: false };
+  const confirmedCharIds = new Set<number>();
+  const claimedLoraBasenames = new Set<string>();
+
+  for (const [charId, assoc] of existingByCharId.entries()) {
+    if (assoc.status === 'confirmed') {
+      confirmedCharIds.add(charId);
+    }
   }
 
-  // 1. Check Linked Character LoRAs (Confidence 1.0 -> auto-confirm, upgrading legacy suggestions)
-  for (const cl of charLoras) {
-    const hit = imageLoras.find(
-      (il) =>
-        il.lname === cl.lname ||
-        (cl.baseName && il.baseName === cl.baseName) ||
-        (cl.hashLower && il.hashLower && cl.hashLower === il.hashLower)
-    );
-    if (hit) {
-      const reason = `Auto-confirmed from linked character LoRA: ${hit.lname}`;
-      const info = existingStatus
+  // Pass 1: Auto-confirm all linked character LoRA matches across every character first
+  for (const char of characters) {
+    const existing = existingByCharId.get(char.id);
+    if (existing && existing.status === 'rejected') continue;
+
+    let matchedLora: { hit: ImageLoraEntry; rule: CharacterLoraRule } | null = null;
+    for (const cl of char.charLoras) {
+      const hit = imageLoras.find(
+        (il) =>
+          il.lname === cl.lname ||
+          (cl.baseName && il.baseName === cl.baseName) ||
+          (cl.hashLower && il.hashLower && cl.hashLower === il.hashLower)
+      );
+      if (hit) {
+        matchedLora = { hit, rule: cl };
+        break;
+      }
+    }
+
+    if (!matchedLora) continue;
+
+    if (matchedLora.hit.baseName) {
+      claimedLoraBasenames.add(matchedLora.hit.baseName);
+    }
+    confirmedCharIds.add(char.id);
+
+    if (existing && existing.status === 'confirmed') continue;
+
+    const reason = `Auto-confirmed from linked character LoRA: ${matchedLora.hit.lname}`;
+    const info =
+      existing?.status === 'suggested'
         ? stmts.upgradeSuggestedToConfirmedLora.run(
             img.id,
             reason,
-            cl.appearanceLabel,
+            matchedLora.rule.appearanceLabel,
             img.content_hash,
-            characterId
+            char.id
           )
         : stmts.insertConfirmedLora.run(
             img.id,
             img.content_hash,
-            characterId,
+            char.id,
             reason,
-            cl.appearanceLabel
+            matchedLora.rule.appearanceLabel
           );
-      ensureCharacterPortraitIfUnset(characterId, img.id, img.content_hash);
-      return { changed: info.changes > 0, promotedToConfirmed: true };
+    ensureCharacterPortraitIfUnset(char.id, img.id, img.content_hash);
+    if (info.changes > 0) {
+      changedCount += 1;
+      existingByCharId.set(char.id, {
+        status: 'confirmed',
+        source: 'lora_match',
+        confidence: 1.0,
+        matchReason: reason,
+      });
     }
   }
-  if (existingStatus) {
-    return { changed: false, promotedToConfirmed: false };
-  }
 
-  // 2. Check Positive Prompt for Character Name or Aliases (Confidence 0.75)
-  if (img.positive_prompt && img.positive_prompt.trim().length > 0) {
-    for (const { term, regex } of termRegexes) {
-      if (regex.test(img.positive_prompt)) {
+  // Pass 2: Evaluate suggestions with full cross-character & prompt-context awareness
+  const hasMultiSubjectCues = hasMultiSubjectPromptCues(img.positive_prompt);
+
+  for (const char of characters) {
+    const existing = existingByCharId.get(char.id);
+    if (existing && existing.status !== 'suggested') continue;
+
+    const otherCharacterConfirmed =
+      confirmedCharIds.size > 0 && !confirmedCharIds.has(char.id);
+
+    // Tier 2a: Unlinked LoRA filename match (90% strong suggest)
+    let bestSuggestion: CharacterSuggestionMatch | null = matchUnlinkedCharacterLora({
+      imageLoras,
+      claimedLoraBasenames,
+      promptTerms: char.promptTerms,
+      triggerTerms: char.triggerTerms,
+    });
+
+    // Tier 2b: Context-aware prompt trigger-word / name / alias match (45%–85% or suppressed)
+    if (!bestSuggestion) {
+      bestSuggestion = evaluatePromptSuggestion({
+        prompt: img.positive_prompt,
+        promptTerms: char.promptTerms,
+        triggerTerms: char.triggerTerms,
+        characterHasLinkedLoras: char.charLoras.length > 0,
+        otherCharacterConfirmed,
+        hasMultiSubjectCues,
+      });
+    }
+
+    // Tier 3: Linked workflow match (65%, suppressed if another character is confirmed on a solo image)
+    if (
+      !bestSuggestion &&
+      imageWorkflows.length > 0 &&
+      char.charWfIds &&
+      !(otherCharacterConfirmed && !hasMultiSubjectCues)
+    ) {
+      for (const wfId of imageWorkflows) {
+        if (char.charWfIds.has(wfId)) {
+          bestSuggestion = {
+            source: 'workflow_match',
+            confidence: 0.65,
+            reason: 'Generated using a workflow linked to this character',
+          };
+          break;
+        }
+      }
+    }
+
+    if (bestSuggestion) {
+      if (!existing) {
         const info = stmts.insertSuggestion.run(
           img.id,
           img.content_hash,
-          characterId,
-          'prompt_alias',
-          0.75,
-          `Prompt text matched character name/alias: "${term}"`,
+          char.id,
+          bestSuggestion.source,
+          bestSuggestion.confidence,
+          bestSuggestion.reason,
           null
         );
-        return { changed: info.changes > 0, promotedToConfirmed: false };
-      }
-    }
-  }
-
-  // 3. Check Linked Character Workflows (Confidence 0.65)
-  if (imageWorkflows.length > 0 && charWfIds) {
-    for (const wfId of imageWorkflows) {
-      if (charWfIds.has(wfId)) {
-        const info = stmts.insertSuggestion.run(
+        if (info.changes > 0) changedCount += 1;
+      } else if (
+        existing.source !== bestSuggestion.source ||
+        existing.confidence !== bestSuggestion.confidence ||
+        existing.matchReason !== bestSuggestion.reason
+      ) {
+        const info = stmts.updateSuggestion.run(
           img.id,
+          bestSuggestion.source,
+          bestSuggestion.confidence,
+          bestSuggestion.reason,
           img.content_hash,
-          characterId,
-          'workflow_match',
-          0.65,
-          'Generated using a workflow linked to this character',
-          null
+          char.id
         );
-        return { changed: info.changes > 0, promotedToConfirmed: false };
+        if (info.changes > 0) changedCount += 1;
       }
+    } else if (existing?.status === 'suggested') {
+      // Prune stale automated false-positive suggestions (never touches confirmed or rejected rows)
+      const info = stmts.deleteStaleAutoSuggestion.run(img.content_hash, char.id);
+      if (info.changes > 0) changedCount += 1;
     }
   }
 
-  return { changed: false, promotedToConfirmed: false };
+  return changedCount;
+}
+
+/** Loads active character rule sets for identification scans. */
+function loadCharacterContexts(): CharacterEvaluationContext[] {
+  const characters = db
+    .prepare('SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0')
+    .all() as { id: number; name: string }[];
+  if (characters.length === 0) return [];
+
+  const charLorasByChar = new Map<number, CharacterLoraRule[]>();
+  for (const cl of db
+    .prepare(
+      `SELECT character_id, LOWER(lora_name) AS lname, lora_hash,
+              COALESCE(trigger_word, '') AS trigger_word, appearance_label
+       FROM character_loras`
+    )
+    .all() as Array<{
+    character_id: number;
+    lname: string;
+    lora_hash: string | null;
+    trigger_word: string;
+    appearance_label: string;
+  }>) {
+    const arr = charLorasByChar.get(cl.character_id) || [];
+    arr.push({
+      lname: cl.lname,
+      baseName: normalizeLoraBasenameKey(cl.lname),
+      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
+      triggerWord: String(cl.trigger_word || '').trim(),
+      appearanceLabel: cl.appearance_label || 'Default',
+    });
+    charLorasByChar.set(cl.character_id, arr);
+  }
+
+  const aliasesByChar = new Map<number, string[]>();
+  for (const al of db.prepare('SELECT character_id, alias FROM character_aliases').all() as {
+    character_id: number;
+    alias: string;
+  }[]) {
+    const arr = aliasesByChar.get(al.character_id) || [];
+    arr.push(al.alias);
+    aliasesByChar.set(al.character_id, arr);
+  }
+
+  const charWfsByChar = new Map<number, Set<number>>();
+  for (const cw of db
+    .prepare('SELECT character_id, workflow_id FROM character_workflows')
+    .all() as { character_id: number; workflow_id: number }[]) {
+    let set = charWfsByChar.get(cw.character_id);
+    if (!set) {
+      set = new Set<number>();
+      charWfsByChar.set(cw.character_id, set);
+    }
+    set.add(cw.workflow_id);
+  }
+
+  return characters.map((char) => {
+    const charLoras = charLorasByChar.get(char.id) || [];
+    return {
+      id: char.id,
+      name: char.name,
+      charLoras,
+      promptTerms: buildCharacterPromptTerms(char.name, aliasesByChar.get(char.id) || []),
+      triggerTerms: buildCharacterTriggerTerms(charLoras),
+      charWfIds: charWfsByChar.get(char.id),
+    };
+  });
 }
 
 /**
- * Evaluates a single image against all known characters.
+ * Evaluates a single image against all known active characters.
  */
 export function runAssistedCharacterIdentificationForImage(imageId: number): number {
   const img = db
@@ -179,12 +323,7 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
     .get(imageId) as { id: number; content_hash: string; positive_prompt: string | null } | undefined;
   if (!img) return 0;
 
-  const characters = db
-    .prepare('SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0')
-    .all() as {
-    id: number;
-    name: string;
-  }[];
+  const characters = loadCharacterContexts();
   if (characters.length === 0) return 0;
 
   const imageLoras: ImageLoraEntry[] = (
@@ -203,73 +342,43 @@ export function runAssistedCharacterIdentificationForImage(imageId: number): num
     }[]
   ).map((w) => w.workflow_id);
 
-  const stmts = prepareIdentificationStatements();
-  let createdCount = 0;
-
-  for (const char of characters) {
-    const existing = db
-      .prepare('SELECT status FROM image_characters WHERE image_content_hash = ? AND character_id = ?')
-      .get(img.content_hash, char.id) as { status: string } | undefined;
-
-    if (existing && existing.status !== 'suggested') continue;
-
-    const charLoras: CharacterLoraRule[] = (
-      db
-        .prepare(
-          'SELECT LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras WHERE character_id = ?'
-        )
-        .all(char.id) as { lname: string; lora_hash: string | null; appearance_label: string }[]
-    ).map((cl) => ({
-      lname: cl.lname,
-      baseName: normalizeLoraBasenameKey(cl.lname),
-      hashLower: cl.lora_hash ? cl.lora_hash.trim().toLowerCase() : null,
-      appearanceLabel: cl.appearance_label || 'Default',
-    }));
-
-    const aliases = (
-      db
-        .prepare('SELECT alias FROM character_aliases WHERE character_id = ?')
-        .all(char.id) as { alias: string }[]
-    ).map((a) => a.alias);
-
-    const charWfIds =
-      imageWorkflows.length > 0
-        ? new Set(
-            (
-              db
-                .prepare('SELECT workflow_id FROM character_workflows WHERE character_id = ?')
-                .all(char.id) as { workflow_id: number }[]
-            ).map((w) => w.workflow_id)
-          )
-        : undefined;
-
-    const outcome = matchImageAgainstCharacter({
-      img,
-      characterId: char.id,
-      existingStatus: existing?.status,
-      imageLoras,
-      imageWorkflows,
-      charLoras,
-      termRegexes: buildCharacterTermRegexes(char.name, aliases),
-      charWfIds,
-      stmts,
+  const existingByCharId = new Map<number, ExistingAssocEntry>();
+  for (const r of db
+    .prepare(
+      `SELECT character_id, status, source, confidence, match_reason
+       FROM image_characters
+       WHERE image_content_hash = ?`
+    )
+    .all(img.content_hash) as Array<{
+    character_id: number;
+    status: string;
+    source: string | null;
+    confidence: number | null;
+    match_reason: string | null;
+  }>) {
+    existingByCharId.set(r.character_id, {
+      status: r.status,
+      source: r.source,
+      confidence: r.confidence,
+      matchReason: r.match_reason,
     });
-    if (outcome.changed) createdCount++;
   }
 
-  return createdCount;
+  return evaluateImageAgainstCharacters({
+    img,
+    characters,
+    existingByCharId,
+    imageLoras,
+    imageWorkflows,
+    stmts: prepareIdentificationStatements(),
+  });
 }
 
 /**
  * Bulk-loads character rules and image metadata to evaluate the entire library in one transaction.
  */
 export function runAssistedCharacterIdentificationForAll(): number {
-  const characters = db
-    .prepare('SELECT id, name FROM characters WHERE COALESCE(is_retired, 0) = 0')
-    .all() as {
-    id: number;
-    name: string;
-  }[];
+  const characters = loadCharacterContexts();
   if (characters.length === 0) return 0;
 
   const allImages = db
@@ -282,63 +391,37 @@ export function runAssistedCharacterIdentificationForAll(): number {
     .all() as { id: number; content_hash: string; positive_prompt: string | null }[];
   if (allImages.length === 0) return 0;
 
-  const charLorasByChar = new Map<number, CharacterLoraRule[]>();
-  for (const cl of db
-    .prepare(
-      'SELECT character_id, LOWER(lora_name) AS lname, lora_hash, appearance_label FROM character_loras'
-    )
-    .all() as any[]) {
-    const arr = charLorasByChar.get(cl.character_id) || [];
-    arr.push({
-      lname: cl.lname,
-      baseName: normalizeLoraBasenameKey(cl.lname),
-      hashLower: cl.lora_hash ? String(cl.lora_hash).trim().toLowerCase() : null,
-      appearanceLabel: cl.appearance_label || 'Default',
-    });
-    charLorasByChar.set(cl.character_id, arr);
-  }
-
-  const aliasesByChar = new Map<number, string[]>();
-  for (const al of db.prepare('SELECT character_id, alias FROM character_aliases').all() as {
-    character_id: number;
-    alias: string;
-  }[]) {
-    const arr = aliasesByChar.get(al.character_id) || [];
-    arr.push(al.alias);
-    aliasesByChar.set(al.character_id, arr);
-  }
-
-  const charRegexesByChar = new Map<number, CharacterTermRegex[]>();
-  for (const char of characters) {
-    charRegexesByChar.set(
-      char.id,
-      buildCharacterTermRegexes(char.name, aliasesByChar.get(char.id) || [])
-    );
-  }
-
-  const charWfsByChar = new Map<number, Set<number>>();
-  for (const cw of db
-    .prepare('SELECT character_id, workflow_id FROM character_workflows')
-    .all() as { character_id: number; workflow_id: number }[]) {
-    let set = charWfsByChar.get(cw.character_id);
-    if (!set) {
-      set = new Set<number>();
-      charWfsByChar.set(cw.character_id, set);
-    }
-    set.add(cw.workflow_id);
-  }
-
-  const existingAssocStatus = new Map<string, string>();
+  const existingByHash = new Map<string, Map<number, ExistingAssocEntry>>();
   for (const r of db
-    .prepare('SELECT image_content_hash, character_id, status FROM image_characters')
-    .all() as { image_content_hash: string; character_id: number; status: string }[]) {
-    existingAssocStatus.set(`${r.image_content_hash}:${r.character_id}`, r.status);
+    .prepare(
+      `SELECT image_content_hash, character_id, status, source, confidence, match_reason
+       FROM image_characters`
+    )
+    .all() as Array<{
+    image_content_hash: string;
+    character_id: number;
+    status: string;
+    source: string | null;
+    confidence: number | null;
+    match_reason: string | null;
+  }>) {
+    let map = existingByHash.get(r.image_content_hash);
+    if (!map) {
+      map = new Map<number, ExistingAssocEntry>();
+      existingByHash.set(r.image_content_hash, map);
+    }
+    map.set(r.character_id, {
+      status: r.status,
+      source: r.source,
+      confidence: r.confidence,
+      matchReason: r.match_reason,
+    });
   }
 
   const lorasByImageId = new Map<number, ImageLoraEntry[]>();
   for (const il of db
     .prepare('SELECT image_id, LOWER(lora_name) AS lname, lora_hash FROM image_loras')
-    .all() as any[]) {
+    .all() as Array<{ image_id: number; lname: string; lora_hash: string | null }>) {
     const arr = lorasByImageId.get(il.image_id) || [];
     arr.push({
       lname: il.lname,
@@ -358,32 +441,23 @@ export function runAssistedCharacterIdentificationForAll(): number {
   }
 
   const stmts = prepareIdentificationStatements();
-  let totalSuggested = 0;
+  let totalChanged = 0;
 
   const tx = db.transaction(() => {
     for (const img of allImages) {
-      const imageLoras = lorasByImageId.get(img.id) || [];
-      const imageWorkflows = wfsByImageId.get(img.id) || [];
-
-      for (const char of characters) {
-        const assocKey = `${img.content_hash}:${char.id}`;
-        const outcome = matchImageAgainstCharacter({
-          img,
-          characterId: char.id,
-          existingStatus: existingAssocStatus.get(assocKey),
-          imageLoras,
-          imageWorkflows,
-          charLoras: charLorasByChar.get(char.id) || [],
-          termRegexes: charRegexesByChar.get(char.id) || [],
-          charWfIds: charWfsByChar.get(char.id),
-          stmts,
-        });
-        if (outcome.changed) totalSuggested++;
-        if (outcome.promotedToConfirmed) existingAssocStatus.set(assocKey, 'confirmed');
-      }
+      const existingByCharId =
+        existingByHash.get(img.content_hash) || new Map<number, ExistingAssocEntry>();
+      totalChanged += evaluateImageAgainstCharacters({
+        img,
+        characters,
+        existingByCharId,
+        imageLoras: lorasByImageId.get(img.id) || [],
+        imageWorkflows: wfsByImageId.get(img.id) || [],
+        stmts,
+      });
     }
   });
   tx();
 
-  return totalSuggested;
+  return totalChanged;
 }
